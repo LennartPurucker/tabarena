@@ -1,0 +1,402 @@
+"""The AutoGluon adapter: what each route hands to a fit, and what it reports back."""
+
+from __future__ import annotations
+
+import pickle
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pytest.importorskip("autogluon.tabular")
+pytest.importorskip("lightgbm")
+
+from autogluon.tabular.models import LGBModel
+
+from tabarena.method import MethodEntry, register_method
+from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class
+from tabarena.pipeline import FeatureSteps, Holdout, NoValidation, Refit, check_validation
+from tabarena.run import read_arrays, run_item
+from tests.tabarena.method.helpers import LimitedSpyModel, SpyModel, TargetMean, fit_method, logs
+from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
+
+
+def _rows(train, positions) -> list[int]:
+    return train.X.index[np.asarray(positions)].tolist()
+
+
+# ------------------------------------------------------------------------------------------------- the bag
+def test_a_bag_fits_each_fold_on_its_rows_with_its_seed(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    hp = {"log": str(tmp_path / "log")}
+    split, train, seeds, method, fitted = fit_method(SpyModel, task, hp, seed_per_child=True)
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    fits, report = logs(tmp_path / "log"), fitted.report()
+
+    assert (splits.n_folds, splits.repeats, len(fits)) == (8, 1, 8)
+    for k, (fit, fold) in enumerate(zip(fits, splits.folds, strict=True)):
+        assert fit["rows"] == _rows(train, fold.fit)
+        assert fit["val_rows"] == _rows(train, fold.validate)
+        assert fit["seed"] == seeds.model + k
+    assert report.child_seeds == [seeds.model + k for k in range(8)]
+    assert (report.n_children, report.repeats_done, report.refit) == (8, 1, False)
+    assert report.child_fit_rows == [len(fold.fit) for fold in splits.folds]
+
+    validation = fitted.validation
+    check_validation(validation, train)
+    assert validation.kind == "kfold"
+    assert validation.fit_mask is None
+    assert np.array_equal(validation.fold_of, splits.fold_of())
+    assert validation.oof[0].values.shape == (len(train), 2)
+
+    raw = fitted.predict(split.test())
+    assert raw.kind == "proba"
+    assert len(report.children_test) == 8
+    mean = np.mean([child.values for child in report.children_test], axis=0)
+    assert np.allclose(raw.values, mean, atol=1e-6)
+
+
+def test_one_seed_for_every_fold_unless_the_model_states_a_seed_per_child(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    _, _, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+    assert method.settings.seed_per_child is None  # the spy states nothing: AutoGluon's default
+    assert {fit["seed"] for fit in logs(tmp_path / "log")} == {seeds.model}
+    assert fitted.report().child_seeds == [seeds.model] * 8
+
+
+def test_repeats_are_separate_bags_and_continue_the_seeds(tmp_path):
+    task = toy_task(tmp_path, n=600)  # 400 train rows: 5 folds, 5 repeats
+    hp = {"log": str(tmp_path / "log")}
+    _, train, seeds, method, fitted = fit_method(SpyModel, task, hp, seed_per_child=True)
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    fits = logs(tmp_path / "log")
+
+    assert (splits.n_folds, splits.repeats, len(fits)) == (5, 5, 25)
+    assert [fit["seed"] for fit in fits] == [seeds.model + k for k in range(25)]
+    assert [fit["val_rows"] for fit in fits] == [_rows(train, fold.validate) for fold in splits.folds]
+    assert len(fitted.validation.oof) == 5
+    assert np.array_equal(fitted.validation.fold_of, splits.fold_of())
+    check_validation(fitted.validation, train)
+
+
+def test_a_bag_out_of_time_keeps_the_repeats_it_finished(tmp_path):
+    task = toy_task(tmp_path, n=600)
+    log = tmp_path / "log"
+
+    def left() -> float:  # plenty until two repeats are fitted, then less than one fit needs
+        return 10_000.0 if len(list(log.glob("*.json"))) < 10 else 5.0
+
+    _, train, _, _, fitted = fit_method(SpyModel, task, {"log": str(log), "needs_s": 50.0}, left=left)
+    report = fitted.report()
+
+    assert (report.repeats_done, report.n_children, len(logs(log))) == (2, 10, 10)
+    assert len(fitted.validation.oof) == 2
+    assert fitted.validation.fold_of.shape == (2, len(train))
+    check_validation(fitted.validation, train)
+    assert len(report.child_seeds) == 10
+
+
+def test_no_time_for_the_first_repeat_is_a_time_limit_failure(tmp_path):
+    task = toy_task(tmp_path, n=600)
+    with pytest.raises(Exception) as caught:
+        fit_method(SpyModel, task, {"log": str(tmp_path / "log"), "needs_s": 50.0}, time_limit=5.0)
+    assert "TimeLimitExceeded" in {cls.__name__ for cls in type(caught.value).__mro__}
+
+
+# ----------------------------------------------------------------------- holdout, no validation, the refit
+def test_a_holdout_fits_one_model_and_reports_the_held_rows(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    study = {"validation": Holdout(fraction=0.25)}
+    split, train, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
+    (fold,) = method.settings.pipeline.validation(train, seed=seeds.data).folds
+    (fit,) = logs(tmp_path / "log")
+
+    assert fit["rows"] == _rows(train, fold.fit)
+    assert fit["val_rows"] == _rows(train, fold.validate)
+    assert fit["seed"] == seeds.model
+    validation = fitted.validation
+    check_validation(validation, train)
+    assert validation.kind == "holdout"
+    assert validation.oof[0].index.tolist() == _rows(train, fold.validate)
+    assert fitted.report().children_test == ()
+    assert fitted.predict(split.test()).values.shape == (300, 2)
+
+
+def test_a_holdout_with_a_refit_predicts_with_a_model_on_all_rows(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    study = {"validation": Holdout(fraction=0.25), "final": Refit()}
+    _, train, seeds, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
+    first, second = logs(tmp_path / "log")
+
+    assert (len(first["rows"]), first["seed"]) == (450, seeds.model)
+    # AutoGluon refits on the fit side followed by the held-out rows
+    assert second["rows"] == first["rows"] + first["val_rows"]
+    assert sorted(second["rows"]) == train.X.index.tolist()
+    assert (second["val_rows"], second["seed"]) == (None, seeds.refit)
+    assert fitted.report().refit
+    assert fitted.validation.kind == "holdout"
+
+
+def test_without_validation_one_model_is_fitted_on_all_rows_with_the_refit_seed(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    study = {"validation": NoValidation()}
+    split, train, seeds, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
+    (fit,) = logs(tmp_path / "log")
+
+    assert fitted.validation is None
+    assert fit["rows"] == train.X.index.tolist()
+    assert fit["val_rows"] is None
+    assert fit["seed"] == seeds.refit
+    assert fitted.report().refit
+    assert fitted.predict(split.test()).values.shape == (300, 2)
+
+
+def test_a_refit_predicts_test_with_one_model_on_all_rows(tmp_path):
+    task = toy_task(tmp_path, n=900, problem="regression")
+    study = {"final": Refit()}
+    split, train, seeds, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
+    fits, report = logs(tmp_path / "log"), fitted.report()
+
+    assert len(fits) == 9
+    assert fits[-1]["rows"] == train.X.index.tolist()
+    assert fits[-1]["val_rows"] is None
+    assert fits[-1]["seed"] == seeds.refit
+    assert report.refit
+    assert report.refit_s > 0
+    assert len(fitted.validation.oof) == 1  # the fold models still validate
+    raw = fitted.predict(split.test())
+    assert raw.kind == "value"
+    assert raw.values.shape == (300,)
+    assert report.children_test == ()
+
+
+def test_a_model_that_cannot_refit_refuses_a_refit(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    with pytest.raises(ValueError, match="cannot be fitted again on all rows"):
+        fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study={"final": Refit()}, can_refit_full=False)
+
+
+def test_a_config_may_not_name_the_seed():
+    with pytest.raises(ValueError, match="seed parameter 'seed'"):
+        AutoGluonMethod(SpyModel, {"seed": 3})
+
+
+# ------------------------------------------------------------------------------------------------ weights
+def _weighted_task(tmp_path):
+    frame = toy_frame(900)
+    frame["w"] = np.where(np.arange(len(frame)) % 2 == 0, 3.0, 0.5)
+    return toy_task(tmp_path, frame=frame, sample_weight="w")
+
+
+def test_weights_reach_a_fit_that_takes_them(tmp_path):
+    task = _weighted_task(tmp_path)
+    _, train, _, _, _ = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, uses_sample_weight=True)
+    assert "w" not in train.X.columns
+    scale = train.sample_weight.mean()  # AutoGluon scales the weights to a mean of 1 over the rows it is given
+    for fit in logs(tmp_path / "log"):
+        assert np.allclose(fit["weights"], train.sample_weight.loc[fit["rows"]] / scale)
+        assert "w" not in fit["columns"]
+
+
+def test_a_fit_without_weights_gets_rows_redrawn_by_weight(tmp_path):
+    task = _weighted_task(tmp_path)
+    _, train, seeds, method, _ = fit_method(SpyModel, task, {"log": str(tmp_path / "a")})
+    fit_method(SpyModel, task, {"log": str(tmp_path / "b")})
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    first, again = logs(tmp_path / "a"), logs(tmp_path / "b")
+
+    for fit, fold in zip(first, splits.folds, strict=True):
+        side = _rows(train, fold.fit)
+        assert fit["weights"] is None
+        assert len(fit["rows"]) == len(side)
+        assert set(fit["rows"]) < set(side)
+        assert len(set(fit["rows"])) < len(fit["rows"])
+        heavy = np.mean(np.asarray(fit["rows"]) % 2 == 0)
+        assert heavy > 0.75  # weight 3.0 against 0.5: six in seven draws
+        assert fit["val_rows"] == _rows(train, fold.validate)  # the validation side is never redrawn
+    assert [fit["rows"] for fit in first] == [fit["rows"] for fit in again]
+    assert first[0]["rows"] != first[1]["rows"][: len(first[0]["rows"])]
+
+
+# ------------------------------------------------------------------------------------------------- limits
+def test_the_limit_is_held_against_the_largest_single_fit(tmp_path):
+    task = toy_task(tmp_path, n=900)  # 600 train rows; a fold fits 525
+    assert AutoGluonMethod(LimitedSpyModel, {}).settings.max_rows == 550
+    _, _, _, _, fitted = fit_method(LimitedSpyModel, task, {"log": str(tmp_path / "log")})
+    assert fitted.report().n_children == 8
+    with pytest.raises(ValueError, match=r"max_rows: 600 > 550"):
+        fit_method(LimitedSpyModel, task, {"log": str(tmp_path / "log2")}, study={"final": Refit()})
+    with pytest.raises(ValueError, match=r"max_rows: 600 > 550"):
+        fit_method(LimitedSpyModel, task, {"log": str(tmp_path / "log3")}, study={"validation": NoValidation()})
+
+
+# ------------------------------------------------------------------------------------------- the task scorer
+@pytest.mark.parametrize(
+    ("problem", "metric"), [("binary", "roc_auc"), ("multiclass", "log_loss"), ("regression", "rmse")]
+)
+def test_a_fit_scores_its_validation_rows_with_the_task_metric(tmp_path, problem, metric):
+    task = toy_task(tmp_path, n=900, problem=problem, metric=metric)
+    _, _, _, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+    fits, report = logs(tmp_path / "log"), fitted.report()
+    assert report.fit_metric_used == "task"
+    # the score a fit computed in its loop (labels as a bare array) is the task error of its validation rows
+    assert np.allclose([-fit["val_score"] for fit in fits], report.child_val_errors, atol=1e-6)
+    assert all(np.isfinite(report.child_val_errors))
+
+
+def test_a_label_metric_scores_labels_inside_the_fit(tmp_path):
+    task = toy_task(tmp_path, n=900, metric="f1")
+    _, _, _, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+    fits, report = logs(tmp_path / "log"), fitted.report()
+    assert np.allclose([-fit["val_score"] for fit in fits], report.child_val_errors, atol=1e-6)
+    assert all(0 <= error < 0.5 for error in report.child_val_errors)
+
+
+def test_lightgbm_stops_on_the_task_scorer(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    _, _, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 40})
+    predictor, name = fitted._models[0]
+    bag = predictor._trainer.load_model(name)
+    child = bag.load_child(bag.models[0])
+    assert type(child).__name__ == "LGBModel"
+    assert child.stopping_metric.name == "task_roc_auc"
+    assert child.params_trained["num_boost_round"] <= 40
+    assert all(0 < error < 0.3 for error in fitted.report().child_val_errors)
+
+
+def test_a_library_metric_or_none_replaces_the_task_scorer(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    _, _, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 20}, fit_metric="log_loss")
+    predictor, name = fitted._models[0]
+    assert predictor.eval_metric.name == "log_loss"
+    assert fitted.report().fit_metric_used == "log_loss"
+    assert all(0 < error < 0.3 for error in fitted.report().child_val_errors)  # reported in the task metric
+
+
+def test_autogluons_own_validation_score_is_the_task_error_of_the_layer(tmp_path):
+    task = toy_task(tmp_path, n=900, problem="multiclass")
+    _, train, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 20})
+    predictor, name = fitted._models[0]
+    layer = fitted.validation.oof[0]
+    error = train.scorer.on(np.asarray(layer.index))(layer)
+    assert np.isclose(-predictor._trainer.get_model_attribute(name, "val_score"), error, atol=1e-6)
+
+
+def test_the_scorer_refuses_labels_that_are_not_those_of_its_rows(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    train = task.split(0, 0).train()
+    scorer = autogluon_scorer(train.scorer, train.info, present=[0, 1], folder=tmp_path)
+    rows = train.X.index[:50].to_numpy()
+    labels = train.y.iloc[:50].to_numpy().astype(int)
+    proba = np.linspace(0.1, 0.9, 50)
+
+    with pytest.raises(ValueError, match="carry no row positions while bound to no rows"):
+        scorer(labels, proba)
+    scorer.bind(rows)
+    assert -1 <= scorer(labels, proba) <= 0
+    with pytest.raises(ValueError, match="bound to 50 rows"):
+        scorer(labels[:40], proba[:40])
+    scorer.bind(rows)  # a new fit: the labels of its first call are checked again
+    with pytest.raises(ValueError, match="not those of the 50 validation rows"):
+        scorer(labels[::-1].copy(), proba)
+    with pytest.raises(ValueError, match="not those of the 50 validation rows"):
+        scorer(pd.Series(labels, index=train.X.index[50:100]), proba)
+    assert -1 <= scorer(pd.Series(labels, index=rows), proba) <= 0
+    again = pickle.loads(pickle.dumps(scorer))
+    assert again._rows is None  # a pickled scorer carries no rows
+    assert again._table is None
+    assert len(pickle.dumps(scorer)) < 2_000
+
+
+# ------------------------------------------------------------------------------------- classes and rare rows
+def test_a_dropped_rare_class_keeps_its_column(tmp_path):
+    frame = toy_frame(900, problem="multiclass")
+    frame.loc[1, "y"] = "rare"  # one row, on the train side of split (0, 0)
+    task = toy_task(tmp_path, frame=frame, problem="multiclass")
+    split, train, _, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+    classes = list(task.info.classes)
+    rare = classes.index("rare")
+
+    assert fitted.validation.dropped.tolist() == [train.X.index.get_loc(1)]
+    assert all(1 not in fit["rows"] and 1 not in fit["val_rows"] for fit in logs(tmp_path / "log"))
+    assert fitted.report().classes_fitted == 3
+    raw = fitted.predict(split.test())
+    assert raw.values.shape == (300, 4)
+    assert (raw.values[:, rare] == 0).all()
+    assert np.allclose(raw.values.sum(axis=1), 1.0, atol=1e-5)
+    assert (fitted.validation.oof[0].values[:, rare] == 0).all()
+    check_validation(fitted.validation, train)
+
+
+# ------------------------------------------------------------------------------------------------ fold steps
+def test_a_fold_step_is_fitted_on_the_fit_side_of_each_fold(tmp_path):
+    task = toy_task(tmp_path, n=900, problem="regression")
+    study = {"features": FeatureSteps((("target_mean", TargetMean()),))}
+    split, train, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    for fit, fold in zip(logs(tmp_path / "log"), splits.folds, strict=True):
+        assert fit["columns"] == ["a", "b", "c_mean", "c_fit_rows"]
+        assert fit["first_row"]["c_fit_rows"] == len(fold.fit)  # fitted on the fit side, not on all rows
+    raw = fitted.predict(split.test())
+    assert np.isfinite(raw.values).all()
+
+
+def test_lightgbm_hands_the_target_to_a_fold_step(tmp_path):
+    task = toy_task(tmp_path, n=900, problem="regression")
+    study = {"features": FeatureSteps((("target_mean", TargetMean()),))}
+    split, _, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 20}, study=study)
+    predictor, name = fitted._models[0]
+    bag = predictor._trainer.load_model(name)
+    child = bag.load_child(bag.models[0])
+    assert type(child._model_specific_feature_generators).__name__ == "StepGenerator"
+    assert child._model_specific_feature_generators._state["n"] == 525
+    assert np.isfinite(fitted.predict(split.test()).values).all()
+
+
+# ------------------------------------------------------------------------------------------ the run class
+def test_the_run_class_is_found_by_name_in_another_process():
+    cls = run_class(LGBModel)
+    assert cls is run_class(LGBModel)
+    assert issubclass(cls, LGBModel)
+    assert (cls.__name__, cls.ag_key) == ("LGBModel", LGBModel.ag_key)
+    assert pickle.loads(pickle.dumps(cls)) is cls
+    code = (
+        "import pickle, sys; cls = pickle.loads(bytes.fromhex(sys.argv[1])); "
+        "print(cls.__name__, cls.__mro__[2].__module__)"
+    )
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code, pickle.dumps(cls).hex()], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.split() == ["LGBModel", LGBModel.__module__]
+
+
+def test_folds_fitted_in_ray_workers_report_the_same_as_in_process(tmp_path):
+    pytest.importorskip("ray")
+    task = toy_task(tmp_path, n=900)
+    _, _, _, _, local = fit_method(LGBModel, task, {"num_boost_round": 20})
+    _, _, _, _, remote = fit_method(LGBModel, task, {"num_boost_round": 20}, parallel_folds=True)
+    assert remote.report().parallel_folds
+    assert np.allclose(remote.report().child_val_errors, local.report().child_val_errors, atol=1e-6)
+    assert np.allclose(remote.validation.oof[0].values, local.validation.oof[0].values, atol=1e-6)
+
+
+# --------------------------------------------------------------------------------------------- through a run
+@pytest.mark.parametrize("problem", ["binary", "multiclass", "regression"])
+def test_run_item_with_lightgbm(tmp_path, problem):
+    register_method(MethodEntry("ToyLightGBM", LGBModel, ({"num_boost_round": 25},)), replace=True)
+    task = toy_task(tmp_path, n=900, problem=problem)
+    env = toy_env(tmp_path)
+    record = run_item(toy_item(task, method="ToyLightGBM"), env=env, on_error="raise")
+
+    assert record.status == "ok"
+    assert record.method.child_seeds == [record.seeds.model + k for k in range(8)]
+    assert record.scores.test_error > 0
+    assert record.scores.val_error > 0
+    arrays = read_arrays(env.item_dir("ToyLightGBM", toy_item(task, method="ToyLightGBM").key))
+    assert len(arrays.children) == 8
+    mean = np.mean([child.values for child in arrays.children], axis=0)
+    assert np.allclose(arrays.pred_test.values, mean, atol=1e-6)
+    assert arrays.validation.fold_of.shape == (1, 600)
+    assert isinstance(arrays.fit_rows, pd.Index)
