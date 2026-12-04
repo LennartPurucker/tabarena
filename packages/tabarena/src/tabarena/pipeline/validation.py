@@ -112,6 +112,11 @@ class DefaultValidation:
         if cols.time is not None:
             gap = cols.gap if self.gap else None
             if self.temporal == "forward":
+                if outer.n_repeats == 0:
+                    raise ValueError(
+                        "Forward windows repeat the test windows of the outer split, and these rows have none: "
+                        "state the outer split (its repeats and test fraction), or use blocked folds."
+                    )
                 splits = forward_windows(
                     train,
                     n=min(4, outer.n_repeats),

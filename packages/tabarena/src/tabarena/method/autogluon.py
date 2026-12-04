@@ -37,6 +37,8 @@ from tabarena.pipeline.autogluon import KeepRowsLearner, as_generator
 from tabarena.pipeline.element import from_ref, ref_of
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from data_foundry.task import Scorer, TaskInfo, TestData, TrainData
 
     from tabarena.method.context import FitContext
@@ -285,7 +287,37 @@ class AutoGluonMethod:
     # ------------------------------------------------------------------------------------------------ fit
     def fit(self, train: TrainData, *, ctx: FitContext) -> AutoGluonFitted:
         """Fit the config on the sampled train rows with the pipeline's splitter, final model and weighting."""
-        settings, pipe, _info = self.settings, self.settings.pipeline, train.info
+        work, splits, refit = self._plan(train, ctx)
+        if splits is None:
+            return work.single()
+        if len(splits.folds) == 1:
+            return work.holdout(splits, train, refit)
+        return work.bag(splits, train, refit)
+
+    def arguments(self, train: TrainData, *, ctx: FitContext) -> AutoGluonArguments:
+        """The first AutoGluon call of :meth:`fit` as arguments, without fitting anything.
+
+        A fit with several repeats makes one such call per repeat, each with the folds and the seed of its
+        repeat; ``repeats`` says how many.
+        """
+        work, splits, refit = self._plan(train, ctx)
+        if splits is None:
+            fit, repeats = work.single_args(), 0
+        elif len(splits.folds) == 1:
+            fit, repeats = work.holdout_args(splits, refit), 1
+        else:
+            fit, repeats = work.bag_args(0, splits, refit), splits.repeats
+        tag = "all" if splits is None else "holdout" if len(splits.folds) == 1 else "repeat0"
+        return AutoGluonArguments(
+            init=work.init_args(tag),
+            fit={**fit, **work.fit_args()},
+            repeats=repeats,
+            classes=None if work.info.classes is None else tuple(work.info.classes),
+        )
+
+    def _plan(self, train: TrainData, ctx: FitContext) -> tuple[_Work, InnerSplits | None, bool]:
+        """The inner splits, whether a refit predicts test, and the AutoGluon calls of the rows that are fitted."""
+        settings, pipe = self.settings, self.settings.pipeline
         splits = pipe.validation(train, seed=ctx.seeds.data)
         refit = splits is not None and bool(pipe.final.refit(splits, settings.refit_folds))
         if refit and not settings.can_refit_full:
@@ -299,12 +331,7 @@ class AutoGluonMethod:
 
         kept = train.without(None if splits is None else splits.dropped)
         frame, present = _frame(kept)
-        work = _Work(self, kept, frame, present, ctx)
-        if splits is None:
-            return work.single()
-        if len(splits.folds) == 1:
-            return work.holdout(splits, train, refit)
-        return work.bag(splits, train, refit)
+        return _Work(self, kept, frame, present, ctx), splits, refit
 
     def _check_limits(self, train: TrainData, splits: InnerSplits | None, refit: bool) -> None:
         rows = len(train) if splits is None or refit else max(len(fold.fit) for fold in splits.folds)
@@ -312,6 +339,22 @@ class AutoGluonMethod:
         over = self.settings.over_limits(rows=rows, features=train.X.shape[1], classes=classes)
         if over:
             raise ValueError(f"{self.model_cls.__name__} is over its declared limits: {'; '.join(over)}.")
+
+
+@dataclasses.dataclass(frozen=True)
+class AutoGluonArguments:
+    """One config as arguments of AutoGluon: ``TabularPredictor(**init).fit(**fit)``."""
+
+    init: dict
+    """Label column, problem type, the task metric, the learner that keeps every row."""
+    fit: dict
+    """The train frame, the hyperparameters under the model class, the explicit folds and the seed."""
+    repeats: int
+    """How many such calls a benchmark fit makes: one per repeat of the inner folds; 0 for a fit without folds."""
+    classes: tuple | None
+    """Classification: the classes behind the label codes 0, 1, ... of the frame."""
+    prepare: Callable[..., pd.DataFrame] | None = None
+    """New rows as the frame AutoGluon was fitted on: the feature steps that ran before it. Set by the estimator."""
 
 
 def _frame(kept: TrainData) -> tuple[pd.DataFrame, list[int] | None]:
@@ -383,8 +426,9 @@ class _Work:
                 hp["ag.refit_hyperparameters"] = {settings.seed_param: self.ctx.seeds.refit}
         return {self.cls: hp}
 
-    def _predictor(self, tag: str) -> TabularPredictor:
-        return TabularPredictor(
+    def init_args(self, tag: str) -> dict:
+        """The arguments of the predictor of one call."""
+        return dict(
             label=LABEL,
             problem_type=self.info.problem_type,
             eval_metric=self.scorer,
@@ -395,21 +439,57 @@ class _Work:
             weight_evaluation=False,
         )
 
-    def _fit_args(self) -> dict:
+    def fit_args(self) -> dict:
+        """The arguments every call shares: no stacking and no ensemble around the model, resources, the time left."""
         left, settings = self.ctx.budget_s, self.settings
         args = dict(QUIET, num_cpus=self.ctx.cpus, num_gpus=min(settings.gpus, self.ctx.gpus))
         if np.isfinite(left):
             args["time_limit"] = left
         return args
 
-    def _fit(self, tag: str, frame: pd.DataFrame, **args: Any) -> tuple[TabularPredictor, str]:
+    def single_args(self) -> dict:
+        """One fit on all rows, without validation."""
+        hp = self._hyperparameters(seed=self.ctx.seeds.refit)
+        return dict(train_data=self.frame, hyperparameters=hp, num_bag_folds=0, validation_mode="none")
+
+    def holdout_args(self, splits: InnerSplits, refit: bool) -> dict:
+        """One fit with the validation rows of the one fold held out."""
+        fit_rows, val_rows = splits.pairs()[0]
+        return dict(
+            train_data=self.frame.iloc[fit_rows],
+            tuning_data=self.frame.iloc[val_rows],
+            hyperparameters=self._hyperparameters(seed=self.ctx.seeds.model, refit=refit),
+            num_bag_folds=0,
+        )
+
+    def bag_args(self, r: int, splits: InnerSplits, refit: bool) -> dict:
+        """The bag of repeat ``r`` on its explicit folds; the refit's hyperparameters travel with the first bag."""
+        k, pairs, settings = splits.n_folds, splits.pairs(), self.settings
+        vary = bool(settings.seed_per_child)
+        ensemble = {
+            "custom_splits": [(np.asarray(fit), np.asarray(val)) for fit, val in pairs[r * k : (r + 1) * k]],
+            "oof_per_fold": True,
+            "model_random_seed": self.ctx.seeds.children(len(pairs), vary=vary)[r * k],
+            "vary_seed_across_folds": vary,
+        }
+        if not settings.parallel_folds:
+            ensemble["fold_fitting_strategy"] = "sequential_local"
+        return dict(
+            train_data=self.frame,
+            hyperparameters=self._hyperparameters(refit=refit and r == 0),
+            num_bag_folds=k,
+            num_bag_sets=1,
+            ag_args_ensemble=ensemble,
+        )
+
+    def _fit(self, tag: str, **args: Any) -> tuple[TabularPredictor, str]:
         """One AutoGluon fit of the model, and the name AutoGluon gave it.
 
         Raises:
             TimeLimitExceeded: AutoGluon trained no model; with failures raised, that is a fit it had no time for.
         """
-        predictor = self._predictor(tag)
-        predictor.fit(frame, **args, **self._fit_args())
+        predictor = TabularPredictor(**self.init_args(tag))
+        predictor.fit(**args, **self.fit_args())
         names = predictor.model_names()
         if not names:
             raise TimeLimitExceeded(f"AutoGluon trained no model within {self.ctx.budget_s:,.0f} s.")
@@ -427,8 +507,7 @@ class _Work:
     def single(self) -> AutoGluonFitted:
         """One fit on all rows, without validation."""
         start = time.perf_counter()
-        hp = self._hyperparameters(seed=self.ctx.seeds.refit)
-        predictor, name = self._fit("all", self.frame, hyperparameters=hp, num_bag_folds=0, validation_mode="none")
+        predictor, name = self._fit("all", **self.single_args())
         took = time.perf_counter() - start
         report = self.report
         report.refit, report.refit_s, report.fit_no_val_s = True, took, took
@@ -439,14 +518,7 @@ class _Work:
         """One fit with validation rows held out, and a refit on all rows when the final model asks for one."""
         start = time.perf_counter()
         fit_rows, val_rows = splits.pairs()[0]
-        hp = self._hyperparameters(seed=self.ctx.seeds.model, refit=refit)
-        predictor, name = self._fit(
-            "holdout",
-            self.frame.iloc[fit_rows],
-            tuning_data=self.frame.iloc[val_rows],
-            hyperparameters=hp,
-            num_bag_folds=0,
-        )
+        predictor, name = self._fit("holdout", **self.holdout_args(splits, refit))
         regression = self.info.problem_type == "regression"
         held = (predictor.predict_multi if regression else predictor.predict_proba_multi)(models=[name])[name]
         if not held.index.equals(self.frame.index[val_rows]):
@@ -472,23 +544,8 @@ class _Work:
         for r in range(splits.repeats):
             if r and self.ctx.budget_s <= 0:
                 break
-            ensemble = {
-                "custom_splits": [(np.asarray(fit), np.asarray(val)) for fit, val in pairs[r * k : (r + 1) * k]],
-                "oof_per_fold": True,
-                "model_random_seed": seeds[r * k],
-                "vary_seed_across_folds": vary,
-            }
-            if not settings.parallel_folds:
-                ensemble["fold_fitting_strategy"] = "sequential_local"
             try:
-                predictor, name = self._fit(
-                    f"repeat{r}",
-                    self.frame,
-                    hyperparameters=self._hyperparameters(refit=refit and r == 0),
-                    num_bag_folds=k,
-                    num_bag_sets=1,
-                    ag_args_ensemble=ensemble,
-                )
+                predictor, name = self._fit(f"repeat{r}", **self.bag_args(r, splits, refit))
             except TimeLimitExceeded:
                 if r == 0:
                     raise

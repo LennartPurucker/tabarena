@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from tabarena.method.context import FitContext
+from tabarena.method.estimator import TabArenaEstimator
 from tabarena.method.registry import (
     Method,
     MethodEntry,
@@ -34,6 +35,7 @@ __all__ = [
     "ModelSpec",
     "Runner",
     "SystemMethod",
+    "TabArenaEstimator",
     "Validation",
     "build",
     "build_method",
