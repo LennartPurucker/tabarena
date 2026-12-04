@@ -123,7 +123,8 @@ class FeatureCache:
 
         tables, seconds, shas = {}, {}, []
         for key, file in files.items():
-            tables[key] = pd.read_parquet(file)
+            # read through pyarrow: pandas' own reader can abort at interpreter exit (pandas 2.3, pyarrow 24)
+            tables[key] = pq.ParquetFile(file).read().to_pandas()
             seconds = json.loads(pq.read_schema(file).metadata[SECONDS_KEY])
             shas.append(_sha256(file.read_bytes()))
         return Hit(tables, seconds, shas[0] if len(shas) == 1 else _sha256("".join(shas).encode()))

@@ -398,7 +398,7 @@ class Recorder:
                 if dropped is None or not len(dropped)
                 else arrays.rows_hash(train.y.index[dropped]),
                 train_labels_hash=arrays.labels_hash(train.y),
-                test_labels_hash=getattr(scores, "test_labels_hash", None),
+                test_labels_hash=scores.test_labels_hash,
             )
             predictions = PredictionRefs(
                 files=files, post_params=_jsonable(post.params), post_report=_jsonable(post.report), derived=derived

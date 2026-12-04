@@ -17,13 +17,27 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-from data_foundry.task import Predictions
-from data_foundry.utils.checksum import encode_dataset_v2
+from data_foundry.task import Predictions, labels_hash
 
 from tabarena.method.report import Validation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+__all__ = [
+    "CoreArrays",
+    "ag_pooled",
+    "array_hash",
+    "labels_hash",
+    "on_axis",
+    "read_arrays",
+    "rows_hash",
+    "sha256_file",
+    "write_children",
+    "write_fit",
+    "write_test",
+]
+"""``labels_hash`` is Data Foundry's: the train labels of a record and the test labels it scores share one digest."""
 
 TEST_FILE, FIT_FILE, CHILDREN_FILE = "test.parquet", "fit.parquet", "children.parquet"
 REDUCTION = "ag_pooled"
@@ -34,11 +48,6 @@ KIND_KEY = b"tabarena_kind"
 def rows_hash(positions: Sequence[int] | np.ndarray | pd.Index) -> str:
     """A hash of row positions: 16 hex characters of sha256 over their int64 values in ascending order."""
     return hashlib.sha256(np.sort(np.asarray(positions, dtype="<i8")).tobytes()).hexdigest()[:16]
-
-
-def labels_hash(y: pd.Series) -> str:
-    """A hash of labels in ascending row position: Data Foundry's digest of the one column, 16 hex characters."""
-    return encode_dataset_v2(y.sort_index().reset_index(drop=True).to_frame("y")).hex()[:16]
 
 
 def array_hash(values: np.ndarray) -> str:
@@ -114,6 +123,11 @@ def _write(path: Path, columns: dict[str, np.ndarray], kinds: dict[str, str]) ->
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, path, compression="zstd", use_byte_stream_split=split or False, use_dictionary=False)
     return sha256_file(path)
+
+
+def _read(path: Path) -> pd.DataFrame:
+    """A file of this module as a frame; through pyarrow, as pandas' own reader can abort at interpreter exit."""
+    return pq.ParquetFile(path).read().to_pandas()
 
 
 def _kinds(path: Path) -> dict[str, str]:
@@ -219,14 +233,14 @@ class CoreArrays:
 def read_arrays(folder: Path) -> CoreArrays:
     """The arrays of the run in ``folder``."""
     folder = Path(folder)
-    test = pd.read_parquet(folder / TEST_FILE)
+    test = _read(folder / TEST_FILE)
     kinds = _kinds(folder / TEST_FILE)
     rows = pd.Index(test["row"].to_numpy())
     raw = Predictions(_block(test, "pred_test"), kind=kinds["pred_test"], index=rows)
     final = _block(test, "pred_final")
     children: tuple[Predictions, ...] = ()
     if (folder / CHILDREN_FILE).is_file():
-        frame = pd.read_parquet(folder / CHILDREN_FILE)
+        frame = _read(folder / CHILDREN_FILE)
         kind = _kinds(folder / CHILDREN_FILE)["children"]
         blocks, k = [], 0
         while (block := _block(frame, f"child{k}")) is not None:
@@ -235,7 +249,7 @@ def read_arrays(folder: Path) -> CoreArrays:
         children = tuple(blocks)
     validation, axis = None, None
     if (folder / FIT_FILE).is_file():
-        fit = pd.read_parquet(folder / FIT_FILE)
+        fit = _read(folder / FIT_FILE)
         kinds_fit = _kinds(folder / FIT_FILE)
         axis = pd.Index(fit["row"].to_numpy())
         layers, folds, r = [], [], 0

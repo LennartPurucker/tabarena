@@ -58,6 +58,7 @@ def test_an_item_runs_and_its_record_states_what_happened(tmp_path, problem):
     assert (data.n_fit_rows, data.n_test_rows, data.n_features_in) == (600, 300, 3)
     assert data.fit_rows_hash == rows_hash(train.X.index) == data.val_rows_hash
     assert data.train_labels_hash == labels_hash(train.y)
+    assert data.test_labels_hash == labels_hash(split.test_scorer().rows["y"])
     assert (data.val_kind, data.oof_coverage, data.rows_dropped, data.uuid) == ("kfold", 1.0, 0, task.spec.uuid)
     assert record.method.n_children == 4 and record.method.child_seeds[0] == record.seeds.model
     assert record.method_reported == {"api_version": "toy-1"}

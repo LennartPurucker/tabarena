@@ -470,29 +470,19 @@ class _TimeAxis:
             return lo, hi + 1
         if self.gap_unit == "steps":  # distinct time values
             return max(lo - int(gap), 0), hi + int(gap) + 1
-        older = _shift_time(self.distinct[lo], -gap, self.gap_unit, time_unit=self.time_unit)
-        newer = _shift_time(self.distinct[hi], gap, self.gap_unit, time_unit=self.time_unit)
+        older = _shift_time(self.distinct, self.distinct[lo], -gap, self.gap_unit, time_unit=self.time_unit)
+        newer = _shift_time(self.distinct, self.distinct[hi], gap, self.gap_unit, time_unit=self.time_unit)
         return (
             int(np.searchsorted(self.distinct, _like(self.distinct, older), side="left")),
             int(np.searchsorted(self.distinct, _like(self.distinct, newer), side="right")),
         )
 
 
-def _shift_time(at: Any, by: float, unit: str | None, *, time_unit: str | None) -> Any:
-    """``at`` moved by ``by`` calendar units; Data Foundry's gap rule, kept here until it exports the function."""
-    if isinstance(at, (np.datetime64, pd.Timestamp)):
-        stamp = pd.Timestamp(at)
-        if unit in ("months", "years"):
-            months = by * (12 if unit == "years" else 1)
-            if float(months).is_integer():
-                return stamp + pd.DateOffset(months=int(months))
-            return stamp + pd.Timedelta(months * 365.25 / 12, unit="D")
-        return stamp + pd.Timedelta(by, unit=unit)
-    from data_foundry.sampling import STEPS_PER_YEAR
+def _shift_time(times: np.ndarray, at: Any, by: float, unit: str | None, *, time_unit: str | None) -> Any:
+    """``at`` moved by ``by`` units along the time values ``times``: Data Foundry's gap rule."""
+    from data_foundry.task import shift_time
 
-    if time_unit is None or unit not in STEPS_PER_YEAR:
-        raise ValueError(f"A gap of {abs(by)} {unit} on a numeric time column needs the calendar of that column.")
-    return at + by * STEPS_PER_YEAR[time_unit] / STEPS_PER_YEAR[unit]
+    return shift_time(pd.Series(times), at, by, unit, time_unit=time_unit)
 
 
 def _like(distinct: np.ndarray, value: Any) -> Any:

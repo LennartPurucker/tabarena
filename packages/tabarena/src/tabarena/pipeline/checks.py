@@ -260,8 +260,8 @@ def _in_gap(train: TrainData, fit: np.ndarray, validate: np.ndarray) -> np.ndarr
         first, last = np.searchsorted(distinct, lo), np.searchsorted(distinct, hi)
         return ((code >= first - roles.gap) & (code <= last + roles.gap)).to_numpy()
     unit = getattr(roles, "time_unit", None)
-    older = _shift_time(lo, -roles.gap, roles.gap_unit, time_unit=unit)
-    newer = _shift_time(hi, roles.gap, roles.gap_unit, time_unit=unit)
+    older = _shift_time(time.to_numpy(), lo, -roles.gap, roles.gap_unit, time_unit=unit)
+    newer = _shift_time(time.to_numpy(), hi, roles.gap, roles.gap_unit, time_unit=unit)
     return ((fit_time >= older) & (fit_time <= newer)).to_numpy()
 
 
