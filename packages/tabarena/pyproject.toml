@@ -101,6 +101,20 @@ preprocessing = ["skrub"]
 # FIXME: To use `uv`, you need to do `uv pip install --prerelease=allow .` so it recognizes pre-release data-foundry
 data-foundry = ["data-foundry>=0.0.3"]
 
+# The v0.2 run path (`tabarena.pipeline`, `tabarena.method`, `tabarena.run`): tasks come from
+# `data_foundry.task`, records are pydantic models, arrays are Parquet files. scikit-learn and scipy
+# back the text step and the calibrator, rdkit the SMILES step (pinned: its descriptor values are
+# part of the feature cache key through the library version).
+run = [
+  "tabarena[data-foundry]",
+  "pydantic>=2.6",
+  "pyarrow>=14",
+  "psutil",
+  "scikit-learn",
+  "scipy",
+  "rdkit==2026.03.6",
+]
+
 # Core model extras — installed together via the `benchmark` union below.
 tabpfn = [
   "tabpfn>=8.0.8",
@@ -241,6 +255,7 @@ benchmark = [
   "tabarena[tabdpt]",
   "tabarena[tabm]",
   "tabarena[data-foundry]",
+  "tabarena[run]",
   "tabarena[plot]",
   "tabarena[text]",
   "tabarena[preprocessing]",

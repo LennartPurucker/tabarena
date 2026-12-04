@@ -1,0 +1,50 @@
+"""The seeds of one work item, derived from the root seed of its dataset.
+
+The derivation is frozen: ``tests/tabarena/run/test_seeds.py`` holds a table of its values. Anyone who reads
+a release can repeat it with numpy alone and gets the same inner folds.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+SEED_BITS = 30
+"""A seed is below ``2**30``, so a seed plus a child number stays a positive int32."""
+REFIT_KEY = 0x7265666974
+"""The key the refit seed is spawned under (``refit`` in ASCII)."""
+
+
+def _draw(*entropy: int) -> int:
+    state = np.random.SeedSequence([int(e) for e in entropy]).generate_state(1, dtype=np.uint32)
+    return int(state[0] >> (32 - SEED_BITS))
+
+
+@dataclass(frozen=True)
+class Seeds:
+    """The seeds of one config on one outer split."""
+
+    data: int
+    """Inner folds and seeded samplers; the same for every method and config on a split."""
+    model: int
+    """Model randomness; changes with the config."""
+    refit: int
+    """The one fit on all sampled rows: the refit, or a fit without validation."""
+    replicate: int = 0
+    """0 on the board; other values are seed studies."""
+
+    @classmethod
+    def derive(cls, root: int, repeat: int, fold: int, config: int, replicate: int = 0) -> Seeds:
+        """The seeds of ``config`` on the outer split ``(repeat, fold)`` of a dataset with the root seed ``root``."""
+        model = _draw(root, replicate, repeat, fold, config)
+        return cls(
+            data=_draw(root, replicate, repeat, fold), model=model, refit=_draw(model, REFIT_KEY), replicate=replicate
+        )
+
+    def children(self, n: int, *, vary: bool) -> tuple[int, ...]:
+        """The seeds of ``n`` bag children: the model seed plus the child number, or the model seed for each.
+
+        ``vary`` follows AutoGluon's rule, which takes one seed and no list.
+        """
+        return tuple(self.model + k if vary else self.model for k in range(n))

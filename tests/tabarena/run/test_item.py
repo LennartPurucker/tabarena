@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import dataclasses
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from data_foundry.task import Predictions
+
+import tabarena.run.item as item_module
+from tabarena.method import settings_of
+from tabarena.pipeline import Holdout, StratifiedSubsample, pooled_oof, ref_of
+from tabarena.run import (
+    Budget,
+    RunRecord,
+    Seeds,
+    ag_pooled,
+    item_status,
+    labels_hash,
+    read_arrays,
+    read_heartbeat,
+    read_record,
+    record_failure,
+    recorder as recorder_module,
+    rows_hash,
+    run_item,
+)
+
+from .helpers import ToySystem, register_toy, toy_env, toy_item, toy_task
+
+
+@pytest.fixture(autouse=True)
+def _toy():
+    register_toy()
+    ToySystem.calls.clear()
+
+
+@pytest.mark.parametrize("problem", ["binary", "multiclass", "regression"])
+def test_an_item_runs_and_its_record_states_what_happened(tmp_path, problem):
+    task = toy_task(tmp_path, problem=problem, n=900)
+    item, env = toy_item(task, fold=1), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    assert record.status == "ok" and record.failure is None
+    folder = env.item_dir(item.method, item.key)
+    assert read_record(folder) == record
+    assert RunRecord.model_validate_json((folder / "record.json").read_text()) == record
+
+    split = task.split(0, 1)
+    train = split.train()
+    assert record.item.model_dump() == {
+        "method": "ToySystem", "method_version": "", "config": 0, "dataset": "toy", "fit_key": task.fit_key,
+        "repeat": 0, "fold": 1, "seed_replicate": 0, "attempt": 0,
+    }  # fmt: skip
+    assert record.seeds == Seeds.derive(task.seed, 0, 1, 0)
+    assert record.pipeline == ToySystem.settings.pipeline.refs()
+    data = record.data
+    assert (data.n_fit_rows, data.n_test_rows, data.n_features_in) == (600, 300, 3)
+    assert data.fit_rows_hash == rows_hash(train.X.index) == data.val_rows_hash
+    assert data.train_labels_hash == labels_hash(train.y)
+    assert (data.val_kind, data.oof_coverage, data.rows_dropped, data.uuid) == ("kfold", 1.0, 0, task.spec.uuid)
+    assert record.method.n_children == 4 and record.method.child_seeds[0] == record.seeds.model
+    assert record.method_reported == {"api_version": "toy-1"}
+    assert record.versions.tabarena and record.versions.data_foundry
+
+    arrays = read_arrays(folder)
+    assert arrays.pred_test.index.equals(pd.Index(split.positions("test")))
+    assert arrays.pred_final is None  # the stored parameters give it back from the raw output
+    assert len(arrays.children) == 4
+    np.testing.assert_array_equal(
+        np.mean([c.values for c in arrays.children], axis=0).astype(np.float32), arrays.pred_test.values
+    )
+    assert arrays.validation.kind == "kfold" and arrays.fit_rows.equals(train.X.index)
+    assert record.predictions.derived == {"pooled": "ag_pooled"}
+    assert set(record.predictions.files) == {"test.parquet", "fit.parquet", "children.parquet"}
+
+    scores = split.score(arrays.pred_test)
+    assert record.scores.test_error_raw == pytest.approx(scores.test_error)
+    assert record.scores.score_fp == task.spec.fingerprints.score
+    pooled = pooled_oof(arrays.validation)
+    assert record.scores.val_error == pytest.approx(train.scorer.on(np.asarray(pooled.index))(pooled))
+    timing = record.timing
+    assert timing.fit_s >= timing.parts["model"] > 0 and timing.predict_s > 0
+    assert {"warmup", "sampler", "read", "features", "post", "prepare_predict", "save"} <= set(timing.parts)
+    assert record.resources.cpus >= 1 and record.resources.peak_memory_gb > 0
+    assert item_status(item, env.out) == "done"
+    assert not list((tmp_path / "scratch").iterdir())
+
+
+class SpySplit:
+    """A split that logs every call."""
+
+    def __init__(self, split, calls):
+        self._split, self._calls = split, calls
+
+    def __getattr__(self, name):
+        value = getattr(self._split, name)
+        if not callable(value):
+            return value
+
+        def logged(*args, **kwargs):
+            self._calls.append(name)
+            return value(*args, **kwargs)
+
+        return logged
+
+
+def test_access_order(tmp_path, monkeypatch):
+    task = toy_task(tmp_path)
+    calls: list[str] = ToySystem.calls
+    real = item_module.open_split
+
+    def spied(item, env=None):
+        opened, split = real(item, env)
+        return opened, SpySplit(split, calls)
+
+    monkeypatch.setattr(item_module, "open_split", spied)
+    assert run_item(toy_item(task), env=toy_env(tmp_path)).status == "ok"
+    assert calls == ["warmup", "train_index", "train", "fit", "test", "score"]
+
+
+def test_a_method_that_raises_leaves_a_failure_record(tmp_path):
+    task = toy_task(tmp_path)
+    item, env = toy_item(task, config=2), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    failure = record.failure
+    assert record.status == "failed" and record.scores is None
+    assert (failure.exit_cause, failure.stage) == ("exception", "model")
+    assert failure.exception["type"] == "builtins.RuntimeError" and "told to fail" in failure.exception["message"]
+    assert failure.exception["raised_by"] == "method" and failure.exception["frame"] == "helpers.py:fit"
+    assert failure.data_shape == {"rows": 160, "features": 3, "classes": 2, "cells": 480}
+    assert failure.budget_use["budget"]["fit_s"] == 60.0 and len(failure.signature) == 12
+    assert read_record(env.item_dir(item.method, item.key)) == record
+    assert item_status(item, env.out) == "failed"
+    again = run_item(dataclasses.replace(item, attempt=1), env=env)
+    assert again.failure.signature == failure.signature
+    with pytest.raises(RuntimeError, match="told to fail"):
+        run_item(dataclasses.replace(item, attempt=2), env=env, on_error="raise")
+    assert item_status(dataclasses.replace(item, attempt=2), env.out) == "failed"
+
+
+def test_a_fit_past_its_deadline_is_a_time_out(tmp_path, monkeypatch):
+    task = toy_task(tmp_path)
+    monkeypatch.setattr("tabarena.run.budget.GRACE_S", 0.0)
+    monkeypatch.setattr(recorder_module, "deadline", lambda limit: None if limit is None else 1.1 * limit)
+    env = toy_env(tmp_path)
+    slow = toy_item(task, config=3, budget=Budget(fit_s=0.05, predict_s=60.0))
+    record = run_item(slow, env=env)
+    assert record.status == "failed"
+    assert (record.failure.exit_cause, record.failure.stage) == ("hard_kill_timeout", "fit")
+    assert record.failure.budget_use["charged"]["fit"] > 0.05
+    in_time = run_item(toy_item(task, config=3, fold=1, budget=Budget(fit_s=30.0, predict_s=60.0)), env=env)
+    assert in_time.status == "ok"
+    predict = run_item(toy_item(task, fold=2, budget=Budget(fit_s=30.0, predict_s=1e-6)), env=env)
+    assert (predict.failure.exit_cause, predict.failure.stage) == ("predict_timeout", "predict")
+
+
+def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):
+    frame = pd.DataFrame({"a": np.arange(240.0), "g": np.repeat(np.arange(60), 4), "y": np.tile([0, 1, 1, 0], 60)})
+    task = toy_task(tmp_path, frame=frame, group="g")
+    ok = run_item(toy_item(task), env=toy_env(tmp_path))
+    assert ok.status == "ok", ok.failure
+    record = run_item(toy_item(task, config=4), env=toy_env(tmp_path))
+    assert (record.failure.exit_cause, record.failure.stage) == ("invalid", "post")
+    assert "validation report" in record.failure.exception["message"]
+
+
+def test_the_context_states_what_is_left_of_the_fit_budget(tmp_path, monkeypatch):
+    task = toy_task(tmp_path)
+    seen = {}
+    fit = ToySystem.fit
+
+    def spy(self, train, *, ctx):
+        seen.update(
+            budget_s=ctx.budget_s,
+            cpus=ctx.cpus,
+            metric=ctx.metric.name,
+            scratch=ctx.scratch_dir.is_dir(),
+            seeds=ctx.seeds,
+        )
+        ctx.progress(children_done=1)
+        return fit(self, train, ctx=ctx)
+
+    monkeypatch.setattr(ToySystem, "fit", spy)
+    record = run_item(toy_item(task, budget=Budget(fit_s=50.0, predict_s=None)), env=toy_env(tmp_path))
+    assert record.status == "ok"
+    assert 49.0 < seen["budget_s"] <= 50.0 and seen["cpus"] >= 1 and seen["metric"] == "roc_auc" and seen["scratch"]
+    assert seen["seeds"] == record.seeds
+
+
+def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
+    task = toy_task(tmp_path, n=600)
+    study = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=100)))}
+    item, env = toy_item(task, study=study), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    assert record.status == "ok", record.failure
+    assert record.pipeline["sampler"].id == "stratified_subsample" and record.pipeline["sampler"].params == {
+        "max_rows": 100
+    }
+    assert record.data.n_fit_rows == 100
+    assert record.timing.fit_s == pytest.approx(record.timing.parts["fit"] + record.timing.parts["sampler"])
+    default = run_item(toy_item(task, fold=1), env=env)
+    assert default.timing.fit_s == pytest.approx(default.timing.parts["fit"])  # the default sampler is on no clock
+    assert settings_of(ToySystem, {}, {"validation": Holdout(0.2)}).pipeline.validation == Holdout(0.2)
+    with pytest.raises(ValueError, match="none"):
+        settings_of(ToySystem, {}, {"sampling": None})
+
+
+def test_the_launcher_writes_the_failure_of_an_item_it_killed(tmp_path, monkeypatch):
+    task = toy_task(tmp_path)
+    item, env = toy_item(task), toy_env(tmp_path)
+    assert item_status(item, env.out) == "missing"
+    folder = env.item_dir(item.method, item.key)
+    beat = {"time": 0.0, "open": [{"phase": "fit", "elapsed_s": 4000.0, "limit_s": 3600.0}, {"phase": "model", "elapsed_s": 3990.0, "limit_s": None}],
+            "parts": {"warmup": 1.0}, "charged": {"fit": 4000.0, "predict": 0.0}, "peak_memory_gb": 3.5, "progress": {"children_done": 2}}  # fmt: skip
+    recorder_module.write_json(folder / "heartbeat.json", beat)
+    assert read_heartbeat(folder)["progress"] == {"children_done": 2}
+    assert item_status(item, env.out) == "stale"
+    monkeypatch.setattr(item_module.time, "time", lambda: 100.0)
+    assert item_status(item, env.out) == "running"
+    failure = record_failure(item, "hard_kill_timeout", -9, "log\nKilled", store=env.out)
+    assert (failure.exit_cause, failure.stage, failure.progress) == ("hard_kill_timeout", "model", {"children_done": 2})
+    assert item_status(item, env.out) == "failed"
+    assert read_record(folder).failure == failure
+
+
+def test_the_pooled_array_is_stored_only_when_the_layers_do_not_give_it_back(tmp_path):
+    from tabarena.method import Validation
+    from tabarena.run.arrays import write_fit
+
+    rng = np.random.default_rng(0)
+    axis = pd.Index(np.arange(10, 40))
+    fold_of = np.stack([np.arange(30) % 3, 3 + (np.arange(30) % 2)])
+    fold_of[1, :4] = -1
+    layers = rng.random((2, 30, 3)).astype(np.float32)
+    oof = tuple(Predictions(layers[r][fold_of[r] >= 0], kind="proba", index=axis[fold_of[r] >= 0]) for r in range(2))
+    pooled = ag_pooled(layers, fold_of)
+    assert pooled.dtype == np.float32 and not np.isnan(pooled).any()
+    np.testing.assert_array_equal(pooled[:4], layers[0][:4])
+    same = Validation(oof=oof, fold_of=fold_of, kind="kfold", pooled=Predictions(pooled, kind="proba", index=axis))
+    _, derived = write_fit(tmp_path / "same", axis, same)
+    assert derived == {"pooled": "ag_pooled"}
+    back = read_arrays_fit(tmp_path / "same")
+    assert back.pooled is None
+    np.testing.assert_array_equal(pooled_oof(back).values, pooled)
+    np.testing.assert_array_equal(back.fold_of, fold_of)
+    np.testing.assert_array_equal(back.oof[1].values, oof[1].values)
+
+    other = (layers.mean(axis=0)).astype(np.float32)  # a mean in float32, over every row: other bits
+    differs = Validation(
+        oof=oof,
+        fold_of=fold_of,
+        kind="kfold",
+        pooled=Predictions(other, kind="proba", index=axis),
+        dropped=np.array([], dtype=int),
+    )
+    _, derived = write_fit(tmp_path / "differs", axis, differs)
+    assert derived == {}
+    np.testing.assert_array_equal(read_arrays_fit(tmp_path / "differs").pooled.values, other)
+
+
+def read_arrays_fit(folder):
+    from tabarena.run.arrays import write_test
+
+    write_test(folder, Predictions(np.zeros(2, dtype=np.float32), kind="value", index=pd.Index([0, 1])), None)
+    return read_arrays(folder).validation
+
+
+def test_record_json_is_plain_and_complete(tmp_path):
+    task = toy_task(tmp_path, problem="binary", metric="f1")
+    item, env = toy_item(task), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    assert record.status == "ok", record.failure
+    raw = json.loads((env.item_dir(item.method, item.key) / "record.json").read_text())
+    assert raw["schema_version"] == 2 and raw["scores"]["metric"] == "f1"
+    assert raw["pipeline"]["features"] == {"id": "feature_steps", "version": 1, "params": {"steps": []}}
+    assert raw["pipeline"]["calibration"]["id"] == "none"
+    assert record.scores.val_error is not None and 0.0 <= record.scores.val_error <= 1.0
+    arrays = read_arrays(env.item_dir(item.method, item.key))
+    assert arrays.pred_test.kind == "proba"  # the raw output; the labels the metric takes follow from it

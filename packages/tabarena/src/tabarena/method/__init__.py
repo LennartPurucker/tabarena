@@ -2,6 +2,46 @@
 
 from __future__ import annotations
 
-from tabarena.method.report import Fitted, Validation
+from tabarena.method.context import FitContext
+from tabarena.method.registry import (
+    Method,
+    MethodEntry,
+    Runner,
+    build,
+    build_method,
+    explain_item,
+    method_entry,
+    register_method,
+)
+from tabarena.method.report import FitReport, Fitted, Validation
+from tabarena.method.settings import (
+    MethodSettings,
+    ModelSpec,
+    class_settings,
+    largest_fit_rows,
+    settings_of,
+    split_config,
+)
+from tabarena.method.system import SystemMethod
 
-__all__ = ["Fitted", "Validation"]
+__all__ = [
+    "FitContext",
+    "FitReport",
+    "Fitted",
+    "Method",
+    "MethodEntry",
+    "MethodSettings",
+    "ModelSpec",
+    "Runner",
+    "SystemMethod",
+    "Validation",
+    "build",
+    "build_method",
+    "class_settings",
+    "explain_item",
+    "largest_fit_rows",
+    "method_entry",
+    "register_method",
+    "settings_of",
+    "split_config",
+]

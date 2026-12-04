@@ -1,0 +1,105 @@
+"""Work items: what a worker is handed, as plain data.
+
+A :class:`WorkBatch` is a JSON-lines file. Its first line is the header (release, environment, code), and
+every other line is one :class:`WorkItem`.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from data_foundry.task import TaskRef
+
+from tabarena.run.budget import Budget
+
+BATCH_SCHEMA = 1
+
+
+@dataclass(frozen=True)
+class WorkItem:
+    """One model config or system on one outer split of one task."""
+
+    method: str
+    """The registry name."""
+    config: int
+    """The position in the method's ordered config list; 0 is the default."""
+    task: TaskRef
+    repeat: int
+    fold: int
+    budget: Budget
+    seed_replicate: int = 0
+    """0 on the board; other values are seed studies."""
+    preemptible: bool = True
+    """False for an item too long to finish between preemptions."""
+    study: dict | None = None
+    """The ablation override as stored: an element name to its reference, or to ``None`` for a stage switched off."""
+    attempt: int = 0
+
+    @property
+    def key(self) -> str:
+        """The item's path below a method's results: dataset, split, config, replicate and attempt."""
+        replicate = f"_s{self.seed_replicate}" if self.seed_replicate else ""
+        return f"{self.task.name}/r{self.repeat}_f{self.fold}/c{self.config}{replicate}/a{self.attempt}"
+
+    def to_dict(self) -> dict[str, Any]:
+        """The item as one JSON object."""
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> WorkItem:
+        """The item of :meth:`to_dict`."""
+        return cls(**{**data, "task": TaskRef(**data["task"]), "budget": Budget(**data["budget"])})
+
+    def retry(self) -> WorkItem:
+        """The same item as its next attempt."""
+        return dataclasses.replace(self, attempt=self.attempt + 1)
+
+
+@dataclass(frozen=True)
+class WorkBatch:
+    """The items of one run, and the environment every worker must run them in."""
+
+    items: tuple[WorkItem, ...]
+    release: str
+    lock_hash: str
+    """The hash of the lock file of the environment."""
+    code_sha: str
+
+    def __post_init__(self) -> None:
+        """Items are a tuple, and no item is named twice."""
+        object.__setattr__(self, "items", tuple(self.items))
+        keys = [(item.method, item.key) for item in self.items]
+        if len(set(keys)) != len(keys):
+            twice = sorted({k for k in keys if keys.count(k) > 1})[:3]
+            raise ValueError(f"A batch names an item once; twice here: {twice}.")
+
+    def save(self, path: str | Path) -> None:
+        """Write the batch as JSON lines."""
+        header = {
+            "schema": BATCH_SCHEMA,
+            "release": self.release,
+            "lock_hash": self.lock_hash,
+            "code_sha": self.code_sha,
+        }
+        lines = [json.dumps(header), *(json.dumps(item.to_dict(), sort_keys=True) for item in self.items)]
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text("\n".join(lines) + "\n")
+
+    @classmethod
+    def load(cls, path: str | Path) -> WorkBatch:
+        """Read a batch written by :meth:`save`."""
+        lines = [line for line in Path(path).read_text().splitlines() if line.strip()]
+        header = json.loads(lines[0])
+        if header.pop("schema", None) != BATCH_SCHEMA:
+            raise ValueError(f"{path} is no work batch of schema {BATCH_SCHEMA}.")
+        return cls(items=tuple(WorkItem.from_dict(json.loads(line)) for line in lines[1:]), **header)
+
+    def explain(self) -> str:
+        """Per item: the resolved elements of its pipeline, the largest single fit, and the limits it runs under."""
+        from tabarena.method import explain_item
+
+        return "\n".join(explain_item(item) for item in self.items)

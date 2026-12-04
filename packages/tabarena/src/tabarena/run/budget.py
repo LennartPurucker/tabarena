@@ -1,0 +1,68 @@
+"""Time budgets: a property of the task, the same for every method."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from data_foundry.task import TaskSpec
+
+HARD_FACTOR = 1.1
+"""A deadline is this multiple of its limit, plus the grace."""
+GRACE_S = 120.0
+"""Seconds a phase may run over ``HARD_FACTOR`` times its limit before it counts as a time-out."""
+
+
+@dataclass(frozen=True)
+class Budget:
+    """The limits of one work item, in seconds."""
+
+    fit_s: float
+    """One budget for everything on the fit clock."""
+    predict_s: float | None
+    """The limit of the predict clock; ``None`` is no limit."""
+    setup_s: float = 900.0
+    """Stage, read and warm-up; and once more for the load before predict."""
+    part_caps: dict[str, float] | None = None
+    """Optional caps inside the fit clock, by part: ``sampler``, ``features``, ``post``."""
+
+    def limit(self, phase: str) -> float | None:
+        """The limit of a clock (``fit``, ``predict``), of ``setup``, or the cap of a part; ``None`` without one."""
+        if phase in ("fit", "predict", "setup"):
+            return getattr(self, f"{phase}_s")
+        return (self.part_caps or {}).get(phase)
+
+
+def deadline(limit: float | None, *, grace_s: float = GRACE_S) -> float | None:
+    """The seconds after which a phase with ``limit`` is a time-out. The launcher kills at the same point."""
+    return None if limit is None else HARD_FACTOR * limit + grace_s
+
+
+@dataclass(frozen=True)
+class BudgetPolicy:
+    """How budgets follow from a task. Every number is a setting of the plan."""
+
+    a: float
+    """The fit budget is ``clamp(a * cells ** b, fit_min_s, fit_max_s)``."""
+    b: float
+    fit_min_s: float = 3_600.0
+    fit_max_s: float = 36_000.0
+    predict: float | Literal["fit"] | None = "fit"
+    """Seconds, the fit budget, or no limit."""
+    setup_s: float = 900.0
+    system_multiple: float = 4.0
+    """A system's fit budget, in per-config budgets."""
+    part_caps: dict[str, float] | None = None
+
+    def budget(self, spec: TaskSpec, *, system: bool = False) -> Budget:
+        """The budget of every item on the task of ``spec``.
+
+        The cells are the train rows of the largest outer split, after the row budget, times the features.
+        """
+        cells = max(facts.n_train for facts in spec.split_facts) * len(spec.info.features)
+        fit_s = min(max(self.a * cells**self.b, self.fit_min_s), self.fit_max_s)
+        predict_s = fit_s if self.predict == "fit" else self.predict
+        if system:
+            fit_s *= self.system_multiple
+        return Budget(fit_s=float(fit_s), predict_s=predict_s, setup_s=self.setup_s, part_caps=self.part_caps)

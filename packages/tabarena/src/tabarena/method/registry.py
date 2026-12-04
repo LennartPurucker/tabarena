@@ -1,0 +1,137 @@
+"""The methods a run can build by name: a model class or a system class, and its ordered config list."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+from tabarena.method.settings import MethodSettings, largest_fit_rows, settings_of, split_config
+from tabarena.method.system import SystemMethod
+
+_METHODS: dict[str, MethodEntry] = {}
+
+
+@dataclass(frozen=True)
+class MethodEntry:
+    """One registered method."""
+
+    name: str
+    cls: type
+    """An AutoGluon model class, or a :class:`SystemMethod` subclass."""
+    configs: Sequence[dict[str, Any]] | Callable[[int], dict[str, Any]] = ({},)
+    """The ordered config list, or a function from a position to its config. Position 0 is the default."""
+
+    @property
+    def kind(self) -> Literal["model", "system"]:
+        """Whether the class is a system or a model that AutoGluon fits."""
+        return "system" if isinstance(self.cls, type) and issubclass(self.cls, SystemMethod) else "model"
+
+    def config(self, position: int) -> dict[str, Any]:
+        """The config at ``position``.
+
+        Raises:
+            IndexError: The method has no config at that position.
+        """
+        if callable(self.configs):
+            return dict(self.configs(position))
+        if not 0 <= position < len(self.configs):
+            raise IndexError(f"{self.name} has {len(self.configs)} configs; there is no config {position}.")
+        return dict(self.configs[position])
+
+
+def register_method(entry: MethodEntry, *, replace: bool = False) -> MethodEntry:
+    """Add a method to the registry.
+
+    Raises:
+        ValueError: The name is taken by another class and ``replace`` is not set.
+    """
+    known = _METHODS.get(entry.name)
+    if known is not None and known.cls is not entry.cls and not replace:
+        raise ValueError(f"The method {entry.name!r} is already registered as {known.cls.__name__}.")
+    _METHODS[entry.name] = entry
+    return entry
+
+
+def method_entry(name: str) -> MethodEntry:
+    """The registered method ``name``; a model of TabArena's model registry is registered on first use.
+
+    Raises:
+        KeyError: No method of that name exists.
+    """
+    if name not in _METHODS:
+        from tabarena.method.legacy_registry import entry_from_model_registry
+
+        entry = entry_from_model_registry(name)
+        if entry is None:
+            raise KeyError(f"No method {name!r} is registered. Known: {sorted(_METHODS)}.")
+        _METHODS[name] = entry
+    return _METHODS[name]
+
+
+class Method(Protocol):
+    """What a run holds: the AutoGluon adapter around a model, or a system."""
+
+    settings: MethodSettings
+
+    def warmup(self) -> None:
+        """Imports, weights and compilation, for fit and predict; sees no data."""
+        ...
+
+    def fit(self, train: Any, *, ctx: Any) -> Any:
+        """Fit on the sampled train rows, build and report the validation."""
+        ...
+
+
+class Runner(Protocol):
+    """Where a method's code runs: this process, or a sandbox."""
+
+    def wrap(self, method: Method) -> Method:
+        """The method as the runner executes it."""
+        ...
+
+
+def build(name: str, config: int = 0, study: dict | None = None, runner: Runner | None = None) -> Method:
+    """The method ``name`` with the config at position ``config``, its settings resolved."""
+    entry = method_entry(name)
+    hyperparameters, _ = split_config(entry.config(config))
+    settings = settings_of(entry.cls, entry.config(config), study)
+    if entry.kind == "system":
+        method: Method = entry.cls(hyperparameters, settings=settings)
+    else:
+        from tabarena.method.autogluon import AutoGluonMethod
+
+        method = AutoGluonMethod(entry.cls, hyperparameters, settings=settings)
+    return method if runner is None else runner.wrap(method)
+
+
+def build_method(item: Any, runner: Runner | None = None) -> Method:
+    """The method of a work item."""
+    return build(item.method, item.config, item.study, runner)
+
+
+def explain_item(item: Any) -> str:
+    """One work item in words: the resolved pipeline, the largest single fit, the limits and the budget."""
+    from data_foundry.task import Task
+
+    entry = method_entry(item.method)
+    settings = settings_of(entry.cls, entry.config(item.config), item.study)
+    lines = [f"{item.method} c{item.config} on {item.task.name} r{item.repeat} f{item.fold} ({entry.kind})"]
+    lines += [
+        f"  {name}: {ref.id}@{ref.version} {ref.params or ''}".rstrip()
+        for name, ref in settings.pipeline.refs().items()
+    ]
+    budget = item.budget
+    lines.append(f"  budget: fit {budget.fit_s:,.0f} s, predict {budget.predict_s}, setup {budget.setup_s:,.0f} s")
+    try:
+        spec = Task.open(item.task).spec
+    except Exception as error:
+        lines.append(f"  task not readable here: {type(error).__name__}")
+        return "\n".join(lines)
+    facts = spec.split_address(item.repeat, item.fold)
+    rows = largest_fit_rows(facts.n_train, settings.pipeline, can_refit=settings.can_refit_full)
+    features = len(spec.info.features)
+    classes = None if spec.info.classes is None else len(spec.info.classes)
+    over = settings.over_limits(rows=rows, features=features, classes=classes)
+    lines.append(f"  largest single fit: {rows:,} rows x {features:,} features; limits broken: {over or 'none'}")
+    return "\n".join(lines)

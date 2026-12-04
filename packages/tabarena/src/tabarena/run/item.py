@@ -1,0 +1,267 @@
+"""One work item: one model config or system on one outer split.
+
+:func:`run_item` holds the benchmark protocol. Test labels are read in one place (``Split.score``), test rows
+are loaded after fit has returned, and a method receives train rows, a context and later test rows; it never
+holds the split or the task.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from data_foundry.task import (
+    Split,
+    Task,
+    open_split as _open_split,
+)
+
+from tabarena.method import FitContext, build_method
+from tabarena.pipeline import check_validation
+from tabarena.pipeline.post import default_decision
+from tabarena.run.machine import RunEnv
+from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord
+from tabarena.run.recorder import (
+    HEARTBEAT_FILE,
+    RECORD_FILE,
+    STALE_S,
+    InvalidOutputError,
+    Recorder,
+    read_heartbeat,
+    read_record,
+    write_json,
+)
+from tabarena.run.seeds import Seeds
+
+if TYPE_CHECKING:
+    from tabarena.method import Runner
+    from tabarena.run.work import WorkBatch, WorkItem
+
+DATA_FOLDER = "data"
+"""The folder of a run mirror that holds the release: the tasks of the batch."""
+
+
+def open_split(item: WorkItem, env: RunEnv | None = None) -> tuple[Task, Split]:
+    """The task and the outer split of a work item, from the run mirror; nothing is downloaded with one."""
+    env = env or RunEnv.from_environment()
+    store = None if env.mirror is None or item.task.path is not None else env.mirror / DATA_FOLDER
+    return _open_split(item.task, item.repeat, item.fold, store=store)
+
+
+def run_item(
+    item: WorkItem,
+    *,
+    runner: Runner | None = None,
+    env: RunEnv | None = None,
+    on_error: Literal["record", "raise"] = "record",
+) -> RunRecord:
+    """Run one work item and write its record.
+
+    Args:
+        item: The work item.
+        runner: Where the method's code runs; this process when ``None``.
+        env: The folders of the run; from the environment when ``None``.
+        on_error: ``record`` returns the failed record of a run that raised; ``raise`` writes it and raises.
+
+    Returns:
+        The record, with the status ``ok`` or ``failed``.
+    """
+    env = env or RunEnv.from_environment()
+    started = time.perf_counter()
+    task, split = open_split(item, env)
+    method = build_method(item, runner)
+    pipe = method.settings.pipeline
+    seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
+    record = Recorder.start(item, method.settings, seeds, env=env, task=task)
+    record.parts["open"] = time.perf_counter() - started
+    record.manifest_sha256 = _manifest_sha256(item, env)
+    budget, train = item.budget, None
+    try:
+        ctx = FitContext.of(item, seeds, record)
+        with record.timed("warmup", limit=budget.setup_s):
+            method.warmup()
+        with record.timed("sampler", limit=budget.limit("sampler")):
+            rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+        with record.timed("read"):
+            train = split.train(rows)
+        with record.timed("fit", limit=record.left("fit")):
+            with record.timed("features", limit=budget.limit("features")):
+                steps, train = pipe.features.fit_transform(train, cache=record.cache)
+                record.features(steps)
+            with record.timed("model"):
+                fitted = method.fit(train, ctx=ctx)
+            with record.timed("post", limit=budget.limit("post")):
+                _checked(fitted.validation, train)
+                post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
+        with record.timed("read_test"):
+            test = split.test()
+        with record.timed("prepare_predict", limit=budget.setup_s):
+            fitted.prepare_predict()
+        with record.timed("predict", limit=budget.predict_s):
+            raw = fitted.predict(steps.transform(test))
+            final = post.transform(raw)
+        with record.timed("score"):
+            scores = _scored(split, final, raw)
+        return record.finish(scores, train=train, fitted=fitted, post=post, raw=raw, final=final)
+    except BaseException as error:
+        failed = record.fail(error, train=train)
+        if on_error == "raise" or not isinstance(error, Exception):
+            raise
+        return failed
+
+
+def _checked(validation, train) -> None:
+    try:
+        check_validation(validation, train)
+    except ValueError as error:
+        raise InvalidOutputError(f"The method's validation report fails its check: {error}") from error
+
+
+def _scored(split: Split, final, raw):
+    """The scores of the final prediction and of the raw output, the latter as labels when the metric takes labels."""
+    info = split.task.info
+    if raw.kind == "proba" and info.metric.prediction == "label":
+        raw = default_decision(raw, info)
+    try:
+        return split.score(final, raw=raw)
+    except ValueError as error:
+        raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
+
+
+def _manifest_sha256(item: WorkItem, env: RunEnv) -> str | None:
+    """The sha256 of the manifest of the release the item reads, or ``None`` for a task read by its path."""
+    if item.task.release is None or item.task.path is not None:
+        return None
+    from data_foundry.release import get_release
+
+    store = None if env.mirror is None else env.mirror / DATA_FOLDER
+    return hashlib.sha256(get_release(item.task.release, store=store).manifest.to_bytes()).hexdigest()
+
+
+def prepare(batch: WorkBatch, mirror: str | Path) -> None:
+    """Fill the run mirror once per run: the tasks of the batch, and what each method fetches in its warm-up.
+
+    The feature cache is filled as it is read: an entry fetched from the cache behind the mirror is kept in
+    ``<mirror>/features``.
+    """
+    from data_foundry.release import get_release
+
+    mirror = Path(mirror)
+    released = sorted({item.task.name for item in batch.items if item.task.path is None})
+    if released:
+        get_release(batch.release).mirror(mirror / DATA_FOLDER, datasets=released)
+    for name, config, study in sorted({(i.method, i.config, json.dumps(i.study, sort_keys=True)) for i in batch.items}):
+        from tabarena.method import build
+
+        build(name, config, json.loads(study)).warmup()
+
+
+def stage(item: WorkItem, mirror: str | Path, local: str | Path | None = None) -> RunEnv:
+    """Copy the task of one item from the run mirror to local disk, and name the folders of the item's run.
+
+    Args:
+        item: The work item.
+        mirror: The run mirror.
+        local: A folder on the worker's disk; the mirror is read in place when ``None``.
+
+    Returns:
+        The environment to run the item in, with the results going to ``<mirror>/results``.
+    """
+    mirror = Path(mirror)
+    out = mirror / "results"
+    if local is None or item.task.path is not None:
+        return RunEnv(out=out, mirror=mirror)
+    from data_foundry.release import get_release
+
+    local = Path(local)
+    get_release(item.task.release, store=mirror / DATA_FOLDER).mirror(local / DATA_FOLDER, datasets=[item.task.name])
+    return RunEnv(out=out, mirror=local, scratch=local / "scratch", feature_cache=str(mirror / "features"))
+
+
+def item_status(item: WorkItem, store: str | Path) -> Literal["done", "running", "stale", "failed", "missing"]:
+    """What the results folder ``store`` says about an item.
+
+    ``done`` and ``failed`` come from its record. Without a record, a heartbeat younger than five minutes
+    means ``running`` and an older one ``stale``: the item died without a word, and the launcher writes its
+    failure record.
+    """
+    folder = RunEnv(out=Path(store)).item_dir(item.method, item.key)
+    record = read_record(folder)
+    if record is not None:
+        return "done" if record.status == "ok" else "failed"
+    beat = read_heartbeat(folder)
+    if beat is None:
+        return "missing"
+    return "running" if time.time() - float(beat.get("time", 0.0)) < STALE_S else "stale"
+
+
+def record_failure(
+    item: WorkItem, exit_cause: str, returncode: int, log: str, *, store: str | Path | None = None
+) -> FailureRecord:
+    """Write the failure record of an item that ended without one: the launcher's side.
+
+    Args:
+        item: The work item.
+        exit_cause: Why it ended (``hard_kill_timeout``, ``oom_host``, ``preempted``, ``infra``, ``signal``, ...).
+        returncode: The exit code of the item's process.
+        log: The end of the item's log.
+        store: The results folder; from the environment when ``None``.
+
+    Returns:
+        The failure record. The stage and the progress come from the item's last heartbeat.
+    """
+    env = RunEnv(out=Path(store)) if store is not None else RunEnv.from_environment()
+    folder = env.item_dir(item.method, item.key)
+    beat = read_heartbeat(folder) or {}
+    open_phases = beat.get("open") or []
+    stage_name = open_phases[-1]["phase"] if open_phases else "setup"
+    exception = {"type": f"exit:{returncode}", "message": log[-2_000:], "frame": "", "raised_by": "launcher"}
+    failure = FailureRecord(
+        exit_cause=exit_cause,
+        stage=stage_name,
+        exception=exception,
+        progress=beat.get("progress") or {},
+        budget_use={
+            "budget": item.to_dict()["budget"],
+            "parts": beat.get("parts") or {},
+            "charged": beat.get("charged") or {},
+            "peak_memory_gb": beat.get("peak_memory_gb"),
+            "open": open_phases,
+        },
+    )
+    failure.signature = FailureRecord.sign(exit_cause, stage_name, exception)
+    record = RunRecord(
+        status="failed",
+        failure=failure,
+        item=ItemKey(
+            method=item.method,
+            method_version="",
+            config=item.config,
+            dataset=item.task.name,
+            fit_key="",
+            repeat=item.repeat,
+            fold=item.fold,
+            seed_replicate=item.seed_replicate,
+            attempt=item.attempt,
+        ),
+        method=MethodRef(model_type=item.method),
+        pipeline={},
+        seeds=Seeds(data=-1, model=-1, refit=-1, replicate=item.seed_replicate),
+    )
+    write_json(folder / RECORD_FILE, record.model_dump_json(indent=1))
+    return failure
+
+
+__all__ = [
+    "HEARTBEAT_FILE",
+    "RECORD_FILE",
+    "item_status",
+    "open_split",
+    "prepare",
+    "record_failure",
+    "run_item",
+    "stage",
+]
