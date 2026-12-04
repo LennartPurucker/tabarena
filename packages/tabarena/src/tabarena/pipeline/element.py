@@ -1,0 +1,82 @@
+"""Pipeline elements: the decorator that names one, and the reference a run record stores."""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from typing import Any
+
+_ELEMENTS: dict[tuple[str, int], type] = {}
+
+
+@dataclass(frozen=True)
+class ElementRef:
+    """An element as a record stores it: id, version and parameters, enough for :func:`from_ref`."""
+
+    id: str
+    version: int
+    params: dict
+
+
+def element(id: str, *, version: int):
+    """Class decorator that registers a frozen dataclass as the pipeline element ``id`` at ``version``.
+
+    The dataclass fields are the recorded parameters of the element, so they hold plain data
+    (numbers, strings, tuples, dicts, ``None``) or other elements. Change the version whenever the
+    same parameters would give another result.
+    """
+
+    def register(cls: type) -> type:
+        if not (dataclasses.is_dataclass(cls) and cls.__dataclass_params__.frozen):
+            raise TypeError(f"{cls.__name__} has to be a frozen dataclass to be a pipeline element.")
+        known = _ELEMENTS.get((id, version))
+        if known is not None and (known.__module__, known.__qualname__) != (cls.__module__, cls.__qualname__):
+            raise ValueError(f"Element {id!r} version {version} is already {known.__module__}.{known.__qualname__}.")
+        _ELEMENTS[(id, version)] = cls
+        cls.element_id, cls.element_version = id, version
+        return cls
+
+    return register
+
+
+def is_element(obj: Any) -> bool:
+    """Whether ``obj`` is an instance of a registered element class."""
+    return hasattr(type(obj), "element_id") and not isinstance(obj, type)
+
+
+def ref_of(obj: Any) -> ElementRef:
+    """The reference of an element: its id, its version and its parameters as JSON-able data."""
+    if not is_element(obj):
+        raise TypeError(f"{obj!r} is not a pipeline element (its class lacks the @element decorator).")
+    params = {f.name: _plain(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+    return ElementRef(type(obj).element_id, type(obj).element_version, params)
+
+
+def from_ref(ref: ElementRef | dict) -> Any:
+    """Rebuild the element a reference names."""
+    if isinstance(ref, dict):
+        ref = ElementRef(ref["id"], ref["version"], ref["params"])
+    cls = _ELEMENTS.get((ref.id, ref.version))
+    if cls is None:
+        raise ValueError(f"No element {ref.id!r} at version {ref.version} is registered.")
+    return cls(**{name: _rebuild(value) for name, value in ref.params.items()})
+
+
+def _plain(value: Any) -> Any:
+    if is_element(value):
+        return dataclasses.asdict(ref_of(value))
+    if isinstance(value, (tuple, list)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return value
+
+
+def _rebuild(value: Any) -> Any:
+    if isinstance(value, dict) and set(value) == {"id", "version", "params"}:
+        return from_ref(value)
+    if isinstance(value, list):
+        return tuple(_rebuild(v) for v in value)
+    if isinstance(value, dict):
+        return {k: _rebuild(v) for k, v in value.items()}
+    return value

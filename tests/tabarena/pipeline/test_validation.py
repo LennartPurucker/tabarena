@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from tabarena.pipeline import (
+    DefaultValidation,
+    Fold,
+    Holdout,
+    InnerSplits,
+    KFold,
+    ModelOOF,
+    NoValidation,
+    blocked_folds,
+    check_inner_splits,
+    forward_windows,
+    group_kfold,
+    rare_class_rows,
+    stratified_kfold,
+    tiny_rule,
+)
+
+from .toy import toy_train
+
+
+def _same(a: InnerSplits, b: InnerSplits) -> bool:
+    return len(a.folds) == len(b.folds) and all(
+        np.array_equal(x.fit, y.fit) and np.array_equal(x.validate, y.validate)
+        for x, y in zip(a.folds, b.folds, strict=False)
+    )
+
+
+def _validated_once_per_repeat(splits: InnerSplits, rows: np.ndarray) -> None:
+    fold_of = splits.fold_of()
+    assert fold_of.shape == (splits.repeats, splits.n_rows)
+    expected = np.zeros(splits.n_rows, dtype=bool)
+    expected[rows] = True
+    for repeat in fold_of:
+        assert np.array_equal(repeat >= 0, expected)
+
+
+def test_pairs_shift_positions_past_dropped_rows():
+    splits = InnerSplits(
+        (Fold(np.array([0, 3]), np.array([4, 5])), Fold(np.array([4, 5]), np.array([0, 3]))),
+        n_folds=2,
+        n_rows=6,
+        dropped=np.array([1, 2]),
+    )
+    pairs = splits.pairs()
+    assert [p.tolist() for p in pairs[0]] == [[0, 1], [2, 3]]
+    assert splits.fold_of().tolist() == [[1, -1, -1, 1, 0, 0]]
+
+
+def test_stratified_kfold_is_a_seeded_partition():
+    train = toy_train(1000, problem="multiclass")
+    splits = stratified_kfold(train, k=8, repeats=2, seed=7)
+    check_inner_splits(splits, train)
+    assert (splits.n_folds, splits.repeats, len(splits.folds)) == (8, 2, 16)
+    _validated_once_per_repeat(splits, np.arange(1000))
+    shares = train.y.value_counts(normalize=True)
+    for fold in splits.folds:
+        assert len(fold.fit) + len(fold.validate) == 1000
+        assert (train.y.iloc[fold.validate].value_counts(normalize=True) - shares).abs().max() < 0.03
+    assert _same(splits, stratified_kfold(train, k=8, repeats=2, seed=7))
+    assert not _same(splits, stratified_kfold(train, k=8, repeats=2, seed=8))
+
+
+def test_folds_do_not_depend_on_class_names_or_global_random_state():
+    train = toy_train(600, problem="multiclass", groups=40)
+    renamed = toy_train(600, problem="multiclass", groups=40)
+    renamed.y = renamed.y.map({"c0": "z", "c1": "a", "c2": "m"})
+    renamed.groups = renamed.groups.map(lambda g: f"g{99 - g}")
+    for build in (
+        lambda t: stratified_kfold(t, k=5, repeats=1, seed=3),
+        lambda t: group_kfold(t, k=5, repeats=2, stratified=True, seed=3),
+    ):
+        np.random.seed(0)
+        first = build(train)
+        np.random.seed(1)
+        assert _same(first, build(renamed))
+
+
+@pytest.mark.parametrize("group_labels", ["per_sample", "per_group"])
+def test_group_kfold_keeps_groups_whole(group_labels):
+    train = toy_train(900, problem="binary", groups=60, group_labels=group_labels)
+    splits = group_kfold(train, k=8, repeats=2, stratified=True, seed=1)
+    check_inner_splits(splits, train)
+    assert (splits.n_folds, splits.repeats) == (8, 2)
+    _validated_once_per_repeat(splits, np.arange(900))
+    for fold in splits.folds:
+        assert not set(train.groups.iloc[fold.fit]) & set(train.groups.iloc[fold.validate])
+
+
+def test_group_kfold_caps_the_folds_at_the_number_of_groups():
+    train = toy_train(300, problem="regression", groups=5)
+    splits = group_kfold(train, k=8, repeats=3, stratified=False, seed=1)
+    assert (splits.n_folds, splits.repeats, len(splits.folds)) == (5, 1, 5)
+
+
+def test_units_stay_whole_on_a_task_without_groups():
+    train = toy_train(600, problem="binary", units=50)
+    splits = DefaultValidation()(train, seed=2)
+    check_inner_splits(splits, train)
+    for fold in splits.folds:
+        assert not set(train.units.iloc[fold.fit]) & set(train.units.iloc[fold.validate])
+
+
+def test_blocked_folds_are_the_blocks_of_beyondarena():
+    from tabarena.benchmark.exec_models.autogluon_utils import split_time_index_into_intervals
+
+    train = toy_train(1000, time="numeric")
+    splits = blocked_folds(train, k=8, gap=None, keep_apart=None)
+    check_inner_splits(splits, train)
+    legacy, n_blocks = split_time_index_into_intervals(time_data=train.time, goal_n_intervals=8)
+    assert splits.n_folds == n_blocks == 8 and splits.kind == "blocked"
+    for block, fold in enumerate(splits.folds):
+        assert np.array_equal(fold.validate, np.flatnonzero(legacy.to_numpy() == block))
+        assert len(fold.fit) + len(fold.validate) == 1000  # fits on every other row, newer ones included
+
+
+def test_blocked_folds_never_have_more_blocks_than_distinct_times():
+    train = toy_train(300, time="numeric")
+    train.time = train.time // 40  # three distinct times
+    assert blocked_folds(train, k=8, gap=None, keep_apart=None).n_folds == 3
+
+
+def test_gap_in_steps_leaves_the_neighbouring_times_out():
+    train = toy_train(600, time="numeric", gap=2, gap_unit="steps")
+    splits = blocked_folds(train, k=4, gap=2, keep_apart=None)
+    check_inner_splits(splits, train)
+    time = train.time.to_numpy()
+    for fold in splits.folds:
+        lo, hi = time[fold.validate].min(), time[fold.validate].max()
+        outside = np.setdiff1d(np.arange(600), fold.validate)
+        expected = outside[(time[outside] < lo - 2) | (time[outside] > hi + 2)]
+        assert np.array_equal(fold.fit, expected)
+
+
+def test_calendar_gap_on_datetimes():
+    train = toy_train(720, time="datetime", gap=5, gap_unit="hours")
+    splits = blocked_folds(train, k=4, gap=5, keep_apart=None)
+    for fold in splits.folds:
+        lo, hi = train.time.iloc[fold.validate].min(), train.time.iloc[fold.validate].max()
+        fit_time = train.time.iloc[fold.fit]
+        assert ((fit_time < lo - pd.Timedelta(hours=5)) | (fit_time > hi + pd.Timedelta(hours=5))).all()
+        # exactly the rows at that distance are left out, no more
+        kept = (train.time < lo - pd.Timedelta(hours=5)) | (train.time > hi + pd.Timedelta(hours=5))
+        assert len(fold.fit) == int(kept.sum())
+
+
+def test_entities_of_the_validation_rows_leave_the_fit_side():
+    train = toy_train(800, time="numeric", entities=40)
+    apart = blocked_folds(train, k=4, gap=None, keep_apart="entity")
+    together = blocked_folds(train, k=4, gap=None, keep_apart=None)
+    for fold, other in zip(apart.folds, together.folds, strict=False):
+        assert not set(train.entities.iloc[fold.fit]) & set(train.entities.iloc[fold.validate])
+        assert len(fold.fit) < len(other.fit)
+
+
+def test_forward_windows_validate_only_newer_rows():
+    train = toy_train(1000, time="numeric", gap=1, gap_unit="steps")
+    splits = forward_windows(train, n=4, test_fraction=0.1, gap=1, keep_apart=None)
+    check_inner_splits(splits, train)
+    assert splits.kind == "forward" and splits.n_folds == 4
+    time = train.time.to_numpy()
+    for fold in splits.folds:
+        assert time[fold.fit].max() < time[fold.validate].min() - 1
+        assert abs(len(fold.validate) - 100) <= 3
+    assert time[splits.folds[-1].validate].max() == time.max()
+    validated = np.concatenate([f.validate for f in splits.folds])
+    assert len(validated) == len(set(validated)) and len(validated) < 1000  # the oldest rows are never validated
+
+
+def test_forward_windows_keep_a_block_that_is_only_fitted():
+    train = toy_train(400, time="numeric")
+    assert forward_windows(train, n=4, test_fraction=0.25, gap=None, keep_apart=None).n_folds == 3
+    assert forward_windows(train, n=4, test_fraction=0.6, gap=None, keep_apart=None).n_folds == 1
+
+
+def test_default_validation_follows_the_regime():
+    iid = toy_train(900, problem="multiclass")
+    assert DefaultValidation()(iid, seed=1).kind == "kfold"
+    assert len(DefaultValidation()(iid, seed=1).folds) == 8
+    grouped = toy_train(900, groups=30)
+    for fold in DefaultValidation()(grouped, seed=1).folds:
+        assert not set(grouped.groups.iloc[fold.fit]) & set(grouped.groups.iloc[fold.validate])
+    temporal = toy_train(900, time="datetime", gap=2, gap_unit="hours", outer={"n_repeats": 3, "test_fraction": 0.1})
+    blocked = DefaultValidation()(temporal, seed=1)
+    assert (blocked.kind, blocked.n_folds, blocked.repeats) == ("blocked", 8, 1)
+    forward = DefaultValidation(temporal="forward")(temporal, seed=1)
+    assert (forward.kind, forward.n_folds) == ("forward", 3)
+    no_gap = DefaultValidation(gap=False)(temporal, seed=1)
+    assert sum(len(f.fit) for f in no_gap.folds) > sum(len(f.fit) for f in blocked.folds)
+
+
+def test_tiny_rule():
+    assert tiny_rule(toy_train(500), 8) == (5, 5)
+    assert tiny_rule(toy_train(501), 8) == (8, 1)
+    assert tiny_rule(toy_train(2000, groups=100, group_labels="per_group"), 8) == (5, 5)
+    assert tiny_rule(toy_train(2000, groups=100, group_labels="per_sample"), 8) == (8, 1)
+    tiny = DefaultValidation()(toy_train(300, problem="multiclass"), seed=1)
+    assert (tiny.n_folds, tiny.repeats, len(tiny.folds)) == (5, 5, 25)
+    temporal = DefaultValidation()(toy_train(300, time="numeric"), seed=1)
+    assert (temporal.n_folds, temporal.repeats) == (5, 1)
+
+
+@pytest.mark.parametrize("regime", [{}, {"groups": 30}, {"time": "numeric"}])
+def test_rare_class_rule(regime):
+    train = toy_train(600, problem="multiclass", rare=(1, 1), **regime)
+    lone = rare_class_rows(train)
+    assert lone.tolist() == [0, 1]
+    drop = DefaultValidation()(train, seed=1)
+    check_inner_splits(drop, train)
+    assert drop.dropped.tolist() == [0, 1]
+    assert not np.isin([0, 1], np.concatenate([np.concatenate([f.fit, f.validate]) for f in drop.folds])).any()
+    assert max(p.max() for pair in drop.pairs() for p in pair) == 597
+    fit_only = DefaultValidation(rare="fit_only")(train, seed=1)
+    check_inner_splits(fit_only, train)
+    assert fit_only.dropped is None
+    for fold in fit_only.folds:
+        assert not np.isin([0, 1], fold.validate).any()
+    assert all(np.isin([0, 1], fold.fit).all() for fold in fit_only.folds) or regime.get("time")
+    validate = DefaultValidation(rare="validate")(train, seed=1)
+    assert validate.dropped is None
+    assert np.isin([0, 1], np.concatenate([f.validate for f in validate.folds])).all()
+
+
+def test_a_class_in_one_group_is_rare_however_many_rows_it_has():
+    train = toy_train(600, problem="multiclass", groups=30, rare=(12,))
+    assert rare_class_rows(train).tolist() == list(range(12))
+    assert rare_class_rows(toy_train(600, problem="multiclass", rare=(12,))).tolist() == []
+    assert rare_class_rows(toy_train(600, problem="regression")).tolist() == []
+
+
+def test_kfold_holdout_model_oof_and_no_validation():
+    iid = toy_train(1000, problem="multiclass", rare=(1,))
+    kfold = KFold(k=4, repeats=2)(iid, seed=1)
+    assert (kfold.n_folds, kfold.repeats, kfold.dropped.tolist()) == (4, 2, [0])
+    holdout = Holdout(fraction=0.2)(iid, seed=1)
+    check_inner_splits(holdout, iid)
+    assert (holdout.kind, holdout.n_folds, len(holdout.folds[0].validate)) == ("holdout", 1, 200)
+    grouped = toy_train(1000, groups=50)
+    held = Holdout(fraction=0.2)(grouped, seed=1)
+    check_inner_splits(held, grouped)
+    assert 150 <= len(held.folds[0].validate) <= 200
+    temporal = toy_train(1000, time="numeric", gap=1, gap_unit="steps")
+    newest = Holdout(fraction=0.2)(temporal, seed=1)
+    time = temporal.time.to_numpy()
+    assert time[newest.folds[0].validate].max() == time.max()
+    assert time[newest.folds[0].fit].max() < time[newest.folds[0].validate].min() - 1
+    assert NoValidation()(iid, seed=1) is None
+    assert ModelOOF()(iid, seed=1).kind == "model_oof"
+    assert ModelOOF()(grouped, seed=1).kind == "kfold"
+    check_inner_splits(ModelOOF()(iid, seed=1), iid)
+
+
+def test_stop_rows_come_from_the_fit_side():
+    for train in (toy_train(900, problem="multiclass"), toy_train(900, groups=40), toy_train(900, time="numeric")):
+        plain = DefaultValidation()(train, seed=1)
+        splits = DefaultValidation(stop_fraction=0.1)(train, seed=1)
+        check_inner_splits(splits, train)
+        for fold, before in zip(splits.folds, plain.folds, strict=False):
+            assert np.array_equal(np.sort(np.concatenate([fold.fit, fold.stop])), before.fit)
+            assert 0 < len(fold.stop) <= round(0.1 * len(before.fit))
+    time = train.time.to_numpy()
+    assert all(time[f.stop].min() >= np.sort(time[np.concatenate([f.fit, f.stop])])[-len(f.stop)] for f in splits.folds)
+
+
+def test_check_inner_splits_refuses_broken_folds():
+    train = toy_train(100, groups=10)
+    good = DefaultValidation()(train, seed=1)
+    fold = good.folds[0]
+    broken = [
+        Fold(np.append(fold.fit, fold.validate[0]), fold.validate),  # a row on both sides
+        Fold(fold.fit, np.append(fold.validate, 100)),  # outside the train rows
+        Fold(fold.fit, np.array([], dtype=int)),  # an empty side
+    ]
+    for bad in broken:
+        with pytest.raises(ValueError):
+            check_inner_splits(InnerSplits((bad, *good.folds[1:]), good.n_folds, good.n_rows, good.repeats), train)
+    with pytest.raises(ValueError, match="twice in repeat"):
+        check_inner_splits(InnerSplits((fold, fold, *good.folds[2:]), good.n_folds, good.n_rows, good.repeats), train)
+    leaky = stratified_kfold(train, k=5, repeats=1, seed=1)
+    with pytest.raises(ValueError, match="group or unit"):
+        check_inner_splits(leaky, train)
+    with pytest.raises(ValueError, match="dropped"):
+        check_inner_splits(
+            InnerSplits(good.folds, good.n_folds, good.n_rows, good.repeats, dropped=fold.fit[:1]), train
+        )
+    check_inner_splits(None, train)

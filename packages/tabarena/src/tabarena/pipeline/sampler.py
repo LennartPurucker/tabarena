@@ -1,0 +1,94 @@
+"""Row samplers: which rows of a train side a method may learn from."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, ClassVar, Protocol
+
+import numpy as np
+import pandas as pd
+
+from tabarena.pipeline.element import element
+
+if TYPE_CHECKING:
+    from data_foundry.schema import RowBudget
+    from data_foundry.task import TrainIndex
+
+    from tabarena.method import FitContext
+
+
+class RowSampler(Protocol):
+    """Picks the rows of a train side that a method is fitted on, within the row budget."""
+
+    seeded: ClassVar[bool]
+    """False when the rows do not depend on the seed."""
+
+    def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
+        """Positions into the train side, at most ``budget.train`` of them."""
+        ...
+
+
+@element("container_sample", version=1)
+@dataclass(frozen=True)
+class ContainerSample:
+    """The rows Data Foundry drew for the row budget: the same rows for every method."""
+
+    seeded: ClassVar[bool] = False
+
+    def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
+        return np.asarray(rows.default_rows)
+
+
+@element("stratified_subsample", version=1)
+@dataclass(frozen=True)
+class StratifiedSubsample:
+    """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole."""
+
+    max_rows: int
+    seeded: ClassVar[bool] = True
+
+    def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
+        n = min(self.max_rows, budget.train if budget else len(rows), len(rows))
+        return stratified_positions(
+            rows.y, n=n, keep_whole=rows.sampling_unit, seed=seed, stratify=rows.info.problem_type != "regression"
+        )
+
+
+def stratified_positions(
+    y: pd.Series, *, n: int, keep_whole: pd.Series | None, seed: int, stratify: bool = True
+) -> np.ndarray:
+    """Draw at most ``n`` positions of ``y``, sorted ascending.
+
+    Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder. With it
+    (one key per row), whole keys are drawn in random order and a key is taken when all its rows still
+    fit, so the result can hold fewer than ``n`` rows. When no key fits, part of the smallest key is drawn.
+    The draw depends on the data only through its content: classes and keys count in the order of
+    their first row, so renaming them changes nothing.
+    """
+    total = len(y)
+    if n >= total:
+        return np.arange(total)
+    if n < 1:
+        raise ValueError(f"Cannot draw {n} rows.")
+    rng = np.random.default_rng(seed)
+    if keep_whole is not None:
+        codes, keys = pd.factorize(keep_whole.to_numpy(), use_na_sentinel=False)
+        sizes = np.bincount(codes, minlength=len(keys))
+        taken, room = [], n
+        for key in rng.permutation(len(keys)):
+            if sizes[key] <= room:
+                taken.append(key)
+                room -= sizes[key]
+        if not taken:  # no key fits: the row count is the hard cap, so part of the smallest key
+            return np.sort(rng.choice(np.flatnonzero(codes == int(np.argmin(sizes))), size=n, replace=False))
+        return np.flatnonzero(np.isin(codes, taken))
+    if not stratify:
+        return np.sort(rng.choice(total, size=n, replace=False))
+    codes, classes = pd.factorize(y.to_numpy(), use_na_sentinel=False)
+    counts = np.bincount(codes, minlength=len(classes))
+    exact = n * counts / total
+    take = np.floor(exact).astype(int)
+    order = np.argsort(-(exact - take), kind="stable")
+    take[order[: n - take.sum()]] += 1
+    picked = [rng.permutation(np.flatnonzero(codes == c))[: take[c]] for c in range(len(classes))]
+    return np.sort(np.concatenate(picked))
