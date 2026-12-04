@@ -1,0 +1,316 @@
+"""The element suites: every default element passes, and an element that breaks a rule is caught."""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import ClassVar
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from tabarena.method import Validation
+from tabarena.pipeline import (
+    DEFAULT_FEATURES,
+    ContainerSample,
+    DefaultValidation,
+    FeatureStep,
+    Holdout,
+    InnerSplits,
+    KFold,
+    ModelOOF,
+    NoValidation,
+    PassOrResample,
+    StratifiedSubsample,
+    Temperature,
+    Threshold,
+    element,
+)
+from tabarena.pipeline.checks import (
+    check_calibrator,
+    check_decision_rule,
+    check_feature_step,
+    check_row_sampler,
+    check_validation_splitter,
+    check_weighting,
+    steps_of,
+)
+from tabarena.pipeline.validation import Fold
+
+from .test_features import _frame, _grouped, _spectrum_task
+from .test_post import _probabilities, _report
+from .toy import Predictions, toy_data, toy_train
+
+
+@dataclass(frozen=True)
+class Index:
+    y: pd.Series
+    groups: pd.Series | None
+    units: pd.Series | None
+    sampling_unit: pd.Series | None
+    info: object
+    default_rows: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.y)
+
+
+def _index(train, *, unit=False, default=None):
+    rows = np.arange(0, len(train.y), 2) if default is None else default
+    return Index(train.y, train.groups, train.units, train.groups if unit else None, train.info, rows)
+
+
+def _sampler_cases():
+    budget = SimpleNamespace(train=300, test=None)
+    grouped = toy_train(1000, groups=50)
+    whole = np.flatnonzero(grouped.groups.to_numpy() < 12)  # Data Foundry's sample keeps the unit whole
+    return [
+        (_index(toy_train(1000, problem="multiclass"), default=np.arange(0, 600, 2)), budget),
+        (_index(toy_train(1000, problem="regression"), default=np.arange(300)), budget),
+        (_index(grouped, unit=True, default=whole), budget),
+        (_index(toy_train(200), default=np.arange(200)), None),
+    ]
+
+
+def _trains():
+    return [
+        toy_train(900, problem="multiclass", rare=(1, 1)),
+        toy_train(400, problem="regression"),
+        toy_train(900, groups=45, group_labels="per_group"),
+        toy_train(900, problem="multiclass", groups=45, rare=(3,)),
+        toy_train(600, units=60),
+        toy_train(900, time="numeric", gap=2, gap_unit="steps", entities=40),
+        toy_train(900, time="datetime", gap=5, gap_unit="hours"),
+    ]
+
+
+def test_default_samplers_pass_the_suite():
+    check_row_sampler(ContainerSample(), _sampler_cases())
+    check_row_sampler(StratifiedSubsample(max_rows=250), _sampler_cases())
+
+
+@element("test_bad_sampler", version=1)
+@dataclass(frozen=True)
+class _BadSampler:
+    fault: str
+    seeded: ClassVar[bool] = True
+
+    def __call__(self, rows, *, budget, seed, ctx):
+        n = min(len(rows), budget.train if budget else len(rows))
+        if self.fault == "over budget":
+            return np.arange(len(rows))
+        if self.fault == "global state":
+            return np.sort(np.random.choice(len(rows), n, replace=False))
+        if self.fault == "ignores seed":
+            return np.arange(n)
+        if self.fault == "splits units":
+            return np.sort(np.random.default_rng(seed).choice(len(rows), n, replace=False))
+        tie = np.random.default_rng(seed).random(len(rows))
+        return np.sort(np.lexsort((tie, rows.y.astype(str).to_numpy()))[:n])  # reads class names
+
+
+@pytest.mark.parametrize(
+    ("fault", "rule"),
+    [
+        ("over budget", "row budget"),
+        ("global state", "global random state"),
+        ("ignores seed", "follows its seed"),
+        ("splits units", "taken whole"),
+        ("class names", "other class or unit names"),
+    ],
+)
+def test_sampler_suite_catches(fault, rule):
+    with pytest.raises(AssertionError, match=rule):
+        check_row_sampler(_BadSampler(fault), _sampler_cases())
+
+
+def test_default_splitters_pass_the_suite():
+    for splitter in (
+        DefaultValidation(),
+        DefaultValidation(temporal="forward"),
+        DefaultValidation(rare="fit_only"),
+        DefaultValidation(rare="validate", stop_fraction=0.1),
+        KFold(4, repeats=2),
+        Holdout(0.25),
+        NoValidation(),
+        ModelOOF(),
+    ):
+        check_validation_splitter(splitter, _trains())
+
+
+@element("test_bad_splitter", version=1)
+@dataclass(frozen=True)
+class _BadSplitter:
+    fault: str
+    gap: bool = True
+    keep_entities_apart: bool = True
+
+    def __call__(self, train, *, seed):
+        n = len(train.y)
+        rng = np.random.default_rng(seed) if self.fault != "global state" else np.random
+        order = rng.permutation(n)
+        if self.fault == "class names":
+            order = np.argsort(train.y.astype(str).to_numpy(), kind="stable")
+        if self.fault == "ignores gap" and train.time is not None:
+            order = np.argsort(train.time.to_numpy(), kind="stable")
+        parts = np.array_split(order, 4)
+        folds = [Fold(np.sort(np.concatenate(parts[:i] + parts[i + 1 :])), np.sort(parts[i])) for i in range(4)]
+        if self.fault == "overlap":
+            folds[0] = Fold(folds[0].fit, np.sort(np.append(folds[0].validate[1:], folds[0].fit[0])))
+        return InnerSplits(tuple(folds), n_folds=4, n_rows=n)
+
+
+@pytest.mark.parametrize(
+    ("fault", "rule", "case"),
+    [
+        ("overlap", "on more than one of its sides", 0),
+        ("random", "group or unit on both sides", 2),
+        ("global state", "global random state", 1),
+        ("class names", "other class or group names", 0),
+        ("ignores gap", "within the gap", 6),
+    ],
+)
+def test_splitter_suite_catches(fault, rule, case):
+    with pytest.raises(AssertionError, match=rule):
+        check_validation_splitter(_BadSplitter(fault), [_trains()[case]])
+
+
+def _feature_cases():
+    special = (SimpleNamespace(name="mol", kind="smiles", columns=("mol",), technique=None, state=None, axis=None),)
+    molecules = pd.Series(np.resize(["CCO", "CCN", "CCC", "c1ccccc1", None], 300), dtype="string")
+    grouped, time = _grouped(context="all_rows")
+    past, time2 = _grouped(context="past_rows", seed=1)
+    return [
+        toy_data(_frame()),
+        toy_data(pd.DataFrame({"x": np.arange(300.0), "mol": molecules}), special=special),
+        _spectrum_task()[0],
+        dataclasses.replace(grouped, time=time),
+        dataclasses.replace(past, time=time2),
+    ]
+
+
+def test_default_feature_steps_pass_the_suite():
+    pytest.importorskip("rdkit")
+    for step in steps_of(DEFAULT_FEATURES):
+        check_feature_step(step, _feature_cases())
+
+
+@element("test_bad_step", version=1)
+@dataclass(frozen=True)
+class _BadStep(FeatureStep):
+    fault: str
+    scope: ClassVar = "split"
+
+    def consumes(self, info):
+        return info.columns("numeric")
+
+    def fit(self, X, info, y=None):
+        return X.copy() if self.fault == "state" else X.mean()
+
+    def transform(self, X, state=None):
+        if self.fault == "batch":
+            return X - X.mean()  # centred on the rows of the call
+        if self.fault == "index":
+            return X.reset_index(drop=True).set_axis(X.index[::-1])
+        if self.fault == "missing":
+            if X.isna().any().any():
+                raise ValueError("cannot handle a missing value")
+            return X
+        if self.fault == "random":
+            return X + np.random.normal(size=X.shape)
+        return X
+
+
+@element("test_bad_row_step", version=1)
+@dataclass(frozen=True)
+class _BadRowStep(FeatureStep):
+    scope: ClassVar = "row"
+
+    def consumes(self, info):
+        return info.columns("numeric")
+
+    def transform(self, X, state=None):
+        return X / X.abs().max()
+
+
+@pytest.mark.parametrize(
+    ("fault", "rule"),
+    [
+        ("batch", "row by row"),
+        ("index", "index of the input"),
+        ("missing", "missing value"),
+        ("random", "global random state"),
+        ("state", "state grows"),
+    ],
+)
+def test_feature_suite_catches(fault, rule):
+    with pytest.raises((AssertionError, ValueError), match=rule):
+        check_feature_step(_BadStep(fault), [toy_data(_frame())])
+
+
+def test_feature_suite_catches_a_row_step_that_reads_other_rows_and_a_step_without_columns():
+    with pytest.raises(AssertionError, match="whatever other rows"):
+        check_feature_step(_BadRowStep(), [toy_data(_frame())])
+    with pytest.raises(AssertionError, match="no case has a column"):
+        check_feature_step(DEFAULT_FEATURES["smiles"], [toy_data(_frame())])
+
+
+def test_default_weighting_passes_the_suite_and_a_uniform_resample_is_caught():
+    cases = [toy_train(2000, weights=True), toy_train(500), toy_train(1500, problem="regression", weights=True)]
+    check_weighting(PassOrResample(), cases)
+
+    @dataclass(frozen=True)
+    class Uniform:
+        def __call__(self, fit_rows, settings, *, seed):
+            if settings.uses_sample_weight or fit_rows.sample_weight is None:
+                return fit_rows
+            picked = np.sort(np.random.default_rng(seed).integers(0, len(fit_rows.y), len(fit_rows.y)))
+            return dataclasses.replace(
+                fit_rows, X=fit_rows.X.iloc[picked], y=fit_rows.y.iloc[picked], sample_weight=None
+            )
+
+    with pytest.raises(AssertionError, match="in proportion to the weights"):
+        check_weighting(Uniform(), cases)
+
+
+def _post_cases(metric):
+    cases = []
+    for sharpness, n in ((4.0, 2000), (1.0, 2000), (4.0, 300)):
+        train = toy_train(n, metric=metric)
+        splits = DefaultValidation()(train, seed=1)
+        values = _probabilities(train, sharpness)
+        if metric != "log_loss":  # probabilities that sit below one half for both classes
+            values = np.column_stack([1 - values[:, 1] * 0.5, values[:, 1] * 0.5]).astype(np.float32)
+        cases.append((train, _report(train, splits, values)))
+    regression = toy_train(1000, problem="regression")
+    splits = DefaultValidation()(regression, seed=1)
+    cases.append((regression, _report(regression, splits, np.zeros(1000, dtype=np.float32), kind="value")))
+    return cases
+
+
+def test_default_calibrator_and_decision_rule_pass_their_suites():
+    check_calibrator(Temperature(), _post_cases("log_loss"))
+    check_decision_rule(Threshold(), _post_cases("f1"))
+    with pytest.raises(AssertionError, match="no case shows the element at work"):
+        check_calibrator(Temperature(), _post_cases("f1"))
+
+
+def test_calibrator_suite_catches_invalid_probabilities():
+    @dataclass(frozen=True)
+    class Doubling:
+        min_rows: int = 500
+
+        def triggered(self, info, pred):
+            return pred.kind == "proba"
+
+        def fit(self, pred, scorer, info):
+            return 2.0
+
+        def transform(self, pred, state):
+            return Predictions(pred.values * state, pred.kind, pred.index)
+
+    with pytest.raises(AssertionError, match="sum to one"):
+        check_calibrator(Doubling(), _post_cases("log_loss"))
+    assert isinstance(_post_cases("log_loss")[0][1], Validation)

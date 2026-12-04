@@ -1,0 +1,244 @@
+"""The feature cache: stored outputs of feature steps, with the seconds they took to compute.
+
+Every path is derived from fingerprints, so an entry never changes once written. A run only reads; the two
+``build_*`` functions write complete entries, which maintainers publish.
+
+  <step>@<version>-<hash>/step.json                              parameters, steps before it, library versions
+  <step>@.../<dataset>/<data_fp>/values-<column>.parquet         scope value: one row per distinct value
+  <step>@.../<dataset>/<data_fp>/rows.parquet                    scope row: one row per dataset row
+  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.parquet   scope split: the train and the test rows
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import platform
+import shutil
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import quote
+
+import pandas as pd
+
+from tabarena.pipeline.element import ElementRef, ref_of
+from tabarena.pipeline.features import FeatureStep, FeatureSteps, _apply, _FittedStep, _view, rows_hash
+
+if TYPE_CHECKING:
+    from data_foundry.task import TaskInfo, TestData, TrainData
+
+SECONDS_KEY = b"tabarena_seconds"
+
+
+@dataclass(frozen=True)
+class Hit:
+    """The stored output of one step, as far as one lookup needs it."""
+
+    tables: dict[str | None, pd.DataFrame]
+    """Scope value: per column, the output by value. Other scopes: under ``None``, the output by row position."""
+    seconds: dict
+    """Scope split: ``fit``, ``train``, ``test``. Other scopes: ``per_item``, seconds per row or distinct value."""
+    sha256: str
+
+    def seconds_for(self, X: pd.DataFrame) -> dict:
+        """What the entry says the step costs on these rows: ``fit`` and ``train`` (the rows themselves)."""
+        if "per_item" not in self.seconds:
+            return {"fit": self.seconds["fit"], "train": self.seconds["train"], "test": self.seconds["test"]}
+        items = len(X) if None in self.tables else sum(X[col].nunique() for col in self.tables)
+        return {"fit": 0.0, "train": self.seconds["per_item"] * items, "test": None}
+
+    def output(self, step: FeatureStep, X: pd.DataFrame) -> pd.DataFrame:
+        """The step's output for the rows of ``X``; a value the entry does not hold is computed."""
+        if None in self.tables:
+            table = self.tables[None]
+            if not X.index.isin(table.index).all():
+                raise LookupError(f"The cache entry of {type(step).__name__} does not hold every row asked for.")
+            return table.loc[X.index]
+        parts = []
+        for col, table in self.tables.items():
+            keys = X[col].astype(object).where(X[col].notna(), None).map(lambda v: v if v is None else str(v))
+            part = table.reindex(keys.to_numpy())
+            part.index = X.index
+            absent = ~keys.isin(table.index).to_numpy()
+            if absent.any():
+                part = part.astype(dict.fromkeys(part.columns[part.dtypes == "float32"], "float32"))
+                part.loc[absent] = step.transform(X.loc[absent, [col]], None).to_numpy()
+            parts.append(part)
+        return pd.concat(parts, axis=1)
+
+
+class FeatureCache:
+    """Reads feature-step outputs from a local folder, then from the Hub repository or folder behind it.
+
+    Args:
+        hub: A Hugging Face dataset repository (``org/name``) or a folder with the same layout; ``None`` for none.
+        local: The local folder; entries fetched from ``hub`` are kept here.
+        mode: ``use`` reads what exists, ``require`` makes a miss an error, ``off`` reads nothing.
+    """
+
+    def __init__(self, hub: str | None, local: str | os.PathLike, mode: Literal["use", "require", "off"] = "use"):
+        self.hub, self.local, self.mode = hub, Path(local).expanduser(), mode
+        self.split: dict | None = None
+
+    def bound(self, *, dataset: str, data_fp: str, fit_key: str, repeat: int, fold: int) -> FeatureCache:
+        """The same cache for one outer split of one dataset."""
+        out = FeatureCache(self.hub, self.local, self.mode)
+        out.split = {"dataset": dataset, "data_fp": data_fp, "fit_key": fit_key, "repeat": repeat, "fold": fold}
+        return out
+
+    def paths(self, step: FeatureStep, columns: list[str], *, upstream: list[ElementRef], rows_hash: str) -> dict:
+        """Per column (scope value) or under ``None``: the relative path of the entry, or ``{}`` when it has none."""
+        if self.split is None or step.scope == "fold" or (upstream and step.scope != "split"):
+            return {}
+        s, ref = self.split, ref_of(step)
+        digest = _sha256(json.dumps([ref.params, [dataclasses.asdict(u) for u in upstream]], sort_keys=True).encode())
+        root = f"{ref.id}@{ref.version}-{digest[:12]}"
+        if step.scope == "split":
+            return {None: f"{root}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows_hash}.parquet"}
+        if step.scope == "row":
+            return {None: f"{root}/{s['dataset']}/{s['data_fp']}/rows.parquet"}
+        return {c: f"{root}/{s['dataset']}/{s['data_fp']}/values-{quote(str(c), safe='')}.parquet" for c in columns}
+
+    def lookup(
+        self, step: FeatureStep, columns: list[str], *, upstream: list[ElementRef], rows_hash: str
+    ) -> Hit | None:
+        """The entry of a step for the bound split, or ``None`` on a miss.
+
+        Raises:
+            LookupError: A miss in mode ``require``.
+        """
+        if self.mode == "off":
+            return None
+        paths = self.paths(step, columns, upstream=upstream, rows_hash=rows_hash)
+        files = {key: self._fetch(path) for key, path in paths.items()}
+        if not files or any(f is None for f in files.values()):
+            if self.mode == "require":
+                raise LookupError(f"No feature cache entry for {type(step).__name__} at {sorted(paths.values())}.")
+            return None
+        import pyarrow.parquet as pq
+
+        tables, seconds, shas = {}, {}, []
+        for key, file in files.items():
+            tables[key] = pd.read_parquet(file)
+            seconds = json.loads(pq.read_schema(file).metadata[SECONDS_KEY])
+            shas.append(_sha256(file.read_bytes()))
+        return Hit(tables, seconds, shas[0] if len(shas) == 1 else _sha256("".join(shas).encode()))
+
+    def store(self, step: FeatureStep, tables: dict[str | None, pd.DataFrame], seconds: dict, *, paths: dict) -> None:
+        """Write the entry of a step. An entry that exists is left as it is."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        for key, path in paths.items():
+            file = self.local / path
+            if file.exists():
+                continue
+            file.parent.mkdir(parents=True, exist_ok=True)
+            table = pa.Table.from_pandas(tables[key], preserve_index=True)
+            table = table.replace_schema_metadata({**(table.schema.metadata or {}), SECONDS_KEY: json.dumps(seconds)})
+            pq.write_table(table, f"{file}.tmp")
+            os.replace(f"{file}.tmp", file)
+            about = self.local / path.split("/")[0] / "step.json"
+            if not about.exists():
+                about.write_text(json.dumps(_about(step), indent=2, sort_keys=True))
+
+    def _fetch(self, path: str) -> Path | None:
+        """The local file of an entry, fetched from the Hub when it is not here yet; ``None`` when nobody has it."""
+        file = self.local / path
+        if file.exists() or self.hub is None:
+            return file if file.exists() else None
+        if Path(self.hub).expanduser().is_dir():
+            source = Path(self.hub).expanduser() / path
+            if not source.exists():
+                return None
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, f"{file}.tmp")
+            os.replace(f"{file}.tmp", file)
+            return file
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+
+        try:
+            hf_hub_download(self.hub, path, repo_type="dataset", local_dir=self.local)
+        except (EntryNotFoundError, RepositoryNotFoundError):
+            return None
+        return file
+
+
+def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainData, test: TestData) -> list[str]:
+    """Compute the split steps of ``steps`` on one outer split and store their entries. Returns the paths written."""
+    X, X_test, info, written = train.X, test.X, train.info, []
+    rows, made_by = rows_hash(train.X.index), {}
+    for name, step in steps.steps:
+        columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
+        if not columns:
+            continue
+        upstream = sorted({made_by[c] for c in columns if c in made_by})
+        t0 = time.perf_counter()
+        one = _FittedStep(name, step, columns, state=step.fit(_view(step, X[columns], train), info))
+        t1 = time.perf_counter()
+        new, before = _apply(one, X, train), set(X.columns)
+        t2 = time.perf_counter()
+        new_test = _apply(one, X_test, test)
+        t3 = time.perf_counter()
+        paths = cache.paths(step, columns, upstream=[ref_of(steps[u]) for u in upstream], rows_hash=rows)
+        if step.cached and step.scope == "split" and paths and not (cache.local / paths[None]).exists():
+            out = [c for c in new.columns if c not in X.columns or c in columns]
+            table = pd.concat([new[out], new_test[out]])
+            cache.store(step, {None: table}, {"fit": t1 - t0, "train": t2 - t1, "test": t3 - t2}, paths=paths)
+            written.append(paths[None])
+        made_by.update(dict.fromkeys(set(new.columns) - before | set(columns) & set(new.columns), name))
+        X, X_test = new, new_test
+    return written
+
+
+def build_dataset_entries(steps: FeatureSteps, cache: FeatureCache, X: pd.DataFrame, info: TaskInfo) -> list[str]:
+    """Compute the value and row steps of ``steps`` on every row of a dataset and store their entries.
+
+    Only a step whose columns no earlier step writes has such an entry. Returns the paths written.
+    """
+    written, taken = [], set()
+    for _name, step in steps.steps:
+        columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
+        if step.cached and step.scope in ("value", "row") and columns and not (set(columns) & taken):
+            paths = cache.paths(step, columns, upstream=[], rows_hash="")
+            for key, path in paths.items():
+                if (cache.local / path).exists():
+                    continue
+                part = X[columns] if key is None else X[[key]].dropna().drop_duplicates()
+                start = time.perf_counter()
+                out = step.transform(part, step.fit(part, info))
+                per_item = (time.perf_counter() - start) / max(len(part), 1)
+                if key is not None:
+                    out.index = pd.Index(part[key].astype(str).to_numpy(), dtype="object")
+                cache.store(step, {key: out}, {"per_item": per_item}, paths={key: path})
+                written.append(path)
+        taken |= set(columns)
+    return written
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _about(step: FeatureStep) -> dict[str, Any]:
+    import numpy
+    import scipy
+    import sklearn
+
+    ref = ref_of(step)
+    versions = {"numpy": numpy.__version__, "pandas": pd.__version__, "scikit-learn": sklearn.__version__}
+    return {
+        "class": f"{type(step).__module__}.{type(step).__qualname__}",
+        "id": ref.id,
+        "version": ref.version,
+        "params": ref.params,
+        "scope": step.scope,
+        "packages": {**versions, "scipy": scipy.__version__},
+        "python": platform.python_version(),
+        "machine": {"processor": platform.processor() or platform.machine(), "cpus": os.cpu_count()},
+    }

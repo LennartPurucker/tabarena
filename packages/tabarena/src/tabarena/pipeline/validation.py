@@ -327,6 +327,11 @@ def blocked_folds(
             older, newer = axis.gap_bounds(validate, gap)
             fit &= (axis.code < older) | (axis.code >= newer)
         folds.append(Fold(_entities_apart(fit, validate, train, keep_apart), validate))
+        if len(folds[-1].fit) == 0:
+            raise ValueError(
+                f"Block {b} of {int(block.max()) + 1} leaves no row to fit on: the gap and the entity rule take "
+                "every row outside it. Use fewer folds, forward windows, or switch one of the two rules off."
+            )
     return InnerSplits(
         tuple(folds), n_folds=len(folds), n_rows=len(train.y), kind="blocked", dropped=_none_if_empty(drop)
     )
@@ -481,7 +486,7 @@ def _shift_time(at: Any, by: float, unit: str | None, *, time_unit: str | None) 
             months = by * (12 if unit == "years" else 1)
             if float(months).is_integer():
                 return stamp + pd.DateOffset(months=int(months))
-            return stamp + pd.Timedelta(days=months * 365.25 / 12)
+            return stamp + pd.Timedelta(months * 365.25 / 12, unit="D")
         return stamp + pd.Timedelta(by, unit=unit)
     from data_foundry.sampling import STEPS_PER_YEAR
 

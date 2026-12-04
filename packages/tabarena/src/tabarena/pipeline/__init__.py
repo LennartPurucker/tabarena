@@ -3,7 +3,30 @@
 from __future__ import annotations
 
 from tabarena.pipeline.element import ElementRef, element, from_ref, ref_of
+from tabarena.pipeline.feature_cache import FeatureCache, build_dataset_entries, build_split_entries
+from tabarena.pipeline.features import (
+    DatetimeParts,
+    FeatureStep,
+    FeatureSteps,
+    FittedSteps,
+    GroupContext,
+    TfidfText,
+    Types,
+    rows_hash,
+)
+from tabarena.pipeline.final import Auto, FinalModel, FoldModels, Refit
+from tabarena.pipeline.pipeline import DEFAULT_FEATURES, DEFAULT_PIPELINE, NO_FEATURES, SYSTEM_PIPELINE, Pipeline
+from tabarena.pipeline.post import (
+    Calibrator,
+    DecisionRule,
+    FittedPost,
+    Temperature,
+    Threshold,
+    check_validation,
+    pooled_oof,
+)
 from tabarena.pipeline.sampler import ContainerSample, RowSampler, StratifiedSubsample, stratified_positions
+from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
 from tabarena.pipeline.validation import (
     DefaultValidation,
     Fold,
@@ -22,29 +45,61 @@ from tabarena.pipeline.validation import (
     stratified_kfold,
     tiny_rule,
 )
+from tabarena.pipeline.weighting import PassOrResample, Weighting
 
 __all__ = [
+    "DEFAULT_FEATURES",
+    "DEFAULT_PIPELINE",
+    "NO_FEATURES",
+    "SYSTEM_PIPELINE",
+    "Auto",
+    "Calibrator",
     "ContainerSample",
+    "DatetimeParts",
+    "DecisionRule",
     "DefaultValidation",
     "ElementRef",
+    "FeatureCache",
+    "FeatureStep",
+    "FeatureSteps",
+    "FinalModel",
+    "FittedPost",
+    "FittedSteps",
     "Fold",
+    "FoldModels",
+    "GroupContext",
     "Holdout",
     "InnerSplits",
     "KFold",
     "ModelOOF",
     "NoValidation",
+    "PassOrResample",
+    "Pipeline",
+    "Refit",
     "RowSampler",
+    "SmilesDescriptors",
+    "SpectrumBasic",
     "StratifiedSubsample",
+    "Temperature",
+    "TfidfText",
+    "Threshold",
+    "Types",
     "ValidationSplitter",
+    "Weighting",
     "blocked_folds",
+    "build_dataset_entries",
+    "build_split_entries",
     "check_inner_splits",
+    "check_validation",
     "default_splits",
     "element",
     "forward_windows",
     "from_ref",
     "group_kfold",
+    "pooled_oof",
     "rare_class_rows",
     "ref_of",
+    "rows_hash",
     "stratified_kfold",
     "stratified_positions",
     "tiny_rule",

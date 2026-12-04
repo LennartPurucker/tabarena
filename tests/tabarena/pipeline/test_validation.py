@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -68,9 +70,9 @@ def test_stratified_kfold_is_a_seeded_partition():
 
 def test_folds_do_not_depend_on_class_names_or_global_random_state():
     train = toy_train(600, problem="multiclass", groups=40)
-    renamed = toy_train(600, problem="multiclass", groups=40)
-    renamed.y = renamed.y.map({"c0": "z", "c1": "a", "c2": "m"})
-    renamed.groups = renamed.groups.map(lambda g: f"g{99 - g}")
+    renamed = dataclasses.replace(
+        train, y=train.y.map({"c0": "z", "c1": "a", "c2": "m"}), groups=train.groups.map(lambda g: f"g{99 - g}")
+    )
     for build in (
         lambda t: stratified_kfold(t, k=5, repeats=1, seed=3),
         lambda t: group_kfold(t, k=5, repeats=2, stratified=True, seed=3),
@@ -121,7 +123,7 @@ def test_blocked_folds_are_the_blocks_of_beyondarena():
 
 def test_blocked_folds_never_have_more_blocks_than_distinct_times():
     train = toy_train(300, time="numeric")
-    train.time = train.time // 40  # three distinct times
+    train = dataclasses.replace(train, time=train.time // 40)  # three distinct times
     assert blocked_folds(train, k=8, gap=None, keep_apart=None).n_folds == 3
 
 
@@ -143,9 +145,9 @@ def test_calendar_gap_on_datetimes():
     for fold in splits.folds:
         lo, hi = train.time.iloc[fold.validate].min(), train.time.iloc[fold.validate].max()
         fit_time = train.time.iloc[fold.fit]
-        assert ((fit_time < lo - pd.Timedelta(hours=5)) | (fit_time > hi + pd.Timedelta(hours=5))).all()
+        assert ((fit_time < lo - pd.Timedelta(5, unit="h")) | (fit_time > hi + pd.Timedelta(5, unit="h"))).all()
         # exactly the rows at that distance are left out, no more
-        kept = (train.time < lo - pd.Timedelta(hours=5)) | (train.time > hi + pd.Timedelta(hours=5))
+        kept = (train.time < lo - pd.Timedelta(5, unit="h")) | (train.time > hi + pd.Timedelta(5, unit="h"))
         assert len(fold.fit) == int(kept.sum())
 
 
@@ -153,9 +155,12 @@ def test_entities_of_the_validation_rows_leave_the_fit_side():
     train = toy_train(800, time="numeric", entities=40)
     apart = blocked_folds(train, k=4, gap=None, keep_apart="entity")
     together = blocked_folds(train, k=4, gap=None, keep_apart=None)
-    for fold, other in zip(apart.folds, together.folds, strict=False):
+    for fold, other in zip(apart.folds, together.folds, strict=True):
         assert not set(train.entities.iloc[fold.fit]) & set(train.entities.iloc[fold.validate])
-        assert len(fold.fit) < len(other.fit)
+        assert 0 < len(fold.fit) < len(other.fit)
+    everywhere = dataclasses.replace(train, entities=pd.Series(np.arange(800) % 40))  # each entity at every time
+    with pytest.raises(ValueError, match="leaves no row to fit on"):
+        blocked_folds(everywhere, k=4, gap=None, keep_apart="entity")
 
 
 def test_forward_windows_validate_only_newer_rows():
