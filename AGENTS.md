@@ -84,8 +84,8 @@ pytest -k test_name -x                      # Single test, stop on failure
 pytest tests/bencheval                      # One package's tests
 ```
 
-The default `pytest` deselects two slow/fragile groups via `addopts`
-(`-m 'not network and not models'`):
+The default `pytest` deselects three slow/fragile groups via `addopts`
+(`-m 'not network and not models and not task_data'`):
 
 - **`network`** — tests that hit the network (e.g. download a Hugging Face model).
 - **`models`** — `test_all_models.py`, which fits every registered model via
@@ -95,8 +95,36 @@ The default `pytest` deselects two slow/fragile groups via `addopts`
   the whole sweep with `pytest -m models` (needs `tabarena[benchmark]`).
   `test_warmup_coverage.py` carries the same marker and runs the warm-up audit per model
   in a fresh `python -P` subprocess.
+- **`task_data`**: tests that load the full task data of an arena (about 1 GB from OpenML for
+  TabArena-v0.1, 11 GB from Hugging Face plus 21 GB of converted tasks for BeyondArena).
 
-Both groups run in the nightly workflow.
+The first two groups run in the nightly workflow, and so does the TabArena-v0.1 half of
+`task_data`. The BeyondArena half runs on a machine that holds the data:
+`pytest -m task_data tests/tabarena/contexts/test_golden.py`.
+
+The published numbers of TabArena-v0.1 and BeyondArena are pinned as goldens in
+`packages/tabarena/src/tabarena/contexts/<arena>/golden/` (code in `tabarena.contexts.golden`,
+tests in `tests/tabarena/contexts/test_golden.py`):
+
+- `leaderboard_<subset>.csv` and `manifest.json`: the leaderboards of the methods the manifest
+  lists, recomputed from the hosted results (marker `network`) and compared within a relative
+  tolerance of 1e-9. The method list is pinned with the snapshots, so a method added to an arena
+  does not change them.
+- `panel_results.csv` and `leaderboard_panel.csv`: the result rows of a few methods and their
+  leaderboard, recomputed without a download in the default `pytest`.
+- `subsets.csv`: the tasks every subset predicate and shortcut selects, checked in the default
+  `pytest`.
+- `datasets.csv` and `splits.csv`: hashes of the target, the columns and the train and test rows
+  of every outer split (`tabarena.benchmark.task.split_hashes`). The default `pytest` compares the
+  tables with the committed task metadata, `network` recomputes five small datasets per arena, and
+  `task_data` recomputes every task.
+
+`python -P -m tabarena.tools.golden --check` runs the offline checks, and
+`leaderboards --check` or `splits --check` the ones with downloads. A golden changes only on
+purpose: run `python -P -m tabarena.tools.golden <leaderboards|subsets|splits> --refresh`, commit
+the rewritten files, and put the list of changes the command prints into the pull request with
+the reason. `leaderboards --refresh` keeps the pinned methods; add `--repin-methods` to pin the
+arena's current roster.
 
 Run `python -m ...` and `python -c ...` from the repo root, never from the workspace directory
 that holds the editable `autogluon/` checkout: with that directory on `sys.path[0]`,
