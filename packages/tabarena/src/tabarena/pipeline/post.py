@@ -99,7 +99,7 @@ class Threshold:
         return state
 
     def transform(self, pred: Predictions, state: dict) -> Predictions:
-        classes = np.asarray(state["classes"], dtype=object)
+        classes = np.asarray(state["classes"])  # the dtype of the labels, so a metric sees them as it sees the target
         if state["threshold"] is None:
             picked = pred.values.argmax(axis=1)
         else:
