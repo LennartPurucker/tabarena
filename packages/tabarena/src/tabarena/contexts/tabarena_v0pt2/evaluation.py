@@ -108,10 +108,14 @@ def method_state(store: ResultStore, method: str, planned: pd.DataFrame, *, uplo
 def impute(entries: pd.DataFrame, cells: pd.DataFrame, settings: EvaluationSettings) -> pd.DataFrame:
     """Every entry on every cell: its own result, or a reference value where it has none.
 
-    A cell without a result takes the value of the first reference entry that has one there. It never scores
+    The values come from :func:`bencheval.imputation.impute` under the policy of the settings. A cell without a
+    result takes the error and the predict time of the first reference entry that has one there. It never scores
     better than the splits of its dataset that ran: it takes the worse of the reference value and the entry's own
     mean on that dataset. An entry that failed on more than the allowed share of a dataset's splits has every
     split of the dataset imputed.
+
+    The train time of a cell is the entry's own wherever it has one, because a failed run is charged the seconds
+    it used. Only a cell without a train time takes the reference's.
 
     Args:
         entries: Entries as :meth:`TabArenaV0pt2Context.entries` gives them, of methods that are not incomplete.
@@ -123,42 +127,28 @@ def impute(entries: pd.DataFrame, cells: pd.DataFrame, settings: EvaluationSetti
         ``time_train_s``, ``time_infer_s``, ``imputed`` and ``impute_method`` (the reference that stood in; empty
         for an own result). ``metric_error`` is missing where no reference has the cell either.
     """
-    grid = pd.MultiIndex.from_frame(cells[CELL].drop_duplicates())
-    own = entries[entries.status == "ok"].set_index(["method", *CELL])
-    named = set(own.index.get_level_values("method"))
-    references = {name: own.loc[name] for name in settings.reference if name in named}
-    out = []
-    for (method, base), rows in entries.groupby(["method", "base_method"], sort=False):
-        held = rows.set_index(CELL).reindex(grid)
-        ran = (held.status == "ok").to_numpy()
-        failed_share = pd.Series(~ran, index=grid).groupby(level="dataset").transform("mean")
-        imputed = ~ran | (failed_share > settings.max_failed_share_of_dataset).to_numpy()
-        own_mean = held.metric_error.where(ran).groupby(level="dataset").transform("mean")
-        error, infer = held.metric_error.where(~imputed), held.time_infer_s.where(~imputed)
-        train, stood_in = held.time_train_s.copy(), pd.Series("", index=grid)
-        for name, reference in references.items():
-            if name == method:
-                continue
-            fills = imputed & error.isna().to_numpy() & grid.isin(reference.index)
-            at = grid[fills]
-            error[at] = np.fmax(reference.metric_error.reindex(at), own_mean.reindex(at))
-            infer[at], stood_in[at] = reference.time_infer_s.reindex(at), name
-            train[at] = train[at].fillna(reference.time_train_s.reindex(at))
-        frame = pd.DataFrame(
-            {
-                "method": method,
-                "base_method": base,
-                "metric_error": error.astype("float64"),
-                "time_train_s": train.astype("float64"),
-                "time_infer_s": infer.astype("float64"),
-                "imputed": imputed,
-                "impute_method": stood_in,
-            },
-            index=grid,
-        )
-        out.append(frame.reset_index())
+    from bencheval.imputation import (
+        ImputationPolicy,
+        impute as fill,
+    )
+    from bencheval.schema import ResultsSchema
+
     columns = ["method", "base_method", *CELL, "metric_error", "time_train_s", "time_infer_s", "imputed"]
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=[*columns, "impute_method"])
+    if entries.empty:
+        return pd.DataFrame(columns=[*columns, "impute_method"])
+    schema = ResultsSchema(method="method", task="dataset", seed="fold")
+    known = set(entries.loc[entries.status == "ok", "method"])
+    policy = ImputationPolicy(
+        reference=tuple(name for name in settings.reference if name in known),
+        never_better_than_own=True,
+        whole_task_above=settings.max_failed_share_of_dataset,
+    )
+    narrow = entries[[*columns[:-1], "status"]]
+    filled = fill(narrow, policy, schema, splits=cells[CELL].drop_duplicates(), keep=["base_method"])
+    own_train = narrow.set_index(schema.key).time_train_s
+    charged = own_train.reindex(pd.MultiIndex.from_frame(filled[schema.key])).to_numpy()
+    filled["time_train_s"] = np.where(np.isnan(charged), filled.time_train_s, charged)
+    return filled[[*columns, "impute_method"]]
 
 
 @dataclass
