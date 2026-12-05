@@ -72,6 +72,9 @@ class MethodSettings(ModelSpec):
     """``task`` calls the task scorer in the fit; a metric name is one the method's library takes; ``None`` uses none."""
     fits_at_predict: bool = False
     """One remote call fits and predicts."""
+    remote: bool = False
+    """Whether the fit or the predict calls a service on another machine, as an API method does. Certify fails a
+    method that calls a host inside its fit or predict without stating it."""
     warmup_modules: tuple[str, ...] = ()
     cheap_hyperparameters: dict | None = None
     """Hyperparameters for the warm-up fit and the smoke fit."""

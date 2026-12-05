@@ -7,8 +7,10 @@ import hashlib
 import pytest
 
 from tabarena.certify import CHECKS, Probe, Session, run_check
+from tabarena.certify.checks import called_hosts
+from tabarena.certify.child import stays_local
 
-from .systems import COMMIT, HUB_REPO, LATE_MODULE, config
+from .systems import CALLED, COMMIT, HUB_REPO, LATE_MODULE, config
 
 BY_NAME = {check.name: check for check in CHECKS}
 
@@ -102,6 +104,50 @@ def test_a_file_read_at_its_commit_is_pinned_and_its_hash_is_recorded(tmp_path, 
     assert pinned.status == "pass"
     assert list(pinned.detail["files"]) == [f"{HUB_REPO}@{COMMIT}/weights.bin"]
     assert pinned.detail["moving_references"] == []
+
+
+def test_a_call_to_a_host_inside_fit_or_predict_needs_its_declaration(tmp_path):
+    quiet = check(tmp_path / "a", "outbound_calls")
+    assert quiet.status == "pass"
+    assert quiet.detail["timed_hosts"] == []
+
+    calling = check(tmp_path / "b", "outbound_calls", fault="calls_out")
+    assert calling.status == "fail"
+    assert calling.detail["hosts"] == {"fit": [CALLED], "predict": [CALLED]}  # the socket on this machine is no host
+    assert "remote=True" in calling.note
+
+    declared = check(tmp_path / "c", "outbound_calls", method="RemoteToy", fault="calls_out")
+    assert declared.status == "pass"
+    assert declared.detail["timed_hosts"] == [CALLED]
+
+    silent = check(tmp_path / "d", "outbound_calls", method="RemoteToy")
+    assert silent.status == "fail"
+    assert "called no host" in silent.note
+
+
+def test_a_host_that_serves_public_datasets_fails_in_every_phase_and_for_every_method():
+    assert called_hosts({"warmup": ["www.openml.org"]}, remote=True).status == "fail"
+    assert called_hosts({"setup": ["api.openml.org"], "fit": ["api.example.com"]}, remote=True).status == "fail"
+    assert called_hosts({"warmup": ["huggingface.co"]}, remote=False).status == "pass"  # a download before the clocks
+    assert called_hosts({"between": ["myopenml.org"], "predict": ["api.example.com"]}, remote=True).status == "pass"
+
+
+@pytest.mark.parametrize(
+    ("host", "local"),
+    [
+        ("localhost", True),
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("0.0.0.0", True),  # noqa: S104
+        ("169.254.169.254", True),
+        ("fe80::1%eth0", True),
+        (CALLED, False),
+        ("10.0.0.7", False),
+        ("api.example.com", False),
+    ],
+)
+def test_a_call_stays_local_on_the_machine_and_its_link(host, local):
+    assert stays_local(host, frozenset({"localhost"})) is local
 
 
 def test_fork_safety_is_recorded_from_a_fork_and_a_fresh_process(tmp_path):

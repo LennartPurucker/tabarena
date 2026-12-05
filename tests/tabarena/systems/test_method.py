@@ -179,6 +179,7 @@ def test_every_registered_system_is_a_method_by_the_name_of_its_generator():
         settings = entry.cls.settings
         assert (settings.name, settings.pipeline, settings.fit_metric) == (generator.name, SYSTEM_PIPELINE, None)
         assert settings.warmup_modules == tuple(info.system_cls.warmup_modules)
+        assert settings.remote == ("closed-source-api" in info.method_metadata.tags)
     with pytest.raises(KeyError, match="No method"):
         method_entry("no-such-system")
 

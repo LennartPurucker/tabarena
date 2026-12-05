@@ -188,7 +188,7 @@ class RegisteredSystem(SystemMethod):
 
 
 def system_method(
-    system_cls: type, *, name: str | None = None, settings: MethodSettings | None = None
+    system_cls: type, *, name: str | None = None, settings: MethodSettings | None = None, remote: bool = False
 ) -> type[RegisteredSystem]:
     """The registered system ``system_cls`` as a :class:`~tabarena.method.SystemMethod` subclass.
 
@@ -197,6 +197,7 @@ def system_method(
         name: The method's name in records; the class name when not given.
         settings: The settings of the method. The default is the system pipeline, no seed parameter and no scorer
             of TabArena's inside the fit.
+        remote: Whether the system calls a service on another machine; read for the default settings only.
     """
     name = name or system_cls.__name__
     if settings is None:
@@ -206,18 +207,24 @@ def system_method(
             seed_param=None,
             fit_metric=None,
             warmup_modules=tuple(getattr(system_cls, "warmup_modules", ())),
+            remote=remote,
         )
     members = {"system_cls": system_cls, "settings": settings, "__doc__": f"{name}, a registered system."}
     return type(f"{system_cls.__name__}Method", (RegisteredSystem,), members)
 
 
 def entry_from_system_registry(name: str) -> MethodEntry | None:
-    """The registered system whose config generator is named ``name``, with its configs; ``None`` when none is."""
+    """The registered system whose config generator is named ``name``, with its configs; ``None`` when none is.
+
+    A system whose registry entry has the tag ``closed-source-api`` states ``remote`` in its settings.
+    """
     from tabarena.systems._registry import get_system_registry
 
     for info in get_system_registry().values():
         generator = info.config_generator
         if generator.name == name:
             configs = tuple(dict(config) for config in generator.manual_configs) or ({},)
-            return MethodEntry(name=name, cls=system_method(info.system_cls, name=name), configs=configs)
+            remote = "closed-source-api" in info.method_metadata.tags
+            cls = system_method(info.system_cls, name=name, remote=remote)
+            return MethodEntry(name=name, cls=cls, configs=configs)
     return None

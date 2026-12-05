@@ -44,6 +44,7 @@ name that is gone.
 | R-ACCESS-4 | A method may use all test rows together when it predicts. This is allowed for now and recorded per method. | `tabarena/certify/checks.py::joint_prediction` |
 | R-ACCESS-5 | A method's predictions do not move when the test labels are shuffled, beyond its own run-to-run noise. | `tabarena/certify/checks.py::ignores_test_labels` |
 | R-ACCESS-6 | A method never keys behaviour on a dataset's identity. Certify fits on copies with renamed and permuted columns and records a method that reads column names. | `tabarena/certify/checks.py::column_names` |
+| R-ACCESS-7 | A fit and a predict call a host on another machine only when the method states `remote=True` in its settings, as an API method does. A download belongs in the warm-up, and no phase calls a host that serves public datasets. | `tabarena/certify/checks.py::called_hosts` |
 
 ### Tasks and releases
 

@@ -39,6 +39,7 @@ def test_the_fast_tier_of_an_honest_method_passes_and_records_its_properties(hon
         "fitted_state": "pass",
         "warmup": "pass",
         "pinned_files": "skip",
+        "outbound_calls": "pass",
         "element_suites": "skip",
         "fit_without_validation": "skip",
     }

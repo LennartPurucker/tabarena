@@ -9,6 +9,7 @@ from __future__ import annotations
 import gc
 import importlib
 import os
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
@@ -39,6 +40,8 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 HUB_REPO = "models--toy--weights"
 LATE_MODULE = "iniconfig"
 """A package only pytest imports, so a fit that imports it shows up as a cold import."""
+CALLED = "203.0.113.7"
+"""An address of a documentation range: a lookup of it asks no name server and sends nothing."""
 
 CONFIGS = {
     "honest": {},
@@ -58,6 +61,7 @@ CONFIGS = {
     "crash": {"time": "crash"},
     "rounds": {"rounds": 7},
     "ceiling": {"rounds": 7, "ceiling": True},
+    "calls_out": {"call": True},
 }
 """The configs of every toy system by name; :func:`config` gives a name's position."""
 
@@ -104,6 +108,15 @@ def _fit(X: pd.DataFrame, y: pd.Series, info, weight: pd.Series | None, *, memor
     return _Model(estimator, list(Z.columns), regression, info.classes)
 
 
+def _call() -> None:
+    """Look up a host outside this machine, and connect to a socket on this one."""
+    socket.getaddrinfo(CALLED, 443)
+    with socket.socket() as server, socket.socket() as client:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        client.connect(server.getsockname())
+
+
 def _live_split() -> Split:
     """The outer split the run holds while it calls the method: what a method must never reach."""
     return next(o for o in gc.get_objects() if isinstance(o, Split))
@@ -126,6 +139,8 @@ class ToyFitted:
     def predict(self, test: TestData) -> Predictions:
         X, info = test.X, self.info
         kind = "value" if info.problem_type == "regression" else "proba"
+        if self.flags.get("call"):
+            _call()
         if self.flags.get("joint"):
             numbers = X.select_dtypes("number")
             X = X.assign(**{c: numbers[c] - numbers[c].mean() for c in numbers.columns})
@@ -169,6 +184,8 @@ class CertifyToy(SystemMethod):
         flags, info = self.hyperparameters, train.info
         if flags.get("late_import"):
             importlib.import_module(LATE_MODULE)
+        if flags.get("call"):
+            _call()
         if flags.get("no_fork") and os.getpid() != IMPORT_PID:
             raise RuntimeError("this method does not survive a fork")
         if flags.get("time") == "graceful" and ctx.budget_s < 10.0:
@@ -252,6 +269,12 @@ class GrowingToy(CertifyToy):
     )
 
 
+class RemoteToy(CertifyToy):
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="RemoteToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric=None, remote=True
+    )
+
+
 class LimitedToy(CertifyToy):
     settings: ClassVar[MethodSettings] = MethodSettings(
         name="LimitedToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric=None, max_rows=900
@@ -301,7 +324,17 @@ class NoValidationToy(SystemMethod):
         return ToyFitted([model], train.info, None, dict(flags), ctx.seeds.model, fit_report=report)
 
 
-TOYS = (CertifyToy, WeightlessToy, MetricToy, GrowingToy, LimitedToy, FourFoldToy, OverlapToy, NoValidationToy)
+TOYS = (
+    CertifyToy,
+    WeightlessToy,
+    MetricToy,
+    GrowingToy,
+    RemoteToy,
+    LimitedToy,
+    FourFoldToy,
+    OverlapToy,
+    NoValidationToy,
+)
 
 
 def register() -> None:

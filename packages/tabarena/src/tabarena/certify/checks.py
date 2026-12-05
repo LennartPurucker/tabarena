@@ -51,6 +51,10 @@ HUB_PREFIXES = ("models--", "datasets--", "spaces--")
 CACHE_NOISE = ("matplotlib", "fontconfig", "pip", "uv", "data_foundry", "tabarena", "pre-commit", "ruff")
 """Folders of ``~/.cache`` that hold no download of a method."""
 BATCH_SIZES = (1, 100, 1_000)
+TIMED_PHASES = ("fit", "prepare_predict", "predict")
+"""The phases of a run inside one of its two clocks."""
+DATASET_HOSTS = ("openml.org", "kaggle.com", "archive.ics.uci.edu")
+"""Hosts that serve public datasets with their labels; no phase of a run has a reason to call one."""
 
 
 @dataclass
@@ -425,6 +429,45 @@ def pinned_files(s: Session) -> Verdict:
     return Verdict("pass", detail=detail, note=note)
 
 
+def called_hosts(hosts: dict[str, list[str]], *, remote: bool) -> Verdict:
+    """The verdict on the hosts an observed run called in each of its phases.
+
+    Args:
+        hosts: The hosts by phase, as an observed child reports them.
+        remote: Whether the method states that it calls a service.
+    """
+    timed = sorted({host for phase in TIMED_PHASES for host in hosts.get(phase, ())})
+    detail = {"hosts": hosts, "timed_hosts": timed, "remote": remote}
+    serving = sorted(
+        host
+        for host in {host for found in hosts.values() for host in found}
+        if any(host == name or host.endswith(f".{name}") for name in DATASET_HOSTS)
+    )
+    if serving:
+        return Verdict("fail", detail=detail, note=f"the run calls {serving}, which serve public datasets.")
+    seen = (
+        "calls through Python's socket module in the item's process are read; fold workers and native clients are not."
+    )
+    if remote and not timed:
+        note = f"the method states remote=True and its fit and predict called no host; {seen}"
+        return Verdict("fail", detail=detail, note=note)
+    if timed and not remote:
+        note = (
+            f"the fit or the predict calls {timed}. A method that calls a service states remote=True in its "
+            "settings, and a download belongs in the warm-up."
+        )
+        return Verdict("fail", detail=detail, note=note)
+    return Verdict("pass", detail=detail, note=seen)
+
+
+def outbound_calls(s: Session) -> Verdict:
+    """The fit and the predict call a host only when the method states that it calls a service."""
+    child = _fresh(s).child
+    if child is None:
+        return Verdict("error", note="the observed process wrote no report.")
+    return called_hosts(child.get("hosts", {}), remote=s.settings.remote)
+
+
 def element_suites(s: Session) -> Verdict:
     """Every element the method names that is no default passes the suite of its interface."""
     pipeline = s.settings.pipeline
@@ -703,6 +746,7 @@ CHECKS: tuple[Check, ...] = (
     Check("fitted_state", "gate", "fast", fitted_state, "the fitted state grows only as declared"),
     Check("warmup", "gate", "fast", warmup, "timed phases import nothing new"),
     Check("pinned_files", "gate", "fast", pinned_files, "fetched files are pinned"),
+    Check("outbound_calls", "gate", "fast", outbound_calls, "fit and predict call a host only as declared"),
     Check("element_suites", "gate", "fast", element_suites, "named elements pass their suites"),
     Check(
         "fit_without_validation", "gate", "fast", fit_without_validation, "a fit without validation trains as stated"

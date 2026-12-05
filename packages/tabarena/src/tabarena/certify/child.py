@@ -3,17 +3,20 @@
 The spec file is JSON with the item and the folders of its run. With ``fork`` the item runs in a fork of this
 process after it has imported what the method imports, the way a worker starts a method that may fork; the
 parent waits and kills a child that hangs. With ``observe`` the process writes what a check reads: the packages
-its timed phases imported, the files it opened below a download cache with their sha256, and the TabArena
-modules and distributions a fit loaded.
+its timed phases imported, the files it opened below a download cache with their sha256, the hosts it called
+in each phase, and the TabArena modules and distributions a fit loaded.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.metadata
+import ipaddress
 import json
 import os
 import signal
+import socket
 import sys
 import time
 import traceback
@@ -30,6 +33,8 @@ CACHE_VARS = (
 )
 """Environment variables that name a folder downloads are kept in."""
 PHASES = ("warmup", "fit", "prepare_predict", "predict")
+HOST_EVENTS = ("socket.getaddrinfo", "socket.gethostbyname", "socket.connect")
+"""The audit events of Python's socket module that name a host: a lookup, or the connection of a stream socket."""
 EXIT_OK, EXIT_FAILED, EXIT_HANG, EXIT_CRASH = 0, 3, 124, 70
 
 
@@ -38,6 +43,30 @@ def cache_roots(env: dict[str, str] | None = None) -> list[str]:
     env = os.environ if env is None else env
     roots = [str(Path.home() / ".cache"), *(env[name] for name in CACHE_VARS if env.get(name))]
     return sorted({str(Path(root).expanduser().resolve()) for root in roots})
+
+
+def own_addresses() -> frozenset[str]:
+    """The names and the addresses of this machine. A call to one of them stays on the machine."""
+    import psutil
+
+    found = {"localhost", socket.gethostname()}
+    for addresses in psutil.net_if_addrs().values():
+        found.update(str(address.address).split("%")[0] for address in addresses)
+    return frozenset(found)
+
+
+def stays_local(host: str, own: frozenset[str] = frozenset()) -> bool:
+    """Whether a call to ``host`` stays on this machine or its link: its own names and addresses, loopback,
+    the unspecified address and link-local addresses (where a cloud serves the metadata of a machine).
+    """
+    host = host.split("%")[0]
+    if not host or host in own:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified or address.is_link_local
 
 
 def sha256_of(path: str | Path) -> str:
@@ -94,23 +123,44 @@ def loaded_code(method: str) -> dict[str, dict[str, str]]:
 
 
 class Watch:
-    """Reads the process around the phases of a run: imports inside the two clocks, files opened below a cache."""
+    """Reads the process around the phases of a run: imports inside the two clocks, files opened below a cache,
+    and hosts that Python's socket module looked up or connected to.
+    """
 
     def __init__(self, roots: list[str], method: str):
         self.method = method
         self.roots = tuple(root.rstrip("/") + "/" for root in roots)
         self.phase = "setup"
         self.opened: dict[str, set[str]] = {}
+        self.hosts: dict[str, set[str]] = {}
         self.imports: dict[str, dict[str, Any]] = {}
         self._before: dict[str, Any] = {}
+        self._own = own_addresses()
 
     def audit(self, event: str, args: tuple) -> None:
-        """The audit hook: note a file that is opened below a download cache."""
+        """The audit hook: note a file that is opened below a download cache, and a host that is called."""
+        if event in HOST_EVENTS:
+            with contextlib.suppress(Exception):  # a hook that raises would break the call it reads
+                self._called(event, args)
+            return
         if event != "open" or not args or not isinstance(args[0], str):
             return
         path = args[0] if args[0].startswith("/") else os.path.abspath(args[0])
         if path.startswith(self.roots):
             self.opened.setdefault(self.phase, set()).add(path)
+
+    def _called(self, event: str, args: tuple) -> None:
+        if event == "socket.connect":
+            # A datagram socket that connects sends nothing, and the address of a Unix socket is a path.
+            if args[0].type != socket.SOCK_STREAM or not isinstance(args[1], tuple):
+                return
+            host = args[1][0]
+        else:
+            host = args[0]
+        if isinstance(host, bytes):
+            host = host.decode(errors="replace")
+        if isinstance(host, str) and not stays_local(host, self._own):
+            self.hosts.setdefault(self.phase, set()).add(host)
 
     def observe(self, phase: str, start: bool) -> None:
         """The recorder's observer: the phase that is open, and the loaded modules around each clock."""
@@ -134,6 +184,7 @@ class Watch:
         return {
             "imports": self.imports,
             "opened": {phase: sorted(paths) for phase, paths in self.opened.items()},
+            "hosts": {phase: sorted(hosts) for phase, hosts in self.hosts.items()},
             "files": files,
             "roots": [root.rstrip("/") for root in self.roots],
             "pid": os.getpid(),

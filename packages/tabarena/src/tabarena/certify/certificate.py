@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from tabarena.method import method_entry, settings_of
 
-CERTIFY_VERSION = 1
+CERTIFY_VERSION = 2
 """Changes when the checks change what they accept, so every certificate is made again."""
 ENV_CERTIFICATES = "TABARENA_CERTIFICATES"
 """The folder certificates are kept in; ``<TabArena cache>/certificates`` when not set."""
