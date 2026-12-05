@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
+from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -9,15 +12,29 @@ import pytest
 from data_foundry.task import Predictions
 
 import tabarena.run.item as item_module
-from tabarena.method import settings_of
-from tabarena.pipeline import Holdout, StratifiedSubsample, pooled_oof, ref_of
+from tabarena.method import MethodEntry, register_method, settings_of
+from tabarena.pipeline import (
+    SYSTEM_PIPELINE,
+    FeatureCache,
+    FeatureStep,
+    FeatureSteps,
+    Holdout,
+    StratifiedSubsample,
+    build_split_entries,
+    element,
+    pooled_oof,
+    ref_of,
+)
 from tabarena.run import (
     Budget,
+    RunEnv,
     RunRecord,
     Seeds,
+    WorkBatch,
     ag_pooled,
     item_status,
     labels_hash,
+    prepare,
     read_arrays,
     read_heartbeat,
     read_record,
@@ -154,6 +171,129 @@ def test_a_fit_past_its_deadline_is_a_time_out(tmp_path, monkeypatch):
     assert in_time.status == "ok"
     predict = run_item(toy_item(task, fold=2, budget=Budget(fit_s=30.0, predict_s=1e-6)), env=env)
     assert (predict.failure.exit_cause, predict.failure.stage) == ("predict_timeout", "predict")
+
+
+@element("test_slow_double", version=1)
+@dataclass(frozen=True)
+class _SlowDouble(FeatureStep):
+    """Doubles column ``a``. Its fit sleeps, so its cache entry stores seconds that reading it does not take."""
+
+    scope: ClassVar = "split"
+    cached: ClassVar = True
+
+    def consumes(self, info):
+        return ["a"]
+
+    def fit(self, X, info, y=None):
+        time.sleep(0.4)
+
+    def transform(self, X, state=None):
+        return X * 2
+
+
+class _CachedToy(ToySystem):
+    settings: ClassVar = dataclasses.replace(
+        ToySystem.settings,
+        name="CachedToy",
+        pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=FeatureSteps((("slow", _SlowDouble()),))),
+    )
+
+
+def _cached_toy(tmp_path, folds=(0,)):
+    """A task, and a feature cache folder that holds the slow step of ``CachedToy`` for some of its splits."""
+    register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({},)), replace=True)
+    task, hub = toy_task(tmp_path, n=600), tmp_path / "hub"
+    for fold in folds:
+        split = task.split(0, fold)
+        cache = FeatureCache(None, hub).bound(
+            dataset=task.name, data_fp=task.spec.fingerprints.data, fit_key=task.fit_key, repeat=0, fold=fold
+        )
+        assert len(build_split_entries(_CachedToy.settings.pipeline.features, cache, split.train(), split.test())) == 1
+    return task, hub
+
+
+def _slow_lookup(monkeypatch, seconds: float) -> None:
+    lookup = FeatureCache.lookup
+
+    def slow(self, *args, **kwargs):
+        time.sleep(seconds)
+        return lookup(self, *args, **kwargs)
+
+    monkeypatch.setattr(FeatureCache, "lookup", slow)
+
+
+def test_a_cache_hit_counts_its_stored_seconds_and_not_the_seconds_of_its_read(tmp_path, monkeypatch):
+    task, hub = _cached_toy(tmp_path)
+    item = toy_item(task, method="CachedToy")
+    computed_env = RunEnv(out=tmp_path / "computed", scratch=tmp_path / "scratch")
+    computed = run_item(item, env=computed_env)
+    assert computed.status == "ok", computed.failure
+    assert computed.timing.feature_cache == {"slow": "off"} and computed.timing.cached_fit_s == 0.0
+    assert computed.timing.fit_s == pytest.approx(computed.timing.parts["fit"]) and computed.timing.fit_s >= 0.4
+
+    _slow_lookup(monkeypatch, 0.3)
+    env = RunEnv(out=tmp_path / "cached", scratch=tmp_path / "scratch", feature_cache=str(hub))
+    beats, fit = [], ToySystem.fit
+
+    def spy(self, train, *, ctx):
+        beats.append(read_heartbeat(env.item_dir(item.method, item.key)))
+        return fit(self, train, ctx=ctx)
+
+    monkeypatch.setattr(_CachedToy, "fit", spy)
+    record = run_item(item, env=env)
+    assert record.status == "ok", record.failure
+    timing = record.timing
+    assert timing.feature_cache == {"slow": "hit"}
+    assert timing.parts["feature_cache_read"] >= 0.3 and timing.parts["feature_cache_read_test"] > 0
+    assert timing.fit_s == pytest.approx(timing.parts["fit"] - timing.parts["feature_cache_read"])
+    assert timing.predict_s == pytest.approx(timing.parts["predict"] - timing.parts["feature_cache_read_test"])
+    assert timing.cached_fit_s >= 0.4 and timing.cached_predict_s > 0
+    # the heartbeat, which the launcher's deadline reads, counts the open fit phase as the clock does
+    (open_fit,) = [phase for phase in beats[0]["open"] if phase["phase"] == "fit"]
+    assert open_fit["elapsed_s"] >= 0.4
+    assert open_fit["elapsed_s"] == pytest.approx(beats[0]["charged"]["fit"], abs=0.05)
+    folders = [e.item_dir(item.method, item.key) for e in (computed_env, env)]
+    np.testing.assert_array_equal(*(read_arrays(folder).pred_test.values for folder in folders))
+
+
+def test_the_deadline_of_a_clock_counts_a_cache_hit_as_the_clock_does(tmp_path, monkeypatch):
+    task, hub = _cached_toy(tmp_path, folds=(0, 1))
+    monkeypatch.setattr("tabarena.run.budget.GRACE_S", 0.0)
+    monkeypatch.setattr(recorder_module, "deadline", lambda limit: None if limit is None else 1.1 * limit)
+    env = RunEnv(out=tmp_path / "cached", scratch=tmp_path / "scratch", feature_cache=str(hub))
+    # the stored 0.4 seconds of the step are past the deadline, though reading them takes milliseconds
+    short = run_item(toy_item(task, method="CachedToy", budget=Budget(fit_s=0.3, predict_s=60.0)), env=env)
+    assert (short.failure.exit_cause, short.failure.stage) == ("hard_kill_timeout", "fit")
+    assert short.failure.budget_use["charged"]["fit"] >= 0.4
+    # a cap on the feature steps counts the stored seconds too
+    capped_env = RunEnv(out=tmp_path / "capped", scratch=tmp_path / "scratch", feature_cache=str(hub))
+    cap = Budget(fit_s=60.0, predict_s=60.0, part_caps={"features": 0.3})
+    capped = run_item(toy_item(task, method="CachedToy", budget=cap), env=capped_env)
+    assert (capped.failure.exit_cause, capped.failure.stage) == ("hard_kill_timeout", "features")
+    # a read that takes long is on no clock: the fit phase is past its deadline on the wall and in time on the clock
+    _slow_lookup(monkeypatch, 1.5)
+    budget = Budget(fit_s=1.2, predict_s=60.0)
+    slow_read = run_item(toy_item(task, method="CachedToy", fold=1, budget=budget), env=env)
+    assert slow_read.status == "ok", slow_read.failure
+    timing = slow_read.timing
+    assert timing.parts["fit"] > 1.1 * budget.fit_s > timing.fit_s + timing.cached_fit_s
+
+
+def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp_path):
+    task, hub = _cached_toy(tmp_path, folds=(0, 1))
+    batch = WorkBatch(items=(toy_item(task, method="CachedToy"),), release="none", lock_hash="", code_sha="")
+    mirror, out = tmp_path / "mirror", tmp_path / "out"
+    assert prepare(batch, mirror, env=RunEnv(out=out)) == []  # no cache behind the mirror
+    assert prepare(batch, mirror, env=RunEnv(out=out, feature_cache=str(hub), feature_cache_mode="off")) == []
+    fetched = prepare(batch, mirror, env=RunEnv(out=out, feature_cache=str(hub)))
+    assert sorted(path.rsplit("/", 1)[1].split("-")[0] for path in fetched) == ["r0_f0", "step.json"]  # not fold 1
+    assert all((mirror / "features" / path).is_file() for path in fetched)
+    assert prepare(batch, mirror, env=RunEnv(out=out, feature_cache=str(hub))) == []  # nothing is fetched twice
+    # an item that reads the mirror and nothing behind it finds the entry
+    alone = RunEnv(out=tmp_path / "results", mirror=mirror, scratch=tmp_path / "scratch")
+    record = run_item(batch.items[0], env=alone)
+    assert record.status == "ok", record.failure
+    assert record.timing.feature_cache == {"slow": "hit"}
 
 
 def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):

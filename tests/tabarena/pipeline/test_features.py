@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from tabarena.pipeline import (
@@ -28,6 +31,7 @@ from tabarena.pipeline import (
     build_split_entries,
     element,
 )
+from tabarena.pipeline.feature_cache import SECONDS_KEY
 from tabarena.pipeline.features import clean_text
 
 from .toy import as_test, rows_of, toy_data
@@ -385,11 +389,17 @@ def test_feature_cache_round_trip(tmp_path):
     fitted, out = steps.fit_transform(fit_rows, cache=cache)
     assert fitted.cache_use == {"types": "off", "text": "hit", "smiles": "hit", "group_context": "hit"}
     pd.testing.assert_frame_equal(out.X, plain.X)
+    hits = ("text", "smiles", "group_context")
+    assert fitted.read_seconds("train") == pytest.approx(sum(fitted.seconds[name] for name in hits))
+    assert fitted.cached_seconds["text"]["test"] is None and fitted.read_seconds("test") == 0.0  # no later rows yet
     pd.testing.assert_frame_equal(fitted.transform(test_rows).X, plain_test.X)
     assert set(fitted.cache_entries) == {"text", "smiles", "group_context"} and len(fitted.cache_entries["text"]) == 64
     text_seconds = fitted.cached_seconds["text"]
     assert text_seconds["fit"] > 0 and text_seconds["train"] > 0 and text_seconds["test"] > 0
+    (text_entry,) = hub.glob("text_tfidf@*/toy/k1/*.parquet")
+    assert text_seconds == json.loads(pq.read_schema(text_entry).metadata[SECONDS_KEY])  # test rows cost their own
     assert fitted.cached_seconds["smiles"]["fit"] == 0.0 and fitted.cached_seconds["smiles"]["test"] > 0
+    assert fitted.read_seconds("test") == pytest.approx(sum(fitted.test_seconds[name] for name in hits))
     assert (local / written[0]).exists()  # fetched entries stay in the local folder
 
     # a value the entry does not hold is computed; other sampled rows have no split entry
@@ -409,5 +419,47 @@ def test_feature_cache_round_trip(tmp_path):
     }
     off = FeatureCache(str(hub), local, mode="off").bound(**key)
     assert set(steps.fit(fit_rows, cache=off).cache_use.values()) == {"off", "miss"}
+
+    # the entries a split can read are fetched by patterns, before a run and without its rows
+    mirror = FeatureCache(str(hub), tmp_path / "mirror").bound(**key)
+    patterns = [pattern for _, step in steps.steps for pattern in mirror.patterns(step)]
+    assert not any(mirror.patterns(step) for name, step in steps.steps if name in ("types", "datetime"))
+    fetched = mirror.prefetch(patterns)
+    assert sorted(path for path in fetched if not path.endswith("step.json")) == sorted(written)
+    assert sum(path.endswith("step.json") for path in fetched) == 3 and mirror.prefetch(patterns) == []
+    alone = FeatureCache(None, tmp_path / "mirror", mode="require").bound(**key)
+    assert set(steps.fit(fit_rows, cache=alone).cache_use.values()) == {"off", "hit"}
+    other_split = FeatureCache(str(hub), tmp_path / "elsewhere").bound(**{**key, "fold": 1})
+    for_other = other_split.prefetch(pattern for _, step in steps.steps for pattern in other_split.patterns(step))
+    assert [path for path in for_other if "/k1/" in path] == []  # the split entries of fold 2 are not for fold 1
+    assert any("/d1/values-mol.parquet" in path for path in for_other)  # entries by value are for every split
+    assert off.prefetch(patterns) == [] and FeatureCache(None, local).bound(**key).prefetch(patterns) == []
     # other parameters are another entry
     assert steps.swap("text", TfidfText(n_components=8)).fit(fit_rows, cache=use).cache_use["text"] == "miss"
+
+
+def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
+    import huggingface_hub
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    calls = []
+
+    def download(repo, **options):
+        calls.append((repo, options))
+        file = Path(options["local_dir"]) / "text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"entry")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    local = tmp_path / "local"
+    cache = FeatureCache("org/features", local).bound(dataset="toy", data_fp="d1", fit_key="k1", repeat=0, fold=2)
+    patterns = cache.patterns(TfidfText())
+    assert patterns == ["text_tfidf@1-*/step.json", "text_tfidf@1-*/toy/k1/r0_f2-*.parquet"]
+    assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
+    assert calls == [("org/features", {"repo_type": "dataset", "local_dir": local, "allow_patterns": patterns})]
+
+    def missing(repo, **options):
+        raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", missing)
+    assert cache.prefetch(patterns) == []  # a repository that does not exist holds no entry

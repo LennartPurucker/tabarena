@@ -19,8 +19,8 @@ from data_foundry.task import (
     open_split as _open_split,
 )
 
-from tabarena.method import FitContext, build_method
-from tabarena.pipeline import check_validation
+from tabarena.method import FitContext, build, build_method
+from tabarena.pipeline import FeatureCache, check_validation
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord
@@ -139,11 +139,19 @@ def _manifest_sha256(item: WorkItem, env: RunEnv) -> str | None:
     return hashlib.sha256(get_release(item.task.release, store=store).manifest.to_bytes()).hexdigest()
 
 
-def prepare(batch: WorkBatch, mirror: str | Path) -> None:
-    """Fill the run mirror once per run: the tasks of the batch, and what each method fetches in its warm-up.
+def prepare(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:
+    """Fill the run mirror once per run.
 
-    The feature cache is filled as it is read: an entry fetched from the cache behind the mirror is kept in
-    ``<mirror>/features``.
+    The mirror gets the tasks of the batch, what each method fetches in its warm-up, and the feature cache
+    entries the items can read (:func:`prefetch_features`).
+
+    Args:
+        batch: The planned items.
+        mirror: The run mirror.
+        env: Names the feature cache behind the mirror; from the environment when ``None``.
+
+    Returns:
+        The feature cache entries that were fetched into ``<mirror>/features``.
     """
     from data_foundry.release import get_release
 
@@ -152,9 +160,49 @@ def prepare(batch: WorkBatch, mirror: str | Path) -> None:
     if released:
         get_release(batch.release).mirror(mirror / DATA_FOLDER, datasets=released)
     for name, config, study in sorted({(i.method, i.config, json.dumps(i.study, sort_keys=True)) for i in batch.items}):
-        from tabarena.method import build
-
         build(name, config, json.loads(study)).warmup()
+    return prefetch_features(batch, mirror, env=env)
+
+
+def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:
+    """Copy the feature cache entries the items of a batch can read into ``<mirror>/features``.
+
+    An item reads its entries from the mirror and from nowhere else, so an entry that is not copied here is a
+    miss for every item of the run.
+
+    Args:
+        batch: The planned items.
+        mirror: The run mirror, with the tasks of the batch in it.
+        env: Names the feature cache behind the mirror; from the environment when ``None``.
+
+    Returns:
+        The paths that were fetched; none without a feature cache behind the mirror.
+    """
+    env = env or RunEnv.from_environment()
+    if env.feature_cache is None or env.feature_cache_mode == "off":
+        return []
+    mirror = Path(mirror)
+    cache = FeatureCache(env.feature_cache, mirror / "features", mode=env.feature_cache_mode)
+    steps_of: dict[tuple, tuple] = {}
+    tasks: dict[str, Task] = {}
+    patterns: set[str] = set()
+    for item in batch.items:
+        method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
+        if method not in steps_of:
+            steps_of[method] = build(item.method, item.config, item.study).settings.pipeline.features.steps
+        if item.task.name not in tasks:
+            store = None if item.task.path is not None else mirror / DATA_FOLDER
+            tasks[item.task.name] = Task.open(item.task, store=store)
+        task = tasks[item.task.name]
+        split = cache.bound(
+            dataset=task.name,
+            data_fp=task.spec.fingerprints.data,
+            fit_key=task.fit_key,
+            repeat=item.repeat,
+            fold=item.fold,
+        )
+        patterns.update(pattern for _, step in steps_of[method] for pattern in split.patterns(step))
+    return cache.prefetch(patterns)
 
 
 def stage(

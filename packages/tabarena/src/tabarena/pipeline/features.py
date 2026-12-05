@@ -148,11 +148,13 @@ class FittedSteps:
 
     steps: list[_FittedStep] = field(default_factory=list)
     seconds: dict[str, float] = field(default_factory=dict)
-    """Per step: fit and transform of the train rows, as measured in this run."""
+    """Per step: fit and transform of the train rows, as measured in this run. For a step read from the
+    cache: the seconds it took to read the entry and to place it on the rows."""
     test_seconds: dict[str, float] = field(default_factory=dict)
     """Per step: transform of the rows given after the fit, as measured in this run."""
     cached_seconds: dict[str, dict] = field(default_factory=dict)
-    """Per step read from the cache: its stored seconds for the fit, the train rows and the test rows."""
+    """Per step read from the cache: its stored seconds for the fit (``fit``), the train rows (``train``)
+    and the rows given after the fit (``test``, ``None`` until such rows are given)."""
     cache_entries: dict[str, str] = field(default_factory=dict)
     """Per step read from the cache: the sha256 of the entry."""
     cache_use: dict[str, str] = field(default_factory=dict)
@@ -166,10 +168,18 @@ class FittedSteps:
         for one in self.steps:
             start = time.perf_counter()
             if one.hit is not None:
-                self.cached_seconds[one.name]["test"] = one.hit.seconds_for(X[one.columns])["train"]
+                self.cached_seconds[one.name]["test"] = one.hit.test_seconds(X[one.columns])
             X = _apply(one, X, data)
             self.test_seconds[one.name] = self.test_seconds.get(one.name, 0.0) + time.perf_counter() - start
         return dataclasses.replace(data, X=X)
+
+    def read_seconds(self, rows: Literal["train", "test"]) -> float:
+        """The measured seconds of the steps whose output came from the cache, on the train or the later rows.
+
+        They are what reading cost in this run. A method is charged the stored seconds of those steps instead.
+        """
+        measured = self.seconds if rows == "train" else self.test_seconds
+        return float(sum(measured.get(name, 0.0) for name in self.cached_seconds))
 
 
 def rows_hash(index: pd.Index) -> str:

@@ -124,6 +124,7 @@ class Timing(_Model):
 
     fit_s: float
     predict_s: float
+    """The two clocks as measured, without the seconds that went into reading feature-cache hits."""
     fit_no_val_s: float | None = None
     """The part of ``fit_s`` the test prediction depends on; ``None`` for a system."""
     cached_fit_s: float = 0.0

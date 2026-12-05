@@ -51,7 +51,7 @@ name that is gone.
 |---|---|---|
 | R-TASK-1 | The task comes from Data Foundry: the outer splits, the metric, the column roles and the root seed are data of the release, and TabArena has no task class of its own. | `tabarena/run/item.py::open_split` |
 | R-TASK-2 | `fit_key` names what a fit sees and keys records and prediction files. A change that only the scorer reads is a rescore and moves no file. | `tabarena/store/rescore.py::write_rescored` |
-| R-TASK-3 | A run reads its task from a mirror that was prepared once for the batch. An item downloads nothing. | `tabarena/run/item.py::stage` |
+| R-TASK-3 | A run reads its task and its feature cache entries from a mirror that was prepared once for the batch. An item downloads nothing. | `tabarena/run/item.py::stage` |
 | R-TASK-4 | The scorer comes from the task's metric spec. A metric that is not known is an error and is never replaced by another one. | `tabarena/pipeline/post.py::validation_error` |
 | R-TASK-5 | The row budget of a task is a hard cap for every sampler. | `tabarena/pipeline/checks.py::check_row_sampler` |
 
@@ -68,6 +68,7 @@ name that is gone.
 | R-TIME-7 | `warmup` sees no data and `prepare_predict` sees no test rows. Both are untimed and have the set-up limit as their deadline. A timed fit imports nothing the warm-up missed. | `tabarena/certify/checks.py::warmup` |
 | R-TIME-8 | A bag that finishes its first repeat in time counts with the repeats it finished, and the record says how many. | `tabarena/method/report.py::FitReport` |
 | R-TIME-9 | Time per 1,000 rows is computed in evaluation from stored seconds and row counts, never while a run is timed. | planned |
+| R-TIME-10 | A feature step read from the cache counts on a clock with the seconds its entry stored, and the seconds its read took are on no clock. The record, the time left a method is told, the deadline of the clock and a cap on the feature steps all count this way. | `tabarena/run/recorder.py::Recorder` |
 
 ### Failures
 
@@ -182,7 +183,7 @@ name that is gone.
 | `fit_key` | The fingerprint of everything a fit sees. Records and prediction files are keyed by it. |
 | `task_fp` | `fit_key` plus what only the scorer reads. It keys a leaderboard cell. |
 | Release | An immutable manifest of datasets with their fingerprints and file hashes. |
-| Mirror | A local copy of the tasks of a batch, prepared once, from which every item reads. |
+| Mirror | A local copy of the tasks and the feature cache entries of a batch, prepared once, from which every item reads. |
 | Certificate | The result of certify for one method version, looked up by a key over everything it covers. |
 | Gate, property | A check that fails a certificate, and a check that is only recorded. |
 | Study | A plan that differs from the board in an element, a seed replicate or a budget policy. Its results carry its name. |

@@ -76,7 +76,9 @@ def _plan(args: argparse.Namespace) -> int:
 def _prepare(args: argparse.Namespace) -> int:
     from tabarena.run import prepare
 
-    prepare(RunStore.open(args.store).batch(), args.mirror)
+    fetched = prepare(RunStore.open(args.store).batch(), args.mirror)
+    if fetched:
+        print(f"{len(fetched):,} feature cache files fetched into {args.mirror}/features.")
     return 0
 
 

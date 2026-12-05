@@ -178,7 +178,8 @@ class Recorder:
             limit: Seconds the phase may take. A phase that returns after its deadline raises.
 
         Raises:
-            DeadlineExceededError: The phase took longer than 1.1 times ``limit`` plus the grace.
+            DeadlineExceededError: The phase took longer than 1.1 times ``limit`` plus the grace. A clock
+                and the ``features`` part count a feature-cache hit as :meth:`charged` does.
         """
         for observe in OBSERVERS:
             observe(phase, True)
@@ -197,15 +198,19 @@ class Recorder:
                 observe(phase, False)
             self._open.remove((phase, start, limit))
             self.parts[phase] = self.parts.get(phase, 0.0) + elapsed
-        over = deadline(limit)
-        if over is not None and elapsed > over:
+        over, counted = deadline(limit), self._counted(phase, elapsed)
+        if over is not None and counted > over:
             self.failed_stage = phase
-            raise DeadlineExceededError(phase, elapsed, limit)
+            raise DeadlineExceededError(phase, counted, limit)
 
     def charged(self, clock: str) -> float:
-        """The seconds on a clock so far: measured ones, a phase that is still open, and stored ones of cache hits."""
+        """The seconds on a clock so far: the measured ones and a phase that is still open.
+
+        A feature step read from the cache counts with the seconds its entry stored, and the seconds its read
+        took are taken off. A method is charged the same with the cache and without it.
+        """
         open_now = sum(time.perf_counter() - start for phase, start, _ in self._open if phase == clock)
-        total = self.parts.get(clock, 0.0) + open_now + self.cached(clock)
+        total = self._counted(clock, self.parts.get(clock, 0.0) + open_now)
         if clock == "fit" and self._own_sampler:
             total += self.parts.get("sampler", 0.0)
         return total
@@ -216,6 +221,21 @@ class Recorder:
             return 0.0
         keys = ("fit", "train") if clock == "fit" else ("test",)
         return float(sum(entry.get(key) or 0.0 for entry in self.steps.cached_seconds.values() for key in keys))
+
+    def read(self, clock: str) -> float:
+        """The measured seconds inside a clock's phase that went into reading feature-cache hits."""
+        if self.steps is None:
+            return 0.0
+        return self.steps.read_seconds("train" if clock == "fit" else "test")
+
+    def _counted(self, phase: str, elapsed: float) -> float:
+        """The measured seconds of a phase as its deadline counts them.
+
+        A clock, and the feature steps inside the fit clock, count a cache hit with its stored seconds and
+        without the seconds of its read. Every other phase counts as measured.
+        """
+        clock = "fit" if phase == "features" else phase
+        return elapsed + self.cached(clock) - self.read(clock) if clock in CLOCKS else elapsed
 
     def left(self, phase: str) -> float:
         """The limit of a clock minus what is charged to it; infinite without a limit."""
@@ -252,7 +272,9 @@ class Recorder:
 
     def _beat(self) -> None:
         now = time.perf_counter()
-        phases = [{"phase": p, "elapsed_s": now - start, "limit_s": limit} for p, start, limit in self._open]
+        phases = [
+            {"phase": p, "elapsed_s": self._counted(p, now - start), "limit_s": limit} for p, start, limit in self._open
+        ]
         write_json(
             self.folder / HEARTBEAT_FILE,
             {
@@ -330,13 +352,14 @@ class Recorder:
         if steps is not None:
             parts["features"] = float(sum(steps.seconds.values()))
             parts["features_test"] = float(sum(steps.test_seconds.values()))
+            parts["feature_cache_read"], parts["feature_cache_read_test"] = self.read("fit"), self.read("predict")
         own = {f.name for f in dataclasses.fields(report)} if report is not None else set()
         values = {name: getattr(report, name) for name in Timing.model_fields if name in own}
-        fit_s = self.parts.get("fit", 0.0) + (self.parts.get("sampler", 0.0) if self._own_sampler else 0.0)
+        fit_s = self.parts.get("fit", 0.0) - self.read("fit")
         return Timing(
             **values,
-            fit_s=fit_s,
-            predict_s=self.parts.get("predict", 0.0),
+            fit_s=fit_s + (self.parts.get("sampler", 0.0) if self._own_sampler else 0.0),
+            predict_s=self.parts.get("predict", 0.0) - self.read("predict"),
             cached_fit_s=self.cached("fit"),
             cached_predict_s=self.cached("predict"),
             fits_at_predict=bool(self.settings.fits_at_predict),

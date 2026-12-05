@@ -19,6 +19,7 @@ import platform
 import shutil
 import time
 from dataclasses import dataclass
+from glob import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
@@ -29,6 +30,8 @@ from tabarena.pipeline.element import ElementRef, ref_of
 from tabarena.pipeline.features import FeatureStep, FeatureSteps, _apply, _FittedStep, _view, rows_hash
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from data_foundry.task import TaskInfo, TestData, TrainData
 
 SECONDS_KEY = b"tabarena_seconds"
@@ -45,11 +48,22 @@ class Hit:
     sha256: str
 
     def seconds_for(self, X: pd.DataFrame) -> dict:
-        """What the entry says the step costs on these rows: ``fit`` and ``train`` (the rows themselves)."""
+        """What the entry says the step costs on the train rows ``X``: ``fit`` and ``train``.
+
+        ``test`` is ``None``: rows given after the fit cost :meth:`test_seconds` once they are given.
+        """
         if "per_item" not in self.seconds:
-            return {"fit": self.seconds["fit"], "train": self.seconds["train"], "test": self.seconds["test"]}
-        items = len(X) if None in self.tables else sum(X[col].nunique() for col in self.tables)
-        return {"fit": 0.0, "train": self.seconds["per_item"] * items, "test": None}
+            return {"fit": self.seconds["fit"], "train": self.seconds["train"], "test": None}
+        return {"fit": 0.0, "train": self.seconds["per_item"] * self._items(X), "test": None}
+
+    def test_seconds(self, X: pd.DataFrame) -> float:
+        """What the entry says the step costs on the rows ``X`` that are given after the fit."""
+        if "per_item" not in self.seconds:
+            return self.seconds["test"]
+        return self.seconds["per_item"] * self._items(X)
+
+    def _items(self, X: pd.DataFrame) -> int:
+        return len(X) if None in self.tables else sum(X[col].nunique() for col in self.tables)
 
     def output(self, step: FeatureStep, X: pd.DataFrame) -> pd.DataFrame:
         """The step's output for the rows of ``X``; a value the entry does not hold is computed."""
@@ -94,14 +108,62 @@ class FeatureCache:
         """Per column (scope value) or under ``None``: the relative path of the entry, or ``{}`` when it has none."""
         if self.split is None or step.scope == "fold" or (upstream and step.scope != "split"):
             return {}
-        s, ref = self.split, ref_of(step)
-        digest = _sha256(json.dumps([ref.params, [dataclasses.asdict(u) for u in upstream]], sort_keys=True).encode())
-        root = f"{ref.id}@{ref.version}-{digest[:12]}"
+        s, root = self.split, _root(step, upstream)
         if step.scope == "split":
             return {None: f"{root}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows_hash}.parquet"}
         if step.scope == "row":
             return {None: f"{root}/{s['dataset']}/{s['data_fp']}/rows.parquet"}
         return {c: f"{root}/{s['dataset']}/{s['data_fp']}/values-{quote(str(c), safe='')}.parquet" for c in columns}
+
+    def patterns(self, step: FeatureStep) -> list[str]:
+        """Glob patterns for every entry ``step`` can have for the bound split, and the ``step.json`` next to them.
+
+        A value or row step has one folder. The folder of a split step is named with the steps before it that
+        wrote its columns, and which those are shows only when the steps run. Its patterns therefore match the
+        step with any parameters and any steps before it.
+        """
+        if self.split is None or step.scope == "fold" or not step.cached:
+            return []
+        s = self.split
+        dataset = escape(s["dataset"])
+        if step.scope == "split":
+            ref = ref_of(step)
+            root = f"{escape(f'{ref.id}@{ref.version}')}-*"
+            return [
+                f"{root}/step.json",
+                f"{root}/{dataset}/{escape(s['fit_key'])}/r{s['repeat']}_f{s['fold']}-*.parquet",
+            ]
+        root = escape(_root(step, []))
+        return [f"{root}/step.json", f"{root}/{dataset}/{escape(s['data_fp'])}/*.parquet"]
+
+    def prefetch(self, patterns: Iterable[str]) -> list[str]:
+        """Fetch every entry behind the local folder that matches a glob pattern.
+
+        Nothing is fetched without a cache behind the local folder, in mode ``off``, or from a Hub repository
+        that does not exist.
+
+        Returns:
+            The paths that were fetched. An entry the local folder holds already is not among them.
+        """
+        patterns = sorted(set(patterns))
+        if self.hub is None or self.mode == "off" or not patterns:
+            return []
+        source = Path(self.hub).expanduser()
+        if source.is_dir():
+            found = sorted({p.relative_to(source).as_posix() for pattern in patterns for p in source.glob(pattern)})
+            return [path for path in found if not (self.local / path).exists() and self._fetch(path) is not None]
+        from huggingface_hub import snapshot_download
+        from huggingface_hub.errors import RepositoryNotFoundError
+
+        held = self._held(patterns)
+        try:
+            snapshot_download(self.hub, repo_type="dataset", local_dir=self.local, allow_patterns=patterns)
+        except RepositoryNotFoundError:
+            return []
+        return sorted(self._held(patterns) - held)
+
+    def _held(self, patterns: list[str]) -> set[str]:
+        return {p.relative_to(self.local).as_posix() for pattern in patterns for p in self.local.glob(pattern)}
 
     def lookup(
         self, step: FeatureStep, columns: list[str], *, upstream: list[ElementRef], rows_hash: str
@@ -224,6 +286,13 @@ def build_dataset_entries(steps: FeatureSteps, cache: FeatureCache, X: pd.DataFr
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _root(step: FeatureStep, upstream: list[ElementRef]) -> str:
+    """The folder of a step's entries: its id, its version, and a hash of its parameters and the steps before it."""
+    ref = ref_of(step)
+    digest = _sha256(json.dumps([ref.params, [dataclasses.asdict(u) for u in upstream]], sort_keys=True).encode())
+    return f"{ref.id}@{ref.version}-{digest[:12]}"
 
 
 def _about(step: FeatureStep) -> dict[str, Any]:
