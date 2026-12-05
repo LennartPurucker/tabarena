@@ -152,3 +152,4 @@ def test_the_context_gives_the_five_entries_of_a_method(hosted, context):
     assert not np.isnan(entries.metric_error).any()
     one = context.entries(hosted.store(), "ToyTuned", datasets=["toy_f1"])
     assert set(one.dataset) == {"toy_f1"} and len(one) == 5
+    pd.testing.assert_frame_equal(context.entries(hosted.store(), "ToyTuned", workers=4), entries)

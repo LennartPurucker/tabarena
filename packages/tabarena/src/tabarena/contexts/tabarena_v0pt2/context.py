@@ -116,6 +116,7 @@ class TabArenaV0pt2Context:
         subset: str | Subset = "full",
         datasets: Sequence[str] | None = None,
         upload: str | None = None,
+        workers: int = 1,
     ) -> pd.DataFrame:
         """The board entries of a method from its stored records, one row per entry and outer split.
 
@@ -129,6 +130,10 @@ class TabArenaV0pt2Context:
             subset: A subset of the arena.
             datasets: Datasets of the subset; all of them when ``None``.
             upload: An upload id; the live upload when ``None``.
+            workers: The datasets whose entries are computed at one time, in threads. An ensembled entry calls
+                the scorer of its task a thousand times on the validated rows of a split, which takes minutes
+                on a split with a million rows, and that time is spent in numpy and scikit-learn, where threads
+                run side by side. The entries do not depend on the number.
 
         Returns:
             The columns of :data:`tabarena.contexts.tabarena_v0pt2.tuning.COLUMNS`. Datasets without a record
@@ -140,19 +145,28 @@ class TabArenaV0pt2Context:
         from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner
         from tabarena.store import RecordSource
 
-        planned, specs, frames = self.configs_of(method), self.specs(), []
+        planned, specs = self.configs_of(method), self.specs()
         ran = set(store.records(method, upload=upload, governs=True).dataset)
-        for spec in self.tasks(subset, datasets):
-            if spec.name not in ran:
-                continue
+
+        def of(spec: TaskSpec) -> list[pd.DataFrame]:
             source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
             tuner = Tuner(source, specs, planned=planned)
-            by_count = tuner.entries(k=planned)
-            frames.append(by_count)
+            found = [tuner.entries(k=planned)]
             if planned > 1:
                 by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
-                frames.append(by_time[by_time.variant != "default"])
-        frames = [frame for frame in frames if len(frame)]  # a dataset whose records do not count has no row
+                found.append(by_time[by_time.variant != "default"])
+            return found
+
+        tasks = [spec for spec in self.tasks(subset, datasets) if spec.name in ran]
+        if workers > 1 and len(tasks) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                per_task = list(pool.map(of, tasks))
+        else:
+            per_task = [of(spec) for spec in tasks]
+        # a dataset whose records do not count has no row
+        frames = [frame for found in per_task for frame in found if len(frame)]
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(COLUMNS))
 
     def planned(self, method: str, subset: str | Subset = "full") -> pd.DataFrame:
@@ -204,6 +218,7 @@ class TabArenaV0pt2Context:
         *,
         subset: str | Subset = "full",
         settings: EvaluationSettings | None = None,
+        workers: int = 1,
     ) -> Evaluation:
         """The evaluation of some methods on a subset, from their stored records.
 
@@ -218,6 +233,7 @@ class TabArenaV0pt2Context:
             methods: The methods.
             subset: A subset of the arena.
             settings: The reference entries and the thresholds; the working values when ``None``.
+            workers: The datasets of a method whose entries are computed at one time (:meth:`entries`).
         """
         import pandas as pd
 
@@ -226,7 +242,11 @@ class TabArenaV0pt2Context:
 
         states = {method: self.state(store, method, subset=subset) for method in methods}
         cells = self.cells(subset)
-        frames = [self.entries(store, m, subset=subset) for m, state in states.items() if state.state != "incomplete"]
+        frames = [
+            self.entries(store, method, subset=subset, workers=workers)
+            for method, state in states.items()
+            if state.state != "incomplete"
+        ]
         entries = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(COLUMNS))
         at = pd.MultiIndex.from_frame(entries[["dataset", "fold"]])
         entries = entries[at.isin(pd.MultiIndex.from_frame(cells[["dataset", "fold"]]))]
