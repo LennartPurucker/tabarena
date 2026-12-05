@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from ._common import RANK
+from .split_allocation import splits_needed
 
 
 class DatasetAnalysisMixin:
@@ -431,12 +432,7 @@ class DatasetAnalysisMixin:
             return (k * rho) / (1.0 + (k - 1) * rho)
 
         def _folds_needed(rho: float) -> int:
-            # k >= tau(1-rho)/(rho(1-tau))
-            if not np.isfinite(rho) or rho <= 0:
-                return int(stability_cap_folds)
-            k_float = (tau * (1.0 - rho)) / (rho * (1.0 - tau))
-            k_req = int(np.ceil(k_float))
-            return max(1, min(int(stability_cap_folds), k_req))
+            return splits_needed(rho, tau, int(stability_cap_folds))
 
         datasets = list(pd.Index(results_per_task[self.task_col].unique()).sort_values())
 
@@ -1053,17 +1049,10 @@ class DatasetAnalysisMixin:
 
         rel_at_num = rel(int(num_folds))
 
-        # Solve k >= tau(1-rho)/(rho(1-tau))
-        if rho <= 0:
-            k_req = cap
-        else:
-            k_float = (tau * (1.0 - rho)) / (rho * (1.0 - tau))
-            k_req = int(np.ceil(k_float))
-            k_req = max(1, k_req)
-
-        if k_req > cap:
-            notes.append(f"Estimated folds ({k_req}) exceed cap ({cap}); returning cap.")
-            k_req = cap
+        uncapped = splits_needed(rho, tau, cap=np.iinfo(np.int64).max) if rho > 0 else cap
+        if uncapped > cap:
+            notes.append(f"Estimated folds ({uncapped}) exceed cap ({cap}); returning cap.")
+        k_req = min(uncapped, cap)
 
         rel_curve = [(k, rel(k)) for k in range(1, min(cap, 20) + 1)]
         rel_curve_df = pd.DataFrame(rel_curve, columns=["k", "reliability"])
