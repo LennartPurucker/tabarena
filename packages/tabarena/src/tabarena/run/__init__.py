@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from tabarena.run.arrays import CoreArrays, ag_pooled, labels_hash, read_arrays, rows_hash
 from tabarena.run.budget import Budget, BudgetPolicy, deadline
+from tabarena.run.environment import code_sha, code_shas, lock_hash
 from tabarena.run.item import item_status, open_split, prepare, record_failure, run_item, stage
 from tabarena.run.machine import Machine, RunEnv
+from tabarena.run.plan import plan
 from tabarena.run.record import (
     DataRefs,
     FailureRecord,
@@ -43,10 +45,14 @@ __all__ = [
     "WorkBatch",
     "WorkItem",
     "ag_pooled",
+    "code_sha",
+    "code_shas",
     "deadline",
     "item_status",
     "labels_hash",
+    "lock_hash",
     "open_split",
+    "plan",
     "prepare",
     "read_arrays",
     "read_heartbeat",

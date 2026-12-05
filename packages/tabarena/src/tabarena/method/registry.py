@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -10,6 +12,9 @@ from tabarena.method.settings import MethodSettings, largest_fit_rows, settings_
 from tabarena.method.system import SystemMethod
 
 _METHODS: dict[str, MethodEntry] = {}
+ENV_METHOD_MODULES = "TABARENA_METHOD_MODULES"
+"""Modules that register methods when they are imported, separated by commas. A process of its own, such as
+the one of a work item, learns methods outside TabArena's registry from this variable."""
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,9 @@ def method_entry(name: str) -> MethodEntry:
     Raises:
         KeyError: No method of that name exists.
     """
+    if name not in _METHODS:
+        for module in filter(None, os.environ.get(ENV_METHOD_MODULES, "").split(",")):
+            importlib.import_module(module.strip())
     if name not in _METHODS:
         from tabarena.method.legacy_registry import entry_from_model_registry
 

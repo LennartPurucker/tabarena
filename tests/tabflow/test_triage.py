@@ -1,0 +1,109 @@
+"""The triage worklist: failures by signature, decisions kept, the gate on open entries, the rerun batch."""
+
+from __future__ import annotations
+
+import yaml
+from tabflow.triage import failures, is_decided, read_worklist, rerun_batch, triage, untriaged
+
+from tabarena.run import code_sha, lock_hash, record_failure, run_item
+from tests.tabarena.run.helpers import toy_env
+
+
+def _commit(flow, item, cause: str | None = None) -> None:
+    out = flow.tmp / f"out-{item.config}-{item.fold}-{item.attempt}"
+    if cause is None:
+        run_item(item, env=toy_env(out))
+        out = out / "results"
+    else:
+        record_failure(item, cause, -9, "killed", store=out)
+    flow.store.commit(item, out / item.method / item.key)
+
+
+def _run(flow):
+    """Five planned items: one done, two that raise the same way, one killed at its deadline, one preempted."""
+    done, raised, raised_too, killed, lost = (
+        flow.item(),
+        flow.item(5),
+        flow.item(5, fold=1),
+        flow.item(1),
+        flow.item(fold=2),
+    )
+    batch = flow.batch(done, raised, raised_too, killed, lost)
+    for item in (done, raised, raised_too):
+        _commit(flow, item)
+    _commit(flow, killed, "hard_kill_timeout")
+    _commit(flow, lost, "preempted")
+    return batch, raised, killed
+
+
+def test_failures_are_grouped_by_signature_and_a_retried_cause_is_no_failure_yet(flow):
+    batch, raised, killed = _run(flow)
+    worklists = flow.tmp / "triage"
+
+    written = triage(flow.store, worklists, batch)
+
+    assert sorted(f.item.key for f in failures(flow.store, batch)) == sorted(
+        item.key for item in batch.items if item.config in (1, 5)
+    )
+    assert set(written) == {("ForkToy", "0")}
+    entries = yaml.safe_load((worklists / "ForkToy" / "0.yaml").read_text())
+    assert [(e["count"], e["exit_cause"], e["stage"]) for e in entries] == [
+        (2, "exception", "model"),
+        (1, "hard_kill_timeout", "setup"),
+    ]
+    assert entries[0]["signature"] == flow.store.record(raised).failure.signature
+    assert entries[0]["exception"] == "builtins.RuntimeError: the toy was told to fail in fit"
+    assert (entries[0]["raised_by"], entries[0]["datasets"], len(entries[0]["items"])) == ("method", 1, 2)
+    assert (entries[0]["status"], entries[0]["class"], entries[0]["decided_by"]) == ("open", "", "")
+    assert len(untriaged(flow.store, worklists, batch)) == 3
+
+
+def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
+    batch, raised, killed = _run(flow)
+    worklists = flow.tmp / "triage"
+    triage(flow.store, worklists, batch)
+    path = worklists / "ForkToy" / "0.yaml"
+    entries = yaml.safe_load(path.read_text())
+    entries[0].update(
+        {"class": "wrapper_bug", "fix": "guard the empty case", "rerun": "affected", "decided_by": "maintainer"}
+    )
+    entries[0]["status"] = "fixed_in_version_1"
+    entries[1].update({"class": "intrinsic_over_budget", "evidence": "one fit takes 3 h", "status": "unfixable"})
+    path.write_text(yaml.safe_dump(entries, sort_keys=False))
+
+    again = triage(flow.store, worklists, batch)["ForkToy", "0"]
+
+    assert again[0]["fix"] == "guard the empty case"
+    assert (again[0]["count"], again[1]["status"]) == (2, "unfixable")
+    assert is_decided(again[0])
+    assert not is_decided(again[1]), "an entry without a name is not decided"
+    assert [f.item.key for f in untriaged(flow.store, worklists, batch)] == [killed.key]
+
+    rerun = rerun_batch(flow.store, worklists, batch)
+    assert sorted(item.key for item in rerun.items) == sorted(i.key for i in batch.items if i.config == 5)
+    assert (rerun.lock_hash, rerun.code_sha, rerun.release) == (lock_hash(), code_sha(), batch.release)
+
+    entries = read_worklist(worklists, "ForkToy", "0")
+    entries[0]["rerun"] = "all"
+    entries[1]["decided_by"] = "maintainer"
+    path.write_text(yaml.safe_dump(entries, sort_keys=False))
+    assert untriaged(flow.store, worklists, batch) == []
+    assert len(rerun_batch(flow.store, worklists, batch).items) == len(batch.items)
+
+
+def test_an_entry_whose_failures_are_gone_stays_with_a_count_of_zero(flow):
+    batch, raised, killed = _run(flow)
+    worklists = flow.tmp / "triage"
+    triage(flow.store, worklists, batch)
+    gone = {"signature": "0123456789ab", "count": 4, "exit_cause": "oom_host", "status": "unfixable", "class": "infra"}
+    path = worklists / "ForkToy" / "0.yaml"
+    path.write_text(yaml.safe_dump([*yaml.safe_load(path.read_text()), gone], sort_keys=False))
+
+    entries = triage(flow.store, worklists, batch)["ForkToy", "0"]
+
+    assert (entries[-1]["signature"], entries[-1]["count"], entries[-1]["exit_cause"]) == (
+        "0123456789ab",
+        0,
+        "oom_host",
+    )
+    assert entries[-1]["status"] == "unfixable"

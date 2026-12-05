@@ -1,5 +1,5 @@
 [tool.uv.workspace]
-members = ["packages/tabarena", "packages/bencheval", "packages/tabflow_slurm"]
+members = ["packages/tabarena", "packages/bencheval", "packages/tabflow", "packages/tabflow_slurm"]
 
 [tool.uv.sources]
 tabarena = { workspace = true }

@@ -1,0 +1,178 @@
+"""The failures of a run as a worklist: one entry per signature, for an agent to propose and a maintainer to decide.
+
+```yaml
+# <folder>/<method>/<method version>.yaml
+- signature: 7c1e9a
+  count: 14                       # items with this signature
+  exit_cause: oom_host            # read from the records, refreshed by every `tabflow triage`
+  stage: predict
+  exception: "builtins.MemoryError: ..."
+  items: [dataset/r0_f0/c0/a0, ...]
+  class: too_much_memory          # from here on: written by people, kept by every `tabflow triage`
+  evidence: "peak 61 GB of 64 GB at predict on tasks above 800k rows"
+  fix: "predict in chunks sized from ctx.memory_gb"
+  rerun: affected                 # all | affected | none
+  rerun_reason: "the change is guarded by rows > 800k"
+  decided_by: maintainer
+  status: fixed_in_version_3      # fixed_in_version_N | unfixable | open
+```
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from tabarena.run import WorkBatch, WorkItem, code_sha, lock_hash
+from tabflow.worker import MAX_ATTEMPTS, RETRIED
+
+if TYPE_CHECKING:
+    from tabarena.run import RunRecord
+    from tabflow.store import RunStore
+
+CLASSES = (
+    "too_slow",
+    "too_much_memory",
+    "wrapper_bug",
+    "upstream_bug",
+    "harness_bug",
+    "infra",
+    "data_issue",
+    "intrinsic_over_budget",
+    "intrinsic_over_hardware",
+    "unsupported_input",
+    "upstream_wontfix",
+)
+DECIDED = {"class": "", "evidence": "", "fix": "", "rerun": "", "rerun_reason": "", "decided_by": "", "status": "open"}
+"""The fields people fill in, with their values in a new entry."""
+EXAMPLES = 5
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One planned item whose latest attempt failed and does not run again by itself."""
+
+    item: WorkItem
+    record: RunRecord
+
+    @property
+    def signature(self) -> str:
+        """The signature of the failure record."""
+        return self.record.failure.signature
+
+    @property
+    def version(self) -> str:
+        """The method version of the record; ``0`` when the item ended before it knew its method."""
+        return self.record.item.method_version or "0"
+
+
+def failures(store: RunStore, batch: WorkBatch | None = None, *, max_attempts: int = MAX_ATTEMPTS) -> list[Failure]:
+    """The planned items of a run that failed for good, with their records."""
+    found = []
+    for state in store.scan((batch or store.batch()).items):
+        if state.status != "failed" or (state.cause in RETRIED and state.item.attempt + 1 < max_attempts):
+            continue
+        record = store.record(state.item)
+        if record is not None and record.failure is not None:
+            found.append(Failure(state.item, record))
+    return found
+
+
+def _path(folder: Path, method: str, version: str) -> Path:
+    return Path(folder) / method / f"{version}.yaml"
+
+
+def read_worklist(folder: Path, method: str, version: str) -> list[dict[str, Any]]:
+    """The entries of one worklist file; empty when it does not exist."""
+    path = _path(folder, method, version)
+    return list(yaml.safe_load(path.read_text()) or []) if path.is_file() else []
+
+
+def triage(store: RunStore, folder: str | Path, batch: WorkBatch | None = None) -> dict[tuple[str, str], list[dict]]:
+    """Group the failures of a run by signature and write one worklist per method and version.
+
+    What people wrote into an entry is kept. Counts, causes and example items are replaced by the run's
+    current ones, and an entry whose failures are gone stays with a count of 0.
+
+    Args:
+        store: The run store.
+        folder: Where the worklists are kept: ``<folder>/<method>/<version>.yaml``.
+        batch: The run's batch; read from the store when ``None``.
+
+    Returns:
+        The entries of each worklist, by method and version.
+    """
+    folder = Path(folder)
+    groups: dict[tuple[str, str], dict[str, list[Failure]]] = defaultdict(lambda: defaultdict(list))
+    for failure in failures(store, batch):
+        groups[failure.item.method, failure.version][failure.signature].append(failure)
+    worklists = {}
+    for (method, version), by_signature in sorted(groups.items()):
+        known = {entry["signature"]: entry for entry in read_worklist(folder, method, version)}
+        entries = []
+        for signature in sorted(set(known) | set(by_signature), key=lambda s: -len(by_signature.get(s, ()))):
+            found = by_signature.get(signature, [])
+            old = known.get(signature, {})
+            entry = {"signature": signature, "count": len(found)}
+            if found:
+                failure = found[0].record.failure
+                exception = failure.exception or {}
+                message = str(exception.get("message", "")).strip().splitlines()
+                entry.update(
+                    exit_cause=failure.exit_cause,
+                    stage=failure.stage,
+                    exception=f"{exception.get('type', '')}: {message[-1][:300] if message else ''}",
+                    raised_by=exception.get("raised_by", ""),
+                    items=sorted(f.item.key for f in found)[:EXAMPLES],
+                    datasets=len({f.item.task.name for f in found}),
+                )
+            else:
+                entry.update({k: old[k] for k in ("exit_cause", "stage", "exception", "raised_by") if k in old})
+            entry.update({name: old.get(name, default) for name, default in DECIDED.items()})
+            entries.append(entry)
+        path = _path(folder, method, version)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(entries, sort_keys=False, width=120, allow_unicode=True))
+        worklists[method, version] = entries
+    return worklists
+
+
+def _decision(folder: Path, failure: Failure) -> dict[str, Any]:
+    entries = read_worklist(folder, failure.item.method, failure.version)
+    return next((entry for entry in entries if entry.get("signature") == failure.signature), {})
+
+
+def is_decided(entry: dict[str, Any]) -> bool:
+    """Whether a maintainer closed an entry: a class, a status other than ``open``, and a name."""
+    status = str(entry.get("status") or "open")
+    closed = status == "unfixable" or status.startswith("fixed_in_version_")
+    return closed and entry.get("class") in CLASSES and bool(entry.get("decided_by"))
+
+
+def untriaged(store: RunStore, folder: str | Path, batch: WorkBatch | None = None) -> list[Failure]:
+    """The failures of a run without a closed entry in the worklists. A run with any is not complete."""
+    return [f for f in failures(store, batch) if not is_decided(_decision(Path(folder), f))]
+
+
+def rerun_batch(store: RunStore, folder: str | Path, batch: WorkBatch | None = None) -> WorkBatch:
+    """The items to run again after fixes, as the worklists decide: a new batch for this environment.
+
+    An entry with ``rerun: all`` reruns every item of its method, ``affected`` the items with its signature,
+    and ``none`` nothing. Only entries with a ``fixed_in_version_N`` status count.
+    """
+    batch = batch or store.batch()
+    methods, keys = set(), set()
+    for failure in failures(store, batch):
+        entry = _decision(Path(folder), failure)
+        if not (is_decided(entry) and str(entry["status"]).startswith("fixed_in_version_")):
+            continue
+        if entry.get("rerun") == "all":
+            methods.add(failure.item.method)
+        elif entry.get("rerun") == "affected":
+            keys.add((failure.item.method, WorkItem.from_dict({**failure.item.to_dict(), "attempt": 0}).key))
+    items = [item for item in batch.items if item.method in methods or (item.method, item.key) in keys]
+    return WorkBatch(items=tuple(items), release=batch.release, lock_hash=lock_hash(), code_sha=code_sha())

@@ -31,12 +31,13 @@ from tabarena.run.recorder import (
     InvalidOutputError,
     Recorder,
     read_heartbeat,
-    read_record,
     write_json,
 )
 from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tabarena.method import Runner
     from tabarena.run.work import WorkBatch, WorkItem
 
@@ -159,19 +160,22 @@ def prepare(batch: WorkBatch, mirror: str | Path) -> None:
         build(name, config, json.loads(study)).warmup()
 
 
-def stage(item: WorkItem, mirror: str | Path, local: str | Path | None = None) -> RunEnv:
+def stage(
+    item: WorkItem, mirror: str | Path, local: str | Path | None = None, *, out: str | Path | None = None
+) -> RunEnv:
     """Copy the task of one item from the run mirror to local disk, and name the folders of the item's run.
 
     Args:
         item: The work item.
         mirror: The run mirror.
         local: A folder on the worker's disk; the mirror is read in place when ``None``.
+        out: Where the item's results go; ``<mirror>/results`` when ``None``.
 
     Returns:
-        The environment to run the item in, with the results going to ``<mirror>/results``.
+        The environment to run the item in.
     """
     mirror = Path(mirror)
-    out = mirror / "results"
+    out = mirror / "results" if out is None else Path(out)
     if local is None or item.task.path is not None:
         return RunEnv(out=out, mirror=mirror)
     from data_foundry.release import get_release
@@ -181,21 +185,47 @@ def stage(item: WorkItem, mirror: str | Path, local: str | Path | None = None) -
     return RunEnv(out=out, mirror=local, scratch=local / "scratch", feature_cache=str(mirror / "features"))
 
 
-def item_status(item: WorkItem, store: str | Path) -> Literal["done", "running", "stale", "failed", "missing"]:
+ItemStatus = Literal["done", "running", "stale", "failed", "missing"]
+
+
+def item_status(
+    item: WorkItem, store: str | Path | Callable[[str], str | None], *, now: float | None = None
+) -> ItemStatus:
     """What the results folder ``store`` says about an item.
 
     ``done`` and ``failed`` come from its record. Without a record, a heartbeat younger than five minutes
     means ``running`` and an older one ``stale``: the item died without a word, and the launcher writes its
     failure record.
+
+    Args:
+        item: The work item.
+        store: The results folder, or a function that reads a file of it by its path below the folder and
+            returns ``None`` for a file that does not exist (a results folder on object storage).
+        now: The time to judge the heartbeat at, in seconds since the epoch; this moment when ``None``.
     """
-    folder = RunEnv(out=Path(store)).item_dir(item.method, item.key)
-    record = read_record(folder)
+    read = store if callable(store) else _reader(Path(store))
+    folder = f"{item.method}/{item.key}"
+    record = read(f"{folder}/{RECORD_FILE}")
     if record is not None:
-        return "done" if record.status == "ok" else "failed"
-    beat = read_heartbeat(folder)
+        return "done" if RunRecord.model_validate_json(record).status == "ok" else "failed"
+    try:
+        beat = json.loads(read(f"{folder}/{HEARTBEAT_FILE}") or "null")
+    except ValueError:
+        beat = None
     if beat is None:
         return "missing"
-    return "running" if time.time() - float(beat.get("time", 0.0)) < STALE_S else "stale"
+    now = time.time() if now is None else now
+    return "running" if now - float(beat.get("time", 0.0)) < STALE_S else "stale"
+
+
+def _reader(folder: Path) -> Callable[[str], str | None]:
+    def read(relative: str) -> str | None:
+        try:
+            return (folder / relative).read_text()
+        except OSError:
+            return None
+
+    return read
 
 
 def record_failure(

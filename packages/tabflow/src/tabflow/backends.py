@@ -1,0 +1,194 @@
+"""Where the workers of a run start: this machine, a SLURM array, or SkyPilot managed jobs.
+
+Every backend starts the same command, ``tabflow work``, once per worker. The workers share the run store
+and need no other coordination, so a launch can be repeated to add workers or to pick up what is left.
+"""
+
+from __future__ import annotations
+
+import shlex
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+import yaml
+
+from tabarena.run import code_shas, lock_hash
+from tabflow.store import LAUNCHES
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from tabflow.store import RunStore
+
+
+@dataclass(frozen=True)
+class Launch:
+    """One launch of workers on a backend."""
+
+    store: str
+    """The run store: a folder or an object-store URL that every worker can reach."""
+    mirror: str | None
+    """The run mirror as the workers see it."""
+    backend: Literal["local", "slurm", "skypilot"] = "local"
+    workers: int = 1
+    cpus: int = 16
+    """CPUs per worker as the backend counts them: virtual CPUs, so 16 are the 8 physical cores of the CPU track."""
+    memory_gb: int = 64
+    gpus: int = 0
+    hours: float = 24.0
+    """The backend's limit on a worker's job; the deadlines of an item are the launcher's."""
+    preemptible: bool = True
+    """Whether the machines may be preempted. The workers then take the items planned for such machines."""
+    methods: tuple[str, ...] = ()
+    """The methods to work on; every method of the batch when empty."""
+    python: str = sys.executable
+    stage_to: str | None = None
+    """A folder on each worker's local disk that an item's task is copied to before it is read."""
+    instance_type: str | None = None
+    """SkyPilot: the machine type; the cores and memory above are requested when ``None``."""
+    accelerator: str = "L4"
+    """SkyPilot: the GPU, when ``gpus`` is not 0."""
+    setup: str = ""
+    """Shell lines that make the environment on a new machine (SkyPilot) or activate it (SLURM)."""
+    options: tuple[str, ...] = ()
+    """SLURM: more ``#SBATCH`` lines, such as ``--partition=...``."""
+    name: str = field(default_factory=lambda: time.strftime("tabflow-%Y%m%d-%H%M%S"))
+
+    def worker_command(self, rank: str = "0") -> str:
+        """The shell command of one worker; ``rank`` may be a shell expression."""
+        parts = [
+            self.python,
+            "-P",
+            "-m",
+            "tabflow",
+            "work",
+            "--store",
+            self.store,
+            "--preemptible",
+            str(int(self.preemptible)),
+        ]
+        if self.mirror is not None:
+            parts += ["--mirror", self.mirror]
+        if self.stage_to is not None:
+            parts += ["--stage-to", self.stage_to]
+        for method in self.methods:
+            parts += ["--method", method]
+        return " ".join(shlex.quote(part) for part in parts) + f" --rank {rank}"
+
+
+def render_slurm(launch: Launch, logs: str | Path) -> str:
+    """The batch script of a SLURM array with one task per worker.
+
+    SLURM signals a task two minutes before its time limit and at a preemption, so the worker can write the
+    record of the item it is on.
+    """
+    seconds = int(launch.hours * 3600)
+    lines = [
+        "#!/bin/bash",
+        f"#SBATCH --job-name={launch.name}",
+        f"#SBATCH --array=0-{launch.workers - 1}",
+        "#SBATCH --ntasks=1",
+        f"#SBATCH --cpus-per-task={launch.cpus}",
+        f"#SBATCH --mem={launch.memory_gb}G",
+        f"#SBATCH --time={seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}",
+        f"#SBATCH --output={Path(logs) / '%A_%a.out'}",
+        "#SBATCH --signal=B:TERM@120",
+    ]
+    if launch.gpus:
+        lines.append(f"#SBATCH --gres=gpu:{launch.gpus}")
+    lines += [f"#SBATCH {option}" for option in launch.options]
+    lines += ["set -euo pipefail", *([launch.setup] if launch.setup else [])]
+    # The worker runs in the background of the batch shell, which gets the signal and passes it on.
+    lines += [
+        f"{launch.worker_command('$SLURM_ARRAY_TASK_ID')} &",
+        "worker=$!",
+        'trap "kill -TERM $worker" TERM',
+        "code=0",
+        "wait $worker || code=$?",
+        "wait $worker 2>/dev/null || true  # after a signal the first wait returns before the worker has ended",
+        "exit $code",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_skypilot(launch: Launch) -> str:
+    """The task file of a SkyPilot managed job that runs one worker."""
+    resources: dict = {"use_spot": launch.preemptible}
+    if launch.gpus:
+        resources["accelerators"] = {launch.accelerator: launch.gpus}
+    if launch.instance_type is not None:
+        resources["instance_type"] = launch.instance_type
+    else:
+        resources.update(cpus=f"{launch.cpus}+", memory=f"{launch.memory_gb}+")
+    task = {
+        "name": launch.name,
+        "resources": resources,
+        "setup": launch.setup or "true",
+        "run": launch.worker_command("${SKYPILOT_JOB_RANK:-0}") + "\n",
+    }
+    return yaml.safe_dump(task, sort_keys=False, width=1_000)
+
+
+def commands(launch: Launch, folder: str | Path) -> list[list[str]]:
+    """The commands that start a launch, after its files are written into ``folder``."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    if launch.backend == "slurm":
+        script = folder / f"{launch.name}.sbatch"
+        (folder / "logs").mkdir(exist_ok=True)
+        script.write_text(render_slurm(launch, folder / "logs"))
+        return [["sbatch", str(script)]]
+    if launch.backend == "skypilot":
+        task = folder / f"{launch.name}.yaml"
+        task.write_text(render_skypilot(launch))
+        return [["sky", "jobs", "launch", "-y", "-d", "-n", launch.name, "--num-jobs", str(launch.workers), str(task)]]
+    return [["bash", "-c", launch.worker_command(str(rank))] for rank in range(launch.workers)]
+
+
+def submit(
+    launch: Launch,
+    store: RunStore,
+    folder: str | Path,
+    *,
+    dry_run: bool = False,
+    run: Callable[[list[str]], object] | None = None,
+) -> list[list[str]]:
+    """Write the launch into the run store and start its workers.
+
+    Args:
+        launch: What to start.
+        store: The run store, which gets ``launches/<name>.json`` with the lock hash and the code shas of
+            the environment the launch was made in.
+        folder: Where the launch's files go: the batch script, the task file, the workers' logs.
+        dry_run: Write the files and return the commands without running them.
+        run: Runs one command of a SLURM or SkyPilot launch; a checked ``subprocess.run`` when ``None``.
+
+    Returns:
+        The commands of the launch. A local launch waits for its workers.
+    """
+    todo = commands(launch, folder)
+    if dry_run:
+        return todo
+    record = {
+        **asdict(launch),
+        "time": time.time(),
+        "lock_hash": lock_hash(),
+        "code_shas": code_shas(),
+        "commands": todo,
+    }
+    store.write_json(f"{LAUNCHES}/{launch.name}.json", record)
+    if launch.backend == "local":
+        running = [subprocess.Popen(command) for command in todo]  # noqa: S603
+        for process in running:
+            process.wait()
+    else:
+        for command in todo:
+            if run is None:
+                subprocess.run(command, check=True)  # noqa: S603
+            else:
+                run(command)
+    return todo

@@ -77,6 +77,8 @@ class MethodSettings(ModelSpec):
     """Hyperparameters for the warm-up fit and the smoke fit."""
     version: str = ""
     """The method version the settings are frozen with."""
+    fork_certified: bool = False
+    """Whether a worker may fork the item's process after its imports, with no fresh interpreter per item."""
     pipeline: Pipeline = DEFAULT_PIPELINE
 
     def over_limits(self, *, rows: int, features: int, classes: int | None) -> list[str]:
