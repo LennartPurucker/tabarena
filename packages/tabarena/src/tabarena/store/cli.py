@@ -4,12 +4,15 @@
 python -m tabarena.store pack        --items RUN/items/LightGBM --out packed/
 python -m tabarena.store references  --release NAME@VERSION --out bucket-mirror/
 python -m tabarena.store upload      --run packed/ --arena TabArena-v0.2 --method LightGBM --bucket NAME
+python -m tabarena.store upload      --run packed/ --arena TabArena-v0.2 --method LightGBM --root bucket-mirror/
 python -m tabarena.store verify      --root bucket-mirror/ --arena TabArena-v0.2 --method LightGBM
 ```
 
 ``upload`` prints what it would write and stops; ``--no-dry-run`` writes. A key of an upload is written once
 and cannot be changed afterwards, so the dry run is the default. ``--references`` uploads the reference files
-of a release next to the results; a reference that the bucket holds with the same bytes is kept.
+of a release next to the results; a reference that the bucket holds with the same bytes is kept. ``--root``
+uploads into a folder that stands for the bucket, under the same rules: it is how a run is verified and
+evaluated before anything is written to R2.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from tabarena.store import layout
+from tabarena.store.folder import folder_bucket
 from tabarena.store.pack import pack, read_manifest, write_references
 from tabarena.store.r2 import Bucket, upload, upload_references
 from tabarena.store.result_store import ResultStore, VerificationError
@@ -51,6 +55,10 @@ def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
     if manifest["method"] != args.method:
         print(f"{args.run} holds results of {manifest['method']}, not of {args.method}.", file=sys.stderr)
         return 1
+    if args.root and args.backup:
+        print("--backup names a second bucket; an upload into a folder has no second copy.", file=sys.stderr)
+        return 2
+    target = args.root or args.bucket
     resume = None if args.resume is None else layout.UploadRef(args.arena, args.method, args.resume)
     if args.dry_run:
         by_tier: dict[str, list[int]] = {}
@@ -59,7 +67,7 @@ def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
         where = f"{layout.ARTIFACTS}/{args.arena}/{args.method}/" + (
             "<new upload id>" if resume is None else resume.upload
         )
-        print(f"dry run: {len(manifest['files']) + 1:,} keys would be written once under {args.bucket}/{where}/")
+        print(f"dry run: {len(manifest['files']) + 1:,} keys would be written once under {target}/{where}/")
         for tier, sizes in sorted(by_tier.items()):
             copy = " (second copy in the backup bucket)" if args.backup and tier in layout.SMALL_TIERS else ""
             print(f"  {tier:<9} {len(sizes):>6,} files {sum(sizes):>15,} bytes{copy}")
@@ -67,13 +75,13 @@ def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
             print(f"the reference files below {args.references} would be written where the bucket has none.")
         print(f"then {layout.current_key(args.arena, args.method)} would name the upload. Pass --no-dry-run to write.")
         return 0
-    bucket = bucket_of(args.bucket)
+    bucket = folder_bucket(args.root) if args.root else bucket_of(args.bucket)
     backup = None if args.backup is None else bucket_of(args.backup)
     if args.references:
         count = upload_references(bucket, args.references, backup=backup)
-        print(f"{count:,} reference files are in {args.bucket}.")
+        print(f"{count:,} reference files are in {target}.")
     ref = upload(args.run, arena=args.arena, method=args.method, bucket=bucket, backup=backup, resume=resume)
-    print(f"uploaded and checked: {args.bucket}/{ref.prefix}/ is the live upload of {args.method} (not verified).")
+    print(f"uploaded and checked: {target}/{ref.prefix}/ is the live upload of {args.method} (not verified).")
     return 0
 
 
@@ -121,7 +129,9 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--run", required=True, help="The folder pack wrote.")
     cmd.add_argument("--arena", required=True)
     cmd.add_argument("--method", required=True)
-    cmd.add_argument("--bucket", required=True, help="The results bucket.")
+    where = cmd.add_mutually_exclusive_group(required=True)
+    where.add_argument("--bucket", help="The results bucket, reached with the R2 variables of the environment.")
+    where.add_argument("--root", help="A folder that stands for the bucket; nothing leaves this machine.")
     cmd.add_argument("--backup", help="The bucket of the second copy of the small tiers.")
     cmd.add_argument("--resume", help="The id of an upload that broke off.")
     cmd.add_argument("--references", help="The reference/ folder of the release, to upload next to the results.")

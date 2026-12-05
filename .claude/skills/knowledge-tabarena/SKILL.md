@@ -158,6 +158,7 @@ name that is gone.
 | R-STORE-2 | A prefix with a manifest is a complete upload, and the manifest is written last. | `tabarena/store/r2.py::upload` |
 | R-STORE-3 | A reader checks what it reads against the hashes of the manifest. | `tabarena/store/result_store.py::mismatches` |
 | R-STORE-4 | The bucket lock, the two tokens and the delete alert are settings of the bucket. They are decided and not yet applied to the real bucket. | planned |
+| R-STORE-5 | A folder can stand for the bucket. The same upload writes it under the same write-once rule, so a run is verified and evaluated in a folder before anything is written to R2. | `tabarena/store/folder.py::folder_bucket` |
 
 ### Arenas
 
