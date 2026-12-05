@@ -84,8 +84,8 @@ pytest -k test_name -x                      # Single test, stop on failure
 pytest tests/bencheval                      # One package's tests
 ```
 
-The default `pytest` deselects two slow/fragile groups via `addopts`
-(`-m 'not network and not models'`):
+The default `pytest` deselects three slow/fragile groups via `addopts`
+(`-m 'not network and not models and not task_data'`):
 
 - **`network`** — tests that hit the network (e.g. download a Hugging Face model).
 - **`models`** — `test_all_models.py`, which fits every registered model via
@@ -95,8 +95,36 @@ The default `pytest` deselects two slow/fragile groups via `addopts`
   the whole sweep with `pytest -m models` (needs `tabarena[benchmark]`).
   `test_warmup_coverage.py` carries the same marker and runs the warm-up audit per model
   in a fresh `python -P` subprocess.
+- **`task_data`**: tests that load the full task data of an arena (about 1 GB from OpenML for
+  TabArena-v0.1, 11 GB from Hugging Face plus 21 GB of converted tasks for BeyondArena).
 
-Both groups run in the nightly workflow.
+The first two groups run in the nightly workflow, and so does the TabArena-v0.1 half of
+`task_data`. The BeyondArena half runs on a machine that holds the data:
+`pytest -m task_data tests/tabarena/contexts/test_golden.py`.
+
+The published numbers of TabArena-v0.1 and BeyondArena are pinned as goldens in
+`packages/tabarena/src/tabarena/contexts/<arena>/golden/` (code in `tabarena.contexts.golden`,
+tests in `tests/tabarena/contexts/test_golden.py`):
+
+- `leaderboard_<subset>.csv` and `manifest.json`: the leaderboards of the methods the manifest
+  lists, recomputed from the hosted results (marker `network`) and compared within a relative
+  tolerance of 1e-9. The method list is pinned with the snapshots, so a method added to an arena
+  does not change them.
+- `panel_results.csv` and `leaderboard_panel.csv`: the result rows of a few methods and their
+  leaderboard, recomputed without a download in the default `pytest`.
+- `subsets.csv`: the tasks every subset predicate and shortcut selects, checked in the default
+  `pytest`.
+- `datasets.csv` and `splits.csv`: hashes of the target, the columns and the train and test rows
+  of every outer split (`tabarena.benchmark.task.split_hashes`). The default `pytest` compares the
+  tables with the committed task metadata, `network` recomputes five small datasets per arena, and
+  `task_data` recomputes every task.
+
+`python -P -m tabarena.tools.golden --check` runs the offline checks, and
+`leaderboards --check` or `splits --check` the ones with downloads. A golden changes only on
+purpose: run `python -P -m tabarena.tools.golden <leaderboards|subsets|splits> --refresh`, commit
+the rewritten files, and put the list of changes the command prints into the pull request with
+the reason. `leaderboards --refresh` keeps the pinned methods; add `--repin-methods` to pin the
+arena's current roster.
 
 Run `python -m ...` and `python -c ...` from the repo root, never from the workspace directory
 that holds the editable `autogluon/` checkout: with that directory on `sys.path[0]`,
@@ -127,7 +155,7 @@ Raw predictions → EvaluationRepository → Simulation/Portfolio → Results Da
 - **`ExternalSystemModel`** (`packages/tabarena/src/tabarena/benchmark/exec_models/external.py`) — Base for a benchmarked **system**: a whole pipeline that picks, tunes and ensembles models inside its own budget (AutoGluon, TabFM+, an agent, a hosted API). Systems live one folder per system at `packages/tabarena/src/tabarena/systems/<system>/` (`system.py` = the `ExternalSystemModel` subclass, `hpo.py` = the `SystemConfigGenerator`, `info.py` = `SystemInfo`/`MethodMetadata`), auto-discovered by `systems/_registry.py::discover_systems()`. See "Systems" below.
 - **`ExperimentRunner` / `ExperimentBatchRunner`** (`packages/tabarena/src/tabarena/benchmark/experiment/`) — Execute model fitting across tasks. Configured via YAML (`experiment_constructor.py`).
 - **`ZeroshotSimulatorContext`** (`packages/tabarena/src/tabarena/simulation/`) — Manages config rankings for HPO simulation and portfolio generation.
-- **`BenchmarkEvaluator`** (`packages/bencheval/src/bencheval/evaluator.py`) — Leaderboard computation from results DataFrames. Independent of the core `tabarena` package.
+- **`BenchmarkEvaluator`** (`packages/bencheval/src/bencheval/evaluator.py`) — Leaderboard computation from results DataFrames. Independent of the core `tabarena` package. Its README states the input contract and the output columns, `packages/bencheval/docs/definitions.md` defines every score with its formula and defaults, and `tests/bencheval/test_public_api.py` fails for a public name without a docstring. Next to it: `schema` (dataframe contracts), `imputation`, `metrics` (rank, improvability and normalized error per task), `split_allocation`, `task_analysis`, `plotting`.
 - **`AbstractArenaContext.compare`** (`packages/tabarena/src/tabarena/contexts/abstract_arena_context.py`) — Scores an arena's results (plus any registered new method) into the leaderboard and, given an `output_dir`, writes it there through `LeaderboardReporter.eval` (`packages/tabarena/src/tabarena/evaluation/leaderboard_reporter.py`): `tabarena_leaderboard.csv`, `results_per_split.csv`, `method_info.csv`, `winrate_matrix.csv`, `pareto_front_points.csv`, `leaderboard.tex` and the figures. `results_per_split.csv` is the frame the leaderboard is scored from: one row per dataset, split and method (`metric_error`, `metric_error_val`, `time_train_s`, `time_infer_s`, `imputed`, ...), with leaderboard display names and imputed rows flagged; `return_results=True` returns the input frame instead (registered method names, before imputation). `plot=False` writes the CSVs and skips the figures; `output_dir=None` (`context.leaderboard()`) writes nothing. The per-split results are not hosted anywhere (the leaderboard Space only embeds them in its per-dataset browser), so a request for per-dataset or per-split numbers is answered with `examples/plots/run_export_results_per_split.py` (issues #262 and #595 were that request).
 - **`EntrantPool`** (`packages/tabarena/src/tabarena/evaluation/entrants.py`) — One field of competitors, evaluated together. The leaderboard publishes one artifact tree per pool. See "Entrant pools" below.
 

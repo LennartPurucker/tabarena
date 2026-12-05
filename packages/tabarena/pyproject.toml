@@ -80,11 +80,11 @@ dependencies = [
 # Plotting / leaderboard visualization (the `tabarena.plot` modules + bencheval plots).
 # All plotting imports are lazy, so the core install never requires these.
 plot = [
-  # matplotlib/seaborn/plotly pins are single-sourced in bencheval's `plot` extra;
-  # bencheval itself is already a base dependency, so this only activates the extra.
-  "bencheval[plot]",
+  # The matplotlib/seaborn/plotly pins are single-sourced in bencheval's `plot` extra and the
+  # autorank pin in its `critical-diagrams` extra; bencheval itself is already a base dependency,
+  # so this only activates the extras.
+  "bencheval[plot,critical-diagrams]",
   "tueplots",
-  "autorank==1.2.1",
   "adjusttext",  # for pareto front plots
 ]
 
