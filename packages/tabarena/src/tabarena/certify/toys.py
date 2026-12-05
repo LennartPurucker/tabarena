@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 PROBLEMS = ("binary", "multiclass", "regression")
 METRICS = {"binary": "roc_auc", "multiclass": "log_loss", "regression": "rmse"}
 TARGET, WEIGHT, GROUP, TIME = "target", "weight", "group", "time"
+SMILES, STEP = "molecule", "step"
+SPECTRUM_BINS = 24
+"""The columns of the toy mass spectrum: more than the 21 points its smoothing needs."""
 SEED = 20_261_205
 """The root seed of every toy task."""
 ROWS = 1_500
@@ -172,9 +175,10 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
     """Frames for the element suites, by name: the frame, its problem type and the options of its task.
 
     They cover what a default element reads: a row budget, rare classes, groups with one label each, a time with
-    a gap, training weights, text and a datetime column.
+    a gap, training weights, text and a datetime column, a SMILES column, a raw mass spectrum, and groups whose
+    rows a model may read when it predicts a row (all of them, or the ones up to the row's time).
     """
-    from data_foundry.schema import RowBudget
+    from data_foundry.schema import RowBudget, SpecialFeature, SpectrumDetails
 
     rng = np.random.default_rng(seed)
     rare = toy_frame("multiclass", rows=1_800, seed=seed)
@@ -191,6 +195,39 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
     mixed["text"] = pd.Series([" ".join(rng.choice(words, size=4)) for _ in range(len(mixed))], dtype="string")
     mixed["when"] = pd.Timestamp("2023-06-01") + pd.to_timedelta(rng.integers(0, 10_000, size=len(mixed)), unit="h")
     temporal_splits = _forward_splits(temporal[TIME])
+    molecules = toy_frame("regression", rows=900, seed=seed + 7)
+    formulas = np.array(["CCO", "CCN", "CCC", "c1ccccc1", "CC(=O)O", "CCCCO", "C1CCCCC1", "CC(C)O"])
+    molecules[SMILES] = pd.Series(rng.choice(formulas, size=len(molecules)), dtype="string")
+    molecule = SpecialFeature(
+        name=SMILES,
+        kind="smiles",
+        layout="column",
+        columns=[SMILES],
+        description="A molecule as a SMILES string.",
+        encoding_required=True,
+    )
+    spectra = toy_frame("multiclass", rows=900, seed=seed + 8)
+    bins = [f"mz_{k:02d}" for k in range(SPECTRUM_BINS)]
+    spectra[bins] = rng.gamma(2.0, 50.0, size=(len(spectra), SPECTRUM_BINS))
+    spectrum = SpecialFeature(
+        name="spectrum",
+        kind="spectrum",
+        layout="group",
+        columns=bins,
+        description="A raw mass spectrum.",
+        encoding_required=False,
+        details=SpectrumDetails(
+            axis=np.linspace(1_000.0, 4_000.0, SPECTRUM_BINS).tolist(),
+            axis_unit="m/z",
+            technique="mass_spectrometry",
+            state="raw",
+        ),
+    )
+    context = toy_frame("binary", rows=1_800, seed=seed + 9)
+    context[GROUP] = rng.integers(0, 90, size=len(context))
+    past = toy_frame("regression", rows=1_800, seed=seed + 10)
+    past[GROUP] = rng.integers(0, 90, size=len(past))
+    past[STEP] = rng.permutation(len(past)) // 4
     return {
         "budget": (
             toy_frame("multiclass", rows=3_000, seed=seed + 5),
@@ -203,7 +240,25 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
         "temporal": (temporal, "regression", {"time": TIME, "gap": 5, "gap_unit": "hours", "splits": temporal_splits}),
         "weighted": (weighted, "binary", {"sample_weight": WEIGHT}),
         "mixed": (mixed, "binary", {}),
+        "smiles": (molecules, "regression", {"special_features": [molecule]}),
+        "spectrum": (spectra, "multiclass", {"special_features": [spectrum]}),
+        "group_context": (
+            context,
+            "binary",
+            {"group": GROUP, "group_context": "all_rows", "splits": _group_splits(context[GROUP])},
+        ),
+        "past_context": (
+            past,
+            "regression",
+            {"group": GROUP, "group_time": STEP, "group_context": "past_rows", "splits": _group_splits(past[GROUP])},
+        ),
     }
+
+
+def _group_splits(group: pd.Series, folds: int = FOLDS) -> list[tuple[np.ndarray, np.ndarray]]:
+    """``folds`` outer splits that keep a group on one side: a group is a test group of the split its number names."""
+    at, of = np.arange(len(group)), group.to_numpy() % folds
+    return [(at[of != k], at[of == k]) for k in range(folds)]
 
 
 def _forward_splits(time: pd.Series) -> list[tuple[np.ndarray, np.ndarray]]:

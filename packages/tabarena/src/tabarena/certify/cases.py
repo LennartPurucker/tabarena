@@ -1,8 +1,9 @@
 """Cases for the element suites of :mod:`tabarena.pipeline.checks`, built from real toy tasks.
 
 A contributed element is tried on the same rows as a default one: a train side with a row budget, with rare
-classes, with groups that have one label each, with a time and a gap, with training weights, and with text and
-a datetime column. A suite that finds no case for an element says so.
+classes, with groups that have one label each, with a time and a gap, with training weights, with text and a
+datetime column, with a SMILES column, with a raw mass spectrum, and with groups whose rows a model may read.
+A suite that finds no case for an element says so.
 """
 
 from __future__ import annotations
