@@ -224,6 +224,7 @@ class ResultStore:
         seed_replicate: int = 0,
         attempt: int | None = None,
         upload: str | None = None,
+        fit_key: str | None = None,
     ) -> RunRecord:
         """One record.
 
@@ -236,6 +237,8 @@ class ResultStore:
             seed_replicate: 0 on the board.
             attempt: An attempt; the one that governs (the last) when ``None``.
             upload: An upload id; the live upload when ``None``.
+            fit_key: The dataset build of the record. An upload that holds two builds of the dataset has a
+                governing record in each, and the first one is read when ``None``.
 
         Raises:
             KeyError: The upload holds no such record.
@@ -248,6 +251,7 @@ class ResultStore:
             & (frame.config == config)
             & (frame.seed_replicate == seed_replicate)
             & (frame.governs if attempt is None else frame.attempt == attempt)
+            & (True if fit_key is None else frame.fit_key == fit_key)
         )
         if not picked.any():
             raise KeyError(f"upload {ref.upload} of {method} has no record of {dataset} r{repeat}_f{fold} c{config}.")
@@ -273,6 +277,7 @@ class ResultStore:
                 fold=item.fold,
                 seed_replicate=item.seed_replicate,
                 attempt=item.attempt,
+                fit_key=item.fit_key or None,
             )
         return self._known[key]
 
@@ -300,17 +305,48 @@ class ResultStore:
             child, child_kinds = read_prefixed(self.file(ref, row["children_file"]), prefix)
         return run_arrays.arrays_of(test, test_kinds, fit, fit_kinds, child, child_kinds)
 
-    def reference(self, record: RunRecord) -> SplitReference:
-        """The labels and role columns of the split a record ran on, from the reference file of its release.
+    def reference(self, record: RunRecord, *, release: str | None = None) -> SplitReference:
+        """The labels and role columns of the split a record ran on, from the reference file of a release.
+
+        Args:
+            record: A record of this store.
+            release: The release whose reference file is read; the one the record ran on when ``None``. Another
+                release has a reference file for the record when it holds the same dataset build.
 
         Raises:
-            KeyError: The record names no release.
+            KeyError: The record names no release and none is given.
+            FileNotFoundError: The store holds no reference file of the release for the record's split.
         """
         item, data = record.item, record.data
-        if data is None or data.release is None:
+        release = release or (None if data is None else data.release)
+        if release is None:
             raise KeyError(f"the record of {item.dataset} names no release, so it has no reference file.")
-        key = layout.reference_key(data.release, item.dataset, item.fit_key, item.repeat, item.fold)
+        key = layout.reference_key(release, item.dataset, item.fit_key, item.repeat, item.fold)
         return SplitReference.read(self._fetch(key))
+
+    def rescored(
+        self, method: str, dataset: str, fit_key: str, score_fp: str, *, upload: str | None = None
+    ) -> pd.DataFrame | None:
+        """The scores a rescore wrote for one dataset build of an upload, under a score fingerprint.
+
+        Args:
+            method: The method.
+            dataset: The dataset's name.
+            fit_key: The dataset build of the records.
+            score_fp: The score fingerprint the records were scored again under.
+            upload: An upload id; the live upload when ``None``.
+
+        Returns:
+            One row per record with its key and its new scores (:func:`tabarena.store.rescore.write_rescored`),
+            or ``None`` when the store holds no such file. The file is in no manifest, so it is not held
+            against a hash.
+        """
+        key = layout.rescored_key(score_fp, self._ref(method, upload), dataset, fit_key)
+        try:
+            path = self._fetch(key)
+        except FileNotFoundError:
+            return None
+        return pq.ParquetFile(path).read().to_pandas()
 
     def rows(self, record: RunRecord, side: Literal["fit", "test"]) -> pd.DataFrame:
         """The rows of one side of a record with what is known about each.

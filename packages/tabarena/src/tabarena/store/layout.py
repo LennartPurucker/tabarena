@@ -11,7 +11,7 @@ artifacts/<arena>/<method>/<upload id>/     one upload, written once (:func:`tab
   children/<dataset>/<fit_key>/r<r>_f<f>.parquet      each child's test prediction
   info/<dataset>/<fit_key>/r<r>_f<f>.json.zst         the method's raw per-child info
   failures/<dataset>/<fit_key>.parquet                the end of the log of every failed attempt
-rescored/<score_fp>/<arena>/<method>/<dataset>/<fit_key>.parquet    scores written by a rescore
+rescored/<score_fp>/<arena>/<method>/<upload id>/<dataset>/<fit_key>.parquet   scores of a rescore
 pointers/<arena>/<method>/<stamp>.json      the history of what was live
 reference/<release>/<dataset>/<fit_key>/r<r>_f<f>.parquet           labels and role columns of a split
 current/<arena>/<method>.json               the one key that is overwritten: which upload is live
@@ -96,9 +96,13 @@ def pointer_key(arena: str, method: str, at: str) -> str:
     return f"{POINTERS}/{arena}/{method}/{at}.json"
 
 
-def rescored_key(score_fp: str, arena: str, method: str, dataset: str, fit_key: str) -> str:
-    """The key of the scores a rescore wrote for one dataset build."""
-    return f"{RESCORED}/{score_fp}/{arena}/{method}/{dataset}/{fit_key}.parquet"
+def rescored_key(score_fp: str, ref: UploadRef, dataset: str, fit_key: str) -> str:
+    """The key of the scores a rescore wrote for one dataset build of an upload, under a score fingerprint.
+
+    The upload is part of the key: a later upload of the method holds other predictions, and a key is written
+    once.
+    """
+    return f"{RESCORED}/{score_fp}/{ref.arena}/{ref.method}/{ref.upload}/{dataset}/{fit_key}.parquet"
 
 
 @dataclass(frozen=True)

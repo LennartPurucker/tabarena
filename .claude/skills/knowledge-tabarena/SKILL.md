@@ -160,6 +160,7 @@ name that is gone.
 | R-STORE-3 | A reader checks what it reads against the hashes of the manifest. | `tabarena/store/result_store.py::mismatches` |
 | R-STORE-4 | The bucket lock, the two tokens and the delete alert are settings of the bucket. They are decided and not yet applied to the real bucket. | planned |
 | R-STORE-5 | A folder can stand for the bucket. The same upload writes it under the same write-once rule, so a run is verified and evaluated in a folder before anything is written to R2. | `tabarena/store/folder.py::folder_bucket` |
+| R-STORE-6 | Results are read for a release. A record counts when it is of the dataset build the release holds (the same fit key), with scores under the release's scorer (the same score fingerprint): the stored ones, or the ones a rescore of the upload wrote. Any other record is no record of its planned item. | `tabarena/store/source.py::for_release` |
 
 ### Arenas
 

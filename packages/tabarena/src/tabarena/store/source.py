@@ -25,9 +25,9 @@ from tabarena.pipeline.pipeline import NONE_REF
 from tabarena.pipeline.post import pooled_oof
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Mapping
 
-    from data_foundry.task import Predictions, SplitReference
+    from data_foundry.task import Predictions, Scores, SplitReference, TaskSpec
 
     from tabarena.pipeline.element import ElementRef
     from tabarena.repository import EvaluationRepository
@@ -139,6 +139,89 @@ def charged_seconds(record: RunRecord) -> float:
     return float(charged["fit"] + charged["predict"])
 
 
+RECORD_KEY = ("repeat", "fold", "config", "seed_replicate", "attempt")
+"""What names a record within one dataset build of one upload."""
+RESCORED_COLUMNS = ("metric", "score_fp", "test_error", "test_error_raw", "val_error")
+"""The columns of a records table that a rescore replaces."""
+STALE_COLUMNS = ("dataset", "fit_key", "repeat", "fold", "config", "seed_replicate", "why")
+
+
+@dataclass(frozen=True)
+class ReleaseRecords:
+    """The records of one upload, held against a release.
+
+    Attributes:
+        kept: The records that count for the release, with the scores of a rescore where one was read.
+        stale: The records that do not count: :data:`STALE_COLUMNS`. ``why`` is ``dataset`` (the release has no
+            such dataset), ``build`` (another fit key) or ``scorer`` (scored under another scorer, and the
+            store holds no rescore of the record).
+        scores: Per rescored record, by dataset and :data:`RECORD_KEY`: its scores under the release's scorer.
+    """
+
+    kept: pd.DataFrame
+    stale: pd.DataFrame
+    scores: dict[tuple, Scores]
+
+
+def for_release(
+    store: ResultStore, method: str, records: pd.DataFrame, specs: Mapping[str, TaskSpec]
+) -> ReleaseRecords:
+    """Hold the records of one upload against a release.
+
+    A record counts for a release when it is of the dataset build the release holds: the same fit key. Its
+    stored scores count when they were computed under the release's scorer: the same score fingerprint.
+    Scores of another scorer are replaced by the scores of a rescore, when the store holds one for the upload,
+    and the record does not count without one. A failed record has no scores and counts with its build.
+
+    Args:
+        store: The result store of the arena.
+        method: The method.
+        records: Rows of :meth:`ResultStore.records` of one upload.
+        specs: The task spec of every dataset of the release, by name.
+    """
+    from data_foundry.task import Scores
+
+    kept, stale, fresh = [], [], {}
+    for (dataset, fit_key), rows in records.groupby(["dataset", "fit_key"], sort=False):
+        spec = specs.get(dataset)
+        if spec is None or fit_key != spec.fit_key:
+            stale.append(rows.assign(why="dataset" if spec is None else "build"))
+            continue
+        target = spec.fingerprints.score
+        other = (rows.score_fp.notna() & (rows.score_fp != target)).to_numpy()
+        if other.any():
+            new = store.rescored(method, dataset, fit_key, target, upload=str(rows.upload.iloc[0]))
+            lines = (
+                {}
+                if new is None
+                else {tuple(int(line[c]) for c in RECORD_KEY): line for line in new.to_dict("records")}
+            )
+            rows, found = rows.copy(), np.zeros(len(rows), dtype=bool)
+            for position in np.flatnonzero(other):
+                key = tuple(int(rows[c].iloc[position]) for c in RECORD_KEY)
+                line = lines.get(key)
+                if line is None:
+                    continue
+                found[position] = True
+                for column in RESCORED_COLUMNS:
+                    rows.loc[rows.index[position], column] = line[column]
+                fresh[(dataset, *key)] = Scores(
+                    metric=line["metric"],
+                    score_fp=line["score_fp"],
+                    test_error=float(line["test_error"]),
+                    test_error_raw=float(line["test_error_raw"]),
+                    val_error=None if pd.isna(line["val_error"]) else float(line["val_error"]),
+                    n_test_units=int(line["n_test_units"]),
+                    test_labels_hash=None if pd.isna(line["test_labels_hash"]) else line["test_labels_hash"],
+                )
+            stale.append(rows[other & ~found].assign(why="scorer"))
+            rows = rows[~(other & ~found)]
+        kept.append(rows)
+    held = pd.concat(kept).sort_index().reset_index(drop=True) if kept else records.iloc[:0]
+    left = pd.concat(stale)[list(STALE_COLUMNS)] if stale else pd.DataFrame(columns=list(STALE_COLUMNS))
+    return ReleaseRecords(held, left.reset_index(drop=True), fresh)
+
+
 class RecordSource:
     """The governing, successful records of one method in a result store.
 
@@ -147,20 +230,49 @@ class RecordSource:
 
     A config whose prediction is a label, or that reports no validation, has a result row and no arrays: the
     simulation cannot tune or ensemble with it, and it enters as a baseline.
+
+    With ``specs`` the source reads the results for a release (:func:`for_release`): a record of another
+    dataset build is left out, and a record scored under another scorer has the scores of a rescore or is left
+    out too. :attr:`stale` lists what was left out.
     """
 
-    def __init__(self, store: ResultStore, method: str, *, upload: str | None = None, **where: Any):
+    def __init__(
+        self,
+        store: ResultStore,
+        method: str,
+        *,
+        upload: str | None = None,
+        specs: Mapping[str, TaskSpec] | None = None,
+        release: str | None = None,
+        **where: Any,
+    ):
         """The records of ``method`` in ``store``.
 
         Args:
             store: The result store of an arena.
             method: The method.
             upload: An upload id; the live upload when ``None``.
+            specs: The task spec of every dataset of a release, by name: the release the results are read for.
+                Every record counts as it is stored when ``None``.
+            release: The release of ``specs``. A rescored record takes its labels and its scorer from the
+                reference file of this release.
             **where: Column values of the records to keep, such as ``dataset="credit_g"``.
+
+        Raises:
+            ValueError: ``specs`` is given without ``release``.
         """
+        if specs is not None and release is None:
+            raise ValueError("the specs of a release need its name: the reference files of a rescore are read by it.")
         self.store, self.method, self.upload = store, method, upload
-        self._where = dict(where)
-        self.rows = store.records(method, upload=upload, **{**where, "governs": True, "status": "ok"})
+        self.release = release
+        governing = store.records(method, upload=upload, **{**where, "governs": True})
+        self.stale = pd.DataFrame(columns=list(STALE_COLUMNS))
+        self._scores: dict[tuple, Scores] = {}
+        if specs is not None:
+            held = for_release(store, method, governing, specs)
+            governing, self.stale, self._scores = held.kept, held.stale, held.scores
+        self._governing = governing
+        self.rows = governing[governing.status == "ok"].reset_index(drop=True)
         self._references: dict[tuple, SplitReference] = {}
         self._records: list[RunRecord] | None = None
         self._sides: dict[tuple[str, int], SplitSide] | None = None
@@ -191,34 +303,40 @@ class RecordSource:
     def records(self) -> list[RunRecord]:
         """The records, read once."""
         if self._records is None:
-            keys = zip(
-                self.rows.dataset,
-                self.rows.repeat,
-                self.rows.fold,
-                self.rows.config,
-                self.rows.seed_replicate,
-                strict=True,
-            )
-            self._records = [
-                self.store.record(
-                    method=self.method,
-                    dataset=dataset,
-                    repeat=int(repeat),
-                    fold=int(fold),
-                    config=int(config),
-                    seed_replicate=int(replicate),
-                    upload=self.upload,
-                )
-                for dataset, repeat, fold, config, replicate in keys
-            ]
+            self._records = [self._record(row) for row in self.rows.itertuples(index=False)]
         return self._records
 
+    def _record(self, row: Any) -> RunRecord:
+        """The governing record of a row, with the scores of a rescore where the release has another scorer."""
+        record = self.store.record(
+            method=self.method,
+            dataset=row.dataset,
+            repeat=int(row.repeat),
+            fold=int(row.fold),
+            config=int(row.config),
+            seed_replicate=int(row.seed_replicate),
+            upload=self.upload,
+            fit_key=row.fit_key,
+        )
+        scores = self._scores.get(self._score_key(record))
+        return record if scores is None else record.model_copy(update={"scores": scores})
+
+    @staticmethod
+    def _score_key(record: RunRecord) -> tuple:
+        item = record.item
+        return (item.dataset, *(getattr(item, column) for column in RECORD_KEY))
+
     def reference(self, record: RunRecord) -> SplitReference:
-        """The reference of a record's split, read once per split."""
+        """The reference of a record's split, read once per split.
+
+        A rescored record has the reference of the release the source reads for. Any other record has the one of
+        the release it ran on, which holds the same rows for everything its scorer reads.
+        """
         item = record.item
         key = (item.dataset, item.fit_key, item.repeat, item.fold)
         if key not in self._references:
-            self._references[key] = self.store.reference(record)
+            release = self.release if self._score_key(record) in self._scores else None
+            self._references[key] = self.store.reference(record, release=release)
         return self._references[key]
 
     def split_of(self, record: RunRecord) -> int:
@@ -237,18 +355,9 @@ class RecordSource:
             ``exit_cause``, ``val_error``, ``test_error``, ``val_rows_hash``, ``charged_s``
             (:func:`charged_seconds`) and ``predict_s`` (the predict clock of a run that finished).
         """
-        frame = self.store.records(self.method, upload=self.upload, **{**self._where, "governs": True})
         rows = []
-        for row in frame.itertuples(index=False):
-            record = self.store.record(
-                method=self.method,
-                dataset=row.dataset,
-                repeat=int(row.repeat),
-                fold=int(row.fold),
-                config=int(row.config),
-                seed_replicate=int(row.seed_replicate),
-                upload=self.upload,
-            )
+        for row in self._governing.itertuples(index=False):
+            record = self._record(row)
             timing = record.timing
             rows.append(
                 {

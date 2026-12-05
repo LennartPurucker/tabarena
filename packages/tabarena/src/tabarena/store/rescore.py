@@ -8,6 +8,7 @@ again, because a threshold can depend on a scoring column, and the test predicti
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 import pandas as pd
@@ -15,14 +16,16 @@ import pandas as pd
 from tabarena.pipeline import Pipeline, pooled_oof, validation_error
 from tabarena.pipeline.post import as_scored
 from tabarena.run import arrays as run_arrays
+from tabarena.store import layout
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Mapping
 
-    from data_foundry.task import Predictions, Scores, TaskInfo, TrainData
+    from data_foundry.task import Predictions, Scores, TaskInfo, TaskSpec, TrainData
 
     from tabarena.run.arrays import CoreArrays
     from tabarena.run.record import RunRecord
+    from tabarena.store.result_store import ResultStore
 
 SCORE_COLUMNS = ("metric", "score_fp", "test_error", "test_error_raw", "val_error", "n_test_units", "test_labels_hash")
 KEY_COLUMNS = (
@@ -83,6 +86,98 @@ def rescore(record: RunRecord, held: CoreArrays, split: ScoredSplit, train: Trai
     if held.validation is None:
         return scores
     return dataclasses.replace(scores, val_error=validation_error(post, pooled_oof(held.validation), train))
+
+
+@dataclasses.dataclass(frozen=True)
+class Rescored:
+    """What a rescore of one upload wrote.
+
+    Attributes:
+        files: The keys written below the output folder, one per dataset build.
+        records: The records that got new scores.
+        needs_refit: The records whose fit read the task scorer: ``(dataset, config, repeat, fold)``.
+        other_build: The datasets whose records are of another build than the release holds; they need a rerun.
+    """
+
+    files: tuple[str, ...]
+    records: int
+    needs_refit: tuple[tuple[str, int, int, int], ...]
+    other_build: tuple[str, ...]
+
+
+def rescore_upload(
+    store: ResultStore,
+    method: str,
+    specs: Mapping[str, TaskSpec],
+    release: str,
+    out: str | Path,
+    *,
+    upload: str | None = None,
+) -> Rescored:
+    """Score the stored predictions of an upload again wherever a release changed what only the scorer reads.
+
+    A dataset of the upload is rescored when its records are of the build the release holds and were scored
+    under another score fingerprint. The labels, the scoring columns and the scorer come from the reference
+    files of ``release`` in the store, so no container and no feature is read. A record whose fit read the task
+    scorer is left out and named: its predictions depend on what the scorer reads.
+
+    Args:
+        store: The result store; it holds the reference files of ``release``.
+        method: The method.
+        specs: The task spec of every dataset of the release, by name.
+        release: The release, as ``<line>@<version>``.
+        out: A folder that stands for the bucket: the files go below ``rescored/`` in it.
+        upload: An upload id; the live upload when ``None``.
+
+    Raises:
+        FileNotFoundError: The store holds no reference file of the release for a split to rescore.
+        ValueError: A reference file of the release states another scorer than the release's spec.
+    """
+    rows = store.records(method, upload=upload, governs=True, status="ok")
+    files, count, needs_refit, other_build = [], 0, [], []
+    for (dataset, fit_key), held_rows in rows.groupby(["dataset", "fit_key"], sort=True):
+        spec = specs.get(dataset)
+        if spec is None:
+            continue
+        if fit_key != spec.fit_key:
+            other_build.append(dataset)
+            continue
+        target = spec.fingerprints.score
+        todo = held_rows[held_rows.score_fp != target]
+        scored, references = [], {}
+        for row in todo.itertuples(index=False):
+            record = store.record(
+                method=method,
+                config=int(row.config),
+                dataset=dataset,
+                repeat=int(row.repeat),
+                fold=int(row.fold),
+                seed_replicate=int(row.seed_replicate),
+                upload=upload,
+                fit_key=fit_key,
+            )
+            split = (int(row.repeat), int(row.fold))
+            if split not in references:
+                references[split] = store.reference(record, release=release)
+            reference = references[split]
+            if reference.spec.fingerprints.score != target:
+                raise ValueError(
+                    f"the reference file of {dataset} r{split[0]}_f{split[1]} in {release} states another scorer "
+                    "than the release's task spec."
+                )
+            held = store.arrays(record)
+            train = reference.train_rows(None if held.fit_rows is None else held.fit_rows.to_numpy())
+            try:
+                scored.append((record, rescore(record, held, reference, train)))
+            except NeedsRefitError:
+                needs_refit.append((dataset, int(row.config), *split))
+        if scored:
+            ref = layout.UploadRef(store.arena, method, str(held_rows.upload.iloc[0]))
+            key = layout.rescored_key(target, ref, dataset, fit_key)
+            write_rescored(Path(out) / key, scored)
+            files.append(key)
+            count += len(scored)
+    return Rescored(tuple(files), count, tuple(needs_refit), tuple(other_build))
 
 
 def write_rescored(path: Path, scored: list[tuple[RunRecord, Scores]]) -> str:

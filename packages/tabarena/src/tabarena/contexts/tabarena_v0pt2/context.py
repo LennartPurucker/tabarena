@@ -122,7 +122,8 @@ class TabArenaV0pt2Context:
 
         Returns:
             The columns of :data:`tabarena.contexts.tabarena_v0pt2.tuning.COLUMNS`. Datasets without a record
-            of the method have no row.
+            of the method have no row. A record counts when it is of the dataset build of the release, with
+            scores under the release's scorer, stored or from a rescore (:func:`tabarena.store.for_release`).
         """
         import pandas as pd
 
@@ -131,12 +132,14 @@ class TabArenaV0pt2Context:
 
         planned, specs, frames = self.configs_of(method), self.specs(), []
         for spec in self.tasks(subset, datasets):
-            tuner = Tuner(RecordSource(store, method, upload=upload, dataset=spec.name), specs, planned=planned)
+            source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
+            tuner = Tuner(source, specs, planned=planned)
             by_count = tuner.entries(k=planned)
             frames.append(by_count)
             if planned > 1:
                 by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
                 frames.append(by_time[by_time.variant != "default"])
+        frames = [frame for frame in frames if len(frame)]  # a dataset whose records do not count has no row
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(COLUMNS))
 
     def planned(self, method: str, subset: str | Subset = "full") -> pd.DataFrame:
@@ -174,7 +177,7 @@ class TabArenaV0pt2Context:
         """Where a method stands against its plan on a subset: complete, complete with exclusions, or incomplete."""
         from tabarena.contexts.tabarena_v0pt2.evaluation import method_state
 
-        return method_state(store, method, self.planned(method, subset), upload=upload)
+        return method_state(store, method, self.planned(method, subset), upload=upload, specs=self.specs())
 
     def evaluate(
         self,

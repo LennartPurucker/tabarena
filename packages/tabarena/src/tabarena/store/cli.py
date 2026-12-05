@@ -6,6 +6,10 @@ python -m tabarena.store references  --release NAME@VERSION --out bucket-mirror/
 python -m tabarena.store upload      --run packed/ --arena TabArena-v0.2 --method LightGBM --bucket NAME
 python -m tabarena.store upload      --run packed/ --arena TabArena-v0.2 --method LightGBM --root bucket-mirror/
 python -m tabarena.store verify      --root bucket-mirror/ --arena TabArena-v0.2 --method LightGBM
+python -m tabarena.store upload-references --references refs/reference --root bucket-mirror/
+python -m tabarena.store rescore     --root bucket-mirror/ --arena TabArena-v0.2 --method LightGBM
+                                     --release NAME@VERSION --out rescored-out/
+python -m tabarena.store upload-rescored   --rescored rescored-out/rescored --root bucket-mirror/
 ```
 
 ``upload`` prints what it would write and stops; ``--no-dry-run`` writes. A key of an upload is written once
@@ -13,18 +17,26 @@ and cannot be changed afterwards, so the dry run is the default. ``--references`
 of a release next to the results; a reference that the bucket holds with the same bytes is kept. ``--root``
 uploads into a folder that stands for the bucket, under the same rules: it is how a run is verified and
 evaluated before anything is written to R2.
+
+``rescore`` is for a release that changed what only the scorer reads. It scores the stored predictions of a
+method again under the release's scorer, from the release's reference files in the store, and writes one score
+file per dataset. ``upload-references`` puts the reference files of a release into the store without a run, and
+``upload-rescored`` the score files; both have the dry run of ``upload``, and both keep a key that the store
+holds with the same bytes.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tabarena.store import layout
 from tabarena.store.folder import folder_bucket
 from tabarena.store.pack import pack, read_manifest, write_references
-from tabarena.store.r2 import Bucket, upload, upload_references
+from tabarena.store.r2 import Bucket, upload, upload_references, upload_rescored
+from tabarena.store.rescore import rescore_upload
 from tabarena.store.result_store import ResultStore, VerificationError
 
 if TYPE_CHECKING:
@@ -109,6 +121,52 @@ def _verify(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
     return 1 if failed else 0
 
 
+def _rescore(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int:
+    from data_foundry.release import get_release
+
+    root = bucket_of(args.bucket) if args.bucket else args.root
+    store = ResultStore(root, args.arena, cache=args.cache)
+    specs = {spec.name: spec for spec in get_release(args.release).tasks()}
+    try:
+        done = rescore_upload(store, args.method, specs, args.release, args.out, upload=args.upload)
+    except FileNotFoundError as error:
+        print(f"{error} Upload the reference files of {args.release} first (references).", file=sys.stderr)
+        return 1
+    print(
+        f"{done.records:,} records of {args.method} scored again under {args.release}: "
+        f"{len(done.files):,} files below {args.out}/{layout.RESCORED}/."
+    )
+    if done.needs_refit:
+        print(f"{len(done.needs_refit):,} records read the task scorer in their fit and need a refit.")
+    if done.other_build:
+        print(f"of another build than {args.release} holds, so a rerun: {', '.join(done.other_build)}.")
+    return 0
+
+
+def _upload_beside(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int:
+    """``upload-references`` and ``upload-rescored``: the files that are written once next to the uploads."""
+    if args.root and args.backup:
+        print("--backup names a second bucket; an upload into a folder has no second copy.", file=sys.stderr)
+        return 2
+    scores = args.command == "upload-rescored"
+    folder, prefix, what = (
+        (args.rescored, layout.RESCORED, "score") if scores else (args.references, layout.REFERENCE, "reference")
+    )
+    target = args.root or args.bucket
+    files = sorted(path for path in Path(folder).rglob("*.parquet") if path.is_file())
+    if args.dry_run:
+        print(
+            f"dry run: {len(files):,} {what} files would be written under {target}/{prefix}/ where it has none. "
+            "Pass --no-dry-run to write."
+        )
+        return 0
+    bucket = folder_bucket(args.root) if args.root else bucket_of(args.bucket)
+    backup = None if args.backup is None else bucket_of(args.backup)
+    count = (upload_rescored if scores else upload_references)(bucket, folder, backup=backup)
+    print(f"{count:,} {what} files are in {target}/{prefix}/.")
+    return 0
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tabarena.store", description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -146,6 +204,30 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--upload", help="An upload id; the live upload by default.")
     cmd.add_argument("--against", choices=("reference", "container"), default="reference")
     cmd.add_argument("--cache", help="Where files of a remote store are kept.")
+
+    cmd = commands.add_parser("rescore", help="Score a method's stored predictions again under a release's scorer.")
+    where = cmd.add_mutually_exclusive_group(required=True)
+    where.add_argument("--root", help="A folder or a URL that mirrors the bucket.")
+    where.add_argument("--bucket", help="The results bucket, reached with the R2 variables of the environment.")
+    cmd.add_argument("--arena", required=True)
+    cmd.add_argument("--method", required=True)
+    cmd.add_argument("--release", required=True, help="The release whose scorer is used, as <line>@<version>.")
+    cmd.add_argument("--out", required=True, help="A folder for the score files; they go below rescored/ in it.")
+    cmd.add_argument("--upload", help="An upload id; the live upload by default.")
+    cmd.add_argument("--cache", help="Where files of a remote store are kept.")
+
+    beside = (
+        ("upload-references", "--references", "Write the reference files of a release once.", "reference/"),
+        ("upload-rescored", "--rescored", "Write the score files of a rescore once.", "rescored/"),
+    )
+    for command, flag, text, folder in beside:
+        cmd = commands.add_parser(command, help=text)
+        cmd.add_argument(flag, required=True, help=f"The {folder} folder that the command before it wrote.")
+        where = cmd.add_mutually_exclusive_group(required=True)
+        where.add_argument("--bucket", help="The results bucket, reached with the R2 variables of the environment.")
+        where.add_argument("--root", help="A folder that stands for the bucket; nothing leaves this machine.")
+        cmd.add_argument("--backup", help="The bucket of the second copy.")
+        cmd.add_argument("--no-dry-run", dest="dry_run", action="store_false", help="Write; the default only prints.")
     return parser
 
 
@@ -163,4 +245,8 @@ def main(argv: Sequence[str] | None = None, *, bucket_of: Callable[[str], Bucket
         return _references(args)
     if args.command == "upload":
         return _upload(args, bucket_of)
+    if args.command == "rescore":
+        return _rescore(args, bucket_of)
+    if args.command in ("upload-references", "upload-rescored"):
+        return _upload_beside(args, bucket_of)
     return _verify(args, bucket_of)

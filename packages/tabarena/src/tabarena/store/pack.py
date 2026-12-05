@@ -371,7 +371,7 @@ def write_references(release: str, out: str | Path, *, datasets: Sequence[str] |
     from data_foundry.release import get_release
 
     released, written = get_release(release), 0
-    for dataset in released.manifest.names() if datasets is None else datasets:
+    for dataset in released.manifest.names if datasets is None else datasets:
         task = released.task(dataset)
         for facts in task.spec.split_facts:
             key = layout.reference_key(release, dataset, task.fit_key, facts.repeat, facts.fold)

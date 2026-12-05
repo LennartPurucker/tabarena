@@ -17,7 +17,9 @@ import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
+
+    from data_foundry.task import TaskSpec
 
     from tabarena.store import ResultStore
 
@@ -56,6 +58,8 @@ class MethodState:
         open: Failed items whose signature has no signed-off entry: untriaged, or fixed and not run again.
         excluded: The failed items that are signed off: ``dataset``, ``repeat``, ``fold``, ``config``,
             ``signature`` and the triage ``class``.
+        stale: Planned items whose record does not count for the release: it is of another dataset build, or
+            it was scored under another scorer and not rescored. They are among ``missing``.
     """
 
     method: str
@@ -64,12 +68,15 @@ class MethodState:
     missing: int
     open: int
     excluded: pd.DataFrame = field(repr=False)
+    stale: int = 0
 
     @property
     def why(self) -> str:
         """The reason of the state, as one clause."""
         if self.state == "incomplete":
             parts = [f"{self.missing:,} planned items have no record"] if self.missing else []
+            if self.stale and parts:
+                parts[0] += f" for the release ({self.stale:,} have one of another dataset build or scorer)"
             parts += [f"{self.open:,} failures have no signed-off triage entry"] if self.open else []
             return " and ".join(parts)
         if self.state == "complete_with_exclusions":
@@ -77,7 +84,14 @@ class MethodState:
         return "every planned item finished"
 
 
-def method_state(store: ResultStore, method: str, planned: pd.DataFrame, *, upload: str | None = None) -> MethodState:
+def method_state(
+    store: ResultStore,
+    method: str,
+    planned: pd.DataFrame,
+    *,
+    upload: str | None = None,
+    specs: Mapping[str, TaskSpec] | None = None,
+) -> MethodState:
     """The state of a method: its governing records against the planned items and its triage worklist.
 
     Args:
@@ -85,13 +99,24 @@ def method_state(store: ResultStore, method: str, planned: pd.DataFrame, *, uplo
         method: The method.
         planned: The planned items: ``dataset``, ``repeat``, ``fold`` and ``config``.
         upload: An upload id; the live upload when ``None``.
+        specs: The task spec of every dataset of the release the state is for, by name. With them a record of
+            another dataset build, or one scored under another scorer and not rescored, is no record of its
+            planned item (:func:`tabarena.store.for_release`).
     """
     key = ["dataset", "repeat", "fold", "config"]
+    stale = 0
     try:
         records = store.records(method, upload=upload, governs=True, seed_replicate=0)
         decided = {entry["signature"]: entry for entry in store.triage(method, upload=upload) if signed_off(entry)}
     except FileNotFoundError:  # the arena has no upload of the method
         records, decided = pd.DataFrame(columns=[*key, "status", "signature"]), {}
+    if specs is not None and len(records):
+        from tabarena.store import for_release
+
+        current = for_release(store, method, records, specs)
+        records = current.kept
+        left = pd.MultiIndex.from_frame(current.stale[key])
+        stale = int(pd.MultiIndex.from_frame(planned[key]).isin(left).sum())
     held = planned[key].merge(records[[*key, "status", "signature"]], on=key, how="left")
     failed = held[held.status == "failed"]
     closed = failed.signature.isin(decided)
@@ -102,7 +127,8 @@ def method_state(store: ResultStore, method: str, planned: pd.DataFrame, *, uplo
     else:
         state = "complete_with_exclusions" if len(excluded) else "complete"
     columns = [*key, "signature", "class"]
-    return MethodState(method, state, len(planned), missing, still_open, excluded[columns].reset_index(drop=True))
+    excluded = excluded[columns].reset_index(drop=True)
+    return MethodState(method, state, len(planned), missing, still_open, excluded, stale=stale)
 
 
 def impute(entries: pd.DataFrame, cells: pd.DataFrame, settings: EvaluationSettings) -> pd.DataFrame:

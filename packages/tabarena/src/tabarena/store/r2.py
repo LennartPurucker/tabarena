@@ -321,10 +321,26 @@ def upload_references(bucket: Bucket, folder: str | Path, *, backup: Bucket | No
     Returns:
         The files below ``folder``.
     """
+    return _upload_mirror(bucket, folder, layout.REFERENCE, backup)
+
+
+def upload_rescored(bucket: Bucket, folder: str | Path, *, backup: Bucket | None = None) -> int:
+    """Upload the score files below ``folder``, which mirrors the ``rescored/`` prefix.
+
+    A rescore of one upload under one score fingerprint gives the same file every time, so a key that exists
+    with the same bytes is kept.
+
+    Returns:
+        The files below ``folder``.
+    """
+    return _upload_mirror(bucket, folder, layout.RESCORED, backup)
+
+
+def _upload_mirror(bucket: Bucket, folder: str | Path, prefix: str, backup: Bucket | None) -> int:
     folder = Path(folder)
     paths = sorted(path for path in folder.rglob("*.parquet") if path.is_file())
     for path in paths:
-        key = f"{layout.REFERENCE}/{path.relative_to(folder).as_posix()}"
+        key = f"{prefix}/{path.relative_to(folder).as_posix()}"
         for target in (bucket, backup):
             if target is not None:
                 put_same_or_absent(target, key, path)
