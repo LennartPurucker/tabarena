@@ -150,6 +150,9 @@ class Resources(_Model):
     disk_gb: float
     peak_memory_gb: float
     peak_gpu_memory_gb: float | None = None
+    memory_estimate_gb: float | None = None
+    """The most memory a model of the fit estimated its own fit to need; ``None`` when the method reports none."""
+    gpu_memory_estimate_gb: float | None = None
     machine: str = ""
     """A reference to the profile that is written once per VM or job."""
 

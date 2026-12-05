@@ -163,6 +163,21 @@ def test_a_fit_without_validation_reports_the_rounds_it_trained(tmp_path):
     assert fitted.report().trained["num_boost_round"] == 17
 
 
+def test_a_fit_reports_the_most_memory_one_of_its_models_estimated(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    *_, bag = fit_method(LGBModel, task, {"num_boost_round": 20})
+    estimate = bag.report().memory_estimate_gb
+    assert estimate is not None and 0 < estimate < 1
+    assert bag.report().gpu_memory_estimate_gb is None
+
+    *_, alone = fit_method(LGBModel, task, {"num_boost_round": 20}, study={"validation": NoValidation()})
+    assert alone.report().memory_estimate_gb >= estimate  # one model on all rows, no less than a fold's
+
+    *_, held = fit_method(LGBModel, task, {"num_boost_round": 20}, study={"validation": Holdout(fraction=0.25)})
+    held.prepare_predict()  # the adapter loads a holdout model for the prediction, and reads the estimate then
+    assert 0 < held.report().memory_estimate_gb <= alone.report().memory_estimate_gb
+
+
 def test_a_refit_predicts_test_with_one_model_on_all_rows(tmp_path):
     task = toy_task(tmp_path, n=900, problem="regression")
     study = {"final": Refit()}

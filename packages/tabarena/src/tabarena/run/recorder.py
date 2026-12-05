@@ -334,7 +334,7 @@ class Recorder:
             certificate=self.item.certificate,
         )
 
-    def _resources(self) -> Resources:
+    def _resources(self, report: Any = None) -> Resources:
         machine = self.machine
         return Resources(
             cpus=machine.cpus,
@@ -343,6 +343,8 @@ class Recorder:
             disk_gb=machine.disk_gb,
             peak_memory_gb=self._peak_rss / GB,
             peak_gpu_memory_gb=peak_gpu_memory_gb(),
+            memory_estimate_gb=getattr(report, "memory_estimate_gb", None),
+            gpu_memory_estimate_gb=getattr(report, "gpu_memory_estimate_gb", None),
             machine=machine.name,
         )
 
@@ -444,7 +446,7 @@ class Recorder:
             data=data,
             scores=scores,
             timing=self._timing(report),
-            resources=self._resources(),
+            resources=self._resources(report),
             predictions=predictions,
             versions=self._versions(report),
             method_reported=reported,

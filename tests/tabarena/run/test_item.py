@@ -101,8 +101,17 @@ def test_an_item_runs_and_its_record_states_what_happened(tmp_path, problem):
     assert timing.fit_s >= timing.parts["model"] > 0 and timing.predict_s > 0
     assert {"warmup", "sampler", "read", "features", "post", "prepare_predict", "save"} <= set(timing.parts)
     assert record.resources.cpus >= 1 and record.resources.peak_memory_gb > 0
+    assert record.resources.memory_estimate_gb is None and record.resources.gpu_memory_estimate_gb is None
     assert item_status(item, env.out) == "done"
     assert not list((tmp_path / "scratch").iterdir())
+
+
+def test_the_record_holds_the_memory_a_method_estimated_for_its_fit(tmp_path):
+    register_method(MethodEntry(name="ToyEstimating", cls=ToySystem, configs=({"estimate_gb": 1.5},)), replace=True)
+    record = run_item(toy_item(toy_task(tmp_path), method="ToyEstimating"), env=toy_env(tmp_path))
+    assert record.status == "ok"
+    assert record.resources.memory_estimate_gb == 1.5
+    assert record.resources.gpu_memory_estimate_gb is None
 
 
 class SpySplit:

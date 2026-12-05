@@ -56,6 +56,10 @@ class FitReport:
     objective_used: str | None = None
     classes_fitted: int | None = None
     n_features_model: int | None = None
+    memory_estimate_gb: float | None = None
+    """The most memory a model of the fit estimated its own fit to need, before it fitted; ``None`` without one."""
+    gpu_memory_estimate_gb: float | None = None
+    """The same for the memory of a GPU."""
     children_test: tuple[Predictions, ...] = ()
     """Each child's prediction of the test rows, filled by predict for a bag whose fold models predict test."""
     info: dict | None = None

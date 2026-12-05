@@ -135,6 +135,7 @@ class ToySystem(SystemMethod):
             n_children=len(models),
             repeats_done=splits.repeats,
             child_seeds=[ctx.seeds.model + k for k in range(len(models))],
+            memory_estimate_gb=self.hyperparameters.get("estimate_gb"),
         )
         return ToyFitted(
             models, info, Validation(oof=tuple(layers), fold_of=fold_of, kind="kfold", dropped=splits.dropped), report

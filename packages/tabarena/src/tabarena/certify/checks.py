@@ -681,9 +681,18 @@ def memory(s: Session) -> Verdict:
     """The peak memory of one run at the row budget, next to what the method estimated."""
     run = s.probe.run_child(s.large(), "large").ok()
     resources = run.record.resources
-    value = {"peak_memory_gb": resources.peak_memory_gb, "peak_gpu_memory_gb": resources.peak_gpu_memory_gb}
+    value = {
+        "peak_memory_gb": resources.peak_memory_gb,
+        "peak_gpu_memory_gb": resources.peak_gpu_memory_gb,
+        "memory_estimate_gb": resources.memory_estimate_gb,
+        "gpu_memory_estimate_gb": resources.gpu_memory_estimate_gb,
+    }
     detail = {"task": s.large().name, "fit_rows": run.record.data.n_fit_rows, "machine_memory_gb": resources.memory_gb}
-    return Verdict("recorded", value=value, detail=detail, note="a fit reports no memory estimate yet.")
+    if resources.memory_estimate_gb is None:
+        return Verdict("recorded", value=value, detail=detail, note="the method reported no memory estimate.")
+    # The peak is of the whole item: the process, the data and every model in memory at one time.
+    detail["estimate_over_peak"] = resources.memory_estimate_gb / max(resources.peak_memory_gb, 1e-9)
+    return Verdict("recorded", value=value, detail=detail)
 
 
 CHECKS: tuple[Check, ...] = (
@@ -705,7 +714,7 @@ CHECKS: tuple[Check, ...] = (
     Check("time_limit", "gate", "large", time_limit, "a short budget ends the fit in time"),
     Check("limits", "gate", "large", limits, "a fit at each declared limit works"),
     Check("inference_profile", "property", "large", inference_profile, "prediction seconds by batch size"),
-    Check("memory", "property", "large", memory, "peak memory at the row budget"),
+    Check("memory", "property", "large", memory, "peak memory at the row budget, next to the method's estimate"),
 )
 """Every check, in the order a certificate lists them."""
 

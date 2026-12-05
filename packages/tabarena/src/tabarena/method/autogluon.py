@@ -535,7 +535,9 @@ class _Work:
         report = self.report
         report.refit, report.refit_s, report.fit_no_val_s = True, took, took
         report.child_seeds = [self.ctx.seeds.refit] if self.settings.seed_param else []
-        report.trained = dict(getattr(predictor._trainer.load_model(name), "params_trained", None) or {})
+        model = predictor._trainer.load_model(name)
+        report.trained = dict(getattr(model, "params_trained", None) or {})
+        self.estimated(model)
         return AutoGluonFitted(self, None, [(predictor, name)], final=True)
 
     def holdout(self, splits: InnerSplits, train: TrainData, refit: bool) -> AutoGluonFitted:
@@ -624,12 +626,30 @@ class _Work:
         per_fold = bag.predict_proba_oof_per_fold()
         for child, (fit_rows, _), (rows, pred) in zip(bag.models, pairs, per_fold, strict=True):
             model = bag.load_child(child)
+            self.estimated(model)
             report.child_fit_rows.append(len(fit_rows))
             report.child_fit_s.append(float(model.fit_time or 0.0))
             report.child_val_predict_s.append(float(model.predict_time or 0.0))
             values = pred if kind == "value" else self._proba(np.asarray(pred))
             layer = Predictions(np.asarray(values, dtype=np.float32), kind=kind, index=self.frame.index[rows])
             report.child_val_errors.append(self._error(layer))
+
+    def estimated(self, model: Any) -> None:
+        """Keep the most memory a model of this fit estimated its own fit to need.
+
+        AutoGluon keeps the estimate on the model that made it, in bytes. A fold model fitted in a Ray worker made
+        none, because its bag estimated for it; it holds one only when its AutoGluon version hands it that estimate.
+        """
+        from tabarena.run.machine import GB
+
+        report = self.report
+        for name, attribute in (
+            ("memory_estimate_gb", "_memory_usage_estimate"),
+            ("gpu_memory_estimate_gb", "_gpu_memory_usage_estimate"),
+        ):
+            value = getattr(model, attribute, None)
+            if value is not None:
+                setattr(report, name, max(getattr(report, name) or 0.0, float(value) / GB))
 
     def _proba(self, values: np.ndarray) -> np.ndarray:
         """AutoGluon's internal probabilities with one column per class of the task, in the task's order."""
@@ -708,13 +728,16 @@ class AutoGluonFitted:
         self._loaded: list[Any] = []
 
     def prepare_predict(self) -> None:
-        """Load the models that predict test into memory."""
+        """Load the models that predict test into memory, and read the memory each estimated for its fit."""
         self._loaded = []
         for predictor, name in self._models:
             model = predictor._trainer.load_model(name)
             if hasattr(model, "persist_child_models"):
                 model.persist_child_models(reset_paths=False)
             self._loaded.append(model)
+            children = getattr(model, "models", None)
+            for one in [model] if children is None else [c for c in children if not isinstance(c, str)]:
+                self._work.estimated(one)
 
     def predict(self, test: TestData) -> Predictions:
         """The model's raw output on the test rows: one model's, or the mean over the fold models of every repeat."""

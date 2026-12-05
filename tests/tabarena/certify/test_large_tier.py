@@ -55,4 +55,5 @@ def test_the_large_tier_writes_its_gates_and_properties_into_the_certificate(tmp
     properties = certificate.properties()
     assert set(properties["inference_profile"]) == {"1", "100", "full"}
     assert properties["memory"]["peak_memory_gb"] > 0
+    assert properties["memory"]["memory_estimate_gb"] is None  # a toy system estimates nothing
     assert certificate.probe["large_task"] == "large"
