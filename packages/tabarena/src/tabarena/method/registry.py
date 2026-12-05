@@ -59,7 +59,7 @@ def register_method(entry: MethodEntry, *, replace: bool = False) -> MethodEntry
 
 
 def method_entry(name: str) -> MethodEntry:
-    """The registered method ``name``; a model of TabArena's model registry is registered on first use.
+    """The registered method ``name``; a model or system of TabArena's registries is registered on first use.
 
     Raises:
         KeyError: No method of that name exists.
@@ -68,9 +68,9 @@ def method_entry(name: str) -> MethodEntry:
         for module in filter(None, os.environ.get(ENV_METHOD_MODULES, "").split(",")):
             importlib.import_module(module.strip())
     if name not in _METHODS:
-        from tabarena.method.legacy_registry import entry_from_model_registry
+        from tabarena.method.legacy_registry import entry_from_registries
 
-        entry = entry_from_model_registry(name)
+        entry = entry_from_registries(name)
         if entry is None:
             raise KeyError(f"No method {name!r} is registered. Known: {sorted(_METHODS)}.")
         _METHODS[name] = entry

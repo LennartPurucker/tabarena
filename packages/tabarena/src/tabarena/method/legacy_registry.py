@@ -1,4 +1,4 @@
-"""Methods of TabArena's model registry (``models/<key>/info.py``) as entries a run can build."""
+"""Methods of TabArena's registries (``models/<key>/info.py``, ``systems/<key>/info.py``) as entries a run can build."""
 
 from __future__ import annotations
 
@@ -14,6 +14,16 @@ def entry_from_model_registry(name: str) -> MethodEntry | None:
     except (KeyError, ValueError):
         return None
     return MethodEntry(name=name, cls=generator.model_cls, configs=_Configs(generator))
+
+
+def entry_from_registries(name: str) -> MethodEntry | None:
+    """The model or the system ``name`` of TabArena's registries, or ``None`` when neither registry holds it."""
+    entry = entry_from_model_registry(name)
+    if entry is None:
+        from tabarena.systems._method import entry_from_system_registry
+
+        entry = entry_from_system_registry(name)
+    return entry
 
 
 class _Configs:
