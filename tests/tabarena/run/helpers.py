@@ -112,7 +112,8 @@ class ToySystem(SystemMethod):
         if self.hyperparameters.get("raise"):
             raise RuntimeError("the toy system was told to fail")
         info, n = train.info, len(train)
-        splits = DefaultValidation(folds=int(self.hyperparameters.get("folds", 4)))(train, seed=ctx.seeds.data)
+        fold_seed = ctx.seeds.data + int(self.hyperparameters.get("fold_seed", 0))
+        splits = DefaultValidation(folds=int(self.hyperparameters.get("folds", 4)))(train, seed=fold_seed)
         kind = "value" if info.problem_type == "regression" else "proba"
         fold_of = splits.fold_of()
         values = np.zeros(

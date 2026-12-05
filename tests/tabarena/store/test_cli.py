@@ -14,7 +14,13 @@ from .helpers import ARENA, RELEASE, FakeS3
 def test_pack_upload_and_verify_from_the_command_line(hosted, tmp_path, capsys):
     packed = tmp_path / "packed-cli"
     assert main(["pack", "--items", str(hosted.items / "ToySystem"), "--out", str(packed)]) == 0
-    assert "9 records of 7 items (6 ok)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "9 records of 7 items (6 ok)" in out and "triage worklist: none" in out
+    worklist = tmp_path / "ToySystem.yaml"
+    worklist.write_text("- signature: 7c1e9a\n  status: open\n")
+    again = ["pack", "--items", str(hosted.items / "ToySystem"), "--out", str(tmp_path / "packed-triaged")]
+    assert main([*again, "--triage", str(worklist)]) == 0
+    assert "triage worklist: 1 entries" in capsys.readouterr().out
 
     fake = FakeS3()
     buckets = {"results": Bucket(fake, "results"), "backup": Bucket(FakeS3(), "backup")}

@@ -9,7 +9,7 @@ import pytest
 from tabarena.benchmark.result.source import LegacySource
 from tabarena.pipeline import pooled_oof
 from tabarena.run import read_arrays
-from tabarena.store import RecordSource, ResultStore, layout, pack, repository_of
+from tabarena.store import RecordSource, ResultStore, charged_seconds, layout, pack, repository_of, sides_of
 from tabarena.store.convert import LEGACY_ROW, config_of, convert_legacy
 from tabarena.store.source import RESULT_COLUMNS, config_name
 
@@ -202,3 +202,65 @@ def test_one_child_of_a_bag_is_a_holdout_model_from_stored_arrays_alone(hosted):
     folder = hosted.items / "ToySystem" / "toy_binary" / "r0_f0" / "c0" / "a0"
     assert read_arrays(folder).children[child].values.tobytes() == held.children[child].values.tobytes()
     assert ARENA
+
+
+def test_configs_that_validated_other_rows_are_array_groups_of_their_own(tuned):
+    source = RecordSource(tuned.store(), "ToyTuned")
+    assert source.n_groups() == 2
+    groups = source.rows.assign(group=source.groups())
+    assert set(groups[groups.group == 1].config) == {6}, "the config that validated a part of the rows"
+    with pytest.raises(ValueError, match="validated other rows; read each array group"):
+        list(source.artifacts())
+
+    main, partly = source.in_group(0), source.in_group(1)
+    assert sorted(main.rows.config.unique()) == [0, 1, 3, 4, 5] and sorted(partly.rows.config.unique()) == [6]
+    assert sorted(repository_of([main]).configs()) == [f"ToyTuned_c{c}" for c in (0, 1, 3, 4, 5)]
+    with pytest.raises(ValueError, match="validated other rows; a repository holds one array group"):
+        repository_of([main, partly])
+    with pytest.raises(ValueError, match="two sources hold other rows for split 0"):
+        sides_of([main, partly])
+
+
+def test_a_split_side_names_the_rows_of_the_stored_arrays_and_how_each_config_validated_them(tuned):
+    store = tuned.store()
+    main = RecordSource(store, "ToyTuned").in_group(0)
+    side = sides_of([main])["toy_multi", 0]
+    record = store.record(method="ToyTuned", config=5, dataset="toy_multi", repeat=0, fold=0)
+    held = store.arrays(record)
+    assert np.array_equal(side.val_rows, pooled_oof(held.validation).index)
+    assert np.array_equal(side.test_rows, held.pred_test.index)
+    assert side.seed == record.seeds.data
+    assert sorted(side.post) == [f"ToyTuned_c{c}" for c in (0, 1, 3, 4, 5)]
+    assert side.post["ToyTuned_c5"]["calibration"].id == record.pipeline["calibration"].id
+    assert side.parts["ToyTuned_c0"] is side.parts["ToyTuned_c3"], "the same inner folds are held once"
+    assert not np.array_equal(side.parts["ToyTuned_c5"], side.parts["ToyTuned_c0"]), "other inner folds"
+    assert np.array_equal(side.parts["ToyTuned_c5"], held.validation.fold_of[0])
+
+
+def test_attempts_list_failed_configs_with_the_seconds_they_were_charged(tuned):
+    attempts = RecordSource(tuned.store(), "ToyTuned", dataset="toy_reg").attempts()
+    assert attempts.config.tolist() == list(range(7)) and attempts.framework[2] == "ToyTuned_c2"
+    assert attempts.status.tolist() == ["ok", "ok", "failed", "ok", "ok", "ok", "ok"]
+    failed = attempts.iloc[2]
+    assert (failed.exit_cause, failed.charged_s > 0, np.isnan(failed.val_error)) == ("exception", True, True)
+    done = attempts.iloc[0]
+    record = tuned.store().record(method="ToyTuned", config=0, dataset="toy_reg", repeat=0, fold=0)
+    assert done.charged_s == pytest.approx(record.timing.fit_s + record.timing.predict_s)
+    assert (done.test_error, done.predict_s) == (record.scores.test_error, record.timing.predict_s)
+
+
+def test_a_run_that_ended_at_a_time_limit_is_charged_the_whole_budget_of_its_clock(tuned):
+    store = tuned.store()
+    failed = store.record(method="ToyTuned", config=2, dataset="toy_reg", repeat=0, fold=0)
+    use = {"budget": {"fit_s": 60.0, "predict_s": 30.0}, "charged": {"fit": 12.0, "predict": 0.0}}
+
+    def charged(cause: str, stage: str = "fit", budget_use: dict | None = use) -> float:
+        failure = failed.failure.model_copy(update={"exit_cause": cause, "stage": stage, "budget_use": budget_use})
+        return charged_seconds(failed.model_copy(update={"failure": failure, "timing": None}))
+
+    assert charged("exception") == 12.0
+    assert charged("hard_kill_timeout") == 60.0
+    assert charged("graceful_time_limit") == 60.0
+    assert charged("predict_timeout", "predict") == 12.0 + 30.0
+    assert charged("hard_kill_timeout", "predict") == 12.0 + 30.0
+    assert charged("preempted", "setup", {}) == 0.0, "a failure a launcher wrote states no clocks"

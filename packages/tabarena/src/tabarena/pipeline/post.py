@@ -112,6 +112,13 @@ def default_decision(pred: Predictions, info: TaskInfo) -> Predictions:
     return Threshold().transform(pred, {"classes": list(info.classes), "threshold": None})
 
 
+def as_scored(pred: Predictions, info: TaskInfo) -> Predictions:
+    """A raw output as the task's metric takes it: labels by the default decision when the metric takes labels."""
+    if pred.kind == "proba" and info.metric.prediction == "label":
+        return default_decision(pred, info)
+    return pred
+
+
 @dataclass(frozen=True)
 class FittedPost:
     """Calibration and the decision rule as fitted, or left out."""
@@ -202,9 +209,7 @@ def validation_error(post: FittedPost, pooled: Predictions, train: TrainData) ->
     kept = [entry for entry in post.report.values() if entry.get("kept")]
     if kept:
         return float(kept[-1]["error_after"])
-    info = train.info
-    if pooled.kind == "proba" and info.metric.prediction == "label":
-        pooled = default_decision(pooled, info)
+    pooled = as_scored(pooled, train.info)
     return float(train.scorer.on(np.asarray(pooled.index))(pooled))
 
 

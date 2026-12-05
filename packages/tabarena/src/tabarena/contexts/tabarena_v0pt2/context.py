@@ -11,10 +11,13 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    import pandas as pd
     from data_foundry.task import TaskSpec
 
     from tabarena.certify import Certificate
+    from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
     from tabarena.run import BudgetPolicy, WorkBatch
+    from tabarena.store import ResultStore
 
 
 class CertificateError(RuntimeError):
@@ -94,6 +97,118 @@ class TabArenaV0pt2Context:
 
         entry = method_entry(method)
         return self.n_configs if callable(entry.configs) else min(self.n_configs, len(entry.configs))
+
+    def entries(
+        self,
+        store: ResultStore,
+        method: str,
+        *,
+        subset: str | Subset = "full",
+        datasets: Sequence[str] | None = None,
+        upload: str | None = None,
+    ) -> pd.DataFrame:
+        """The board entries of a method from its stored records, one row per entry and outer split.
+
+        A method with a config list has five entries: its default, tuned@K and tuned@T, and the ensembles of
+        the two. K is the config count of the arena, and T is the fit budget a system gets on the task. A
+        method with one config has its default entry only.
+
+        Args:
+            store: The result store of the arena.
+            method: The method.
+            subset: A subset of the arena.
+            datasets: Datasets of the subset; all of them when ``None``.
+            upload: An upload id; the live upload when ``None``.
+
+        Returns:
+            The columns of :data:`tabarena.contexts.tabarena_v0pt2.tuning.COLUMNS`. Datasets without a record
+            of the method have no row.
+        """
+        import pandas as pd
+
+        from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner
+        from tabarena.store import RecordSource
+
+        planned, specs, frames = self.configs_of(method), self.specs(), []
+        for spec in self.tasks(subset, datasets):
+            tuner = Tuner(RecordSource(store, method, upload=upload, dataset=spec.name), specs, planned=planned)
+            by_count = tuner.entries(k=planned)
+            frames.append(by_count)
+            if planned > 1:
+                by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
+                frames.append(by_time[by_time.variant != "default"])
+        return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(COLUMNS))
+
+    def planned(self, method: str, subset: str | Subset = "full") -> pd.DataFrame:
+        """The items a method runs on a subset: ``dataset``, ``repeat``, ``fold`` and ``config``."""
+        import pandas as pd
+
+        chosen, configs = self.subset(subset), range(self.configs_of(method))
+        rows = [
+            {"dataset": spec.name, "repeat": repeat, "fold": fold, "config": config}
+            for spec in self.tasks(chosen)
+            for repeat, fold in chosen.pairs(spec)
+            for config in configs
+        ]
+        return pd.DataFrame(rows, columns=["dataset", "repeat", "fold", "config"])
+
+    def cells(self, subset: str | Subset = "full") -> pd.DataFrame:
+        """The outer splits of a subset: ``dataset``, ``repeat``, ``outer_fold``, and ``fold``, the position of
+        the split among the splits of its task, which is the seed column of a leaderboard.
+        """
+        import pandas as pd
+
+        from tabarena.contexts.tabarena_v0pt2.tuning import split_position
+
+        chosen = self.subset(subset)
+        rows = [
+            {"dataset": spec.name, "repeat": repeat, "outer_fold": fold, "fold": split_position(spec, repeat, fold)}
+            for spec in self.tasks(chosen)
+            for repeat, fold in chosen.pairs(spec)
+        ]
+        return pd.DataFrame(rows, columns=["dataset", "repeat", "outer_fold", "fold"])
+
+    def state(
+        self, store: ResultStore, method: str, *, subset: str | Subset = "full", upload: str | None = None
+    ) -> MethodState:
+        """Where a method stands against its plan on a subset: complete, complete with exclusions, or incomplete."""
+        from tabarena.contexts.tabarena_v0pt2.evaluation import method_state
+
+        return method_state(store, method, self.planned(method, subset), upload=upload)
+
+    def evaluate(
+        self,
+        store: ResultStore,
+        methods: Sequence[str],
+        *,
+        subset: str | Subset = "full",
+        settings: EvaluationSettings | None = None,
+    ) -> Evaluation:
+        """The evaluation of some methods on a subset, from their stored records.
+
+        A method with an untriaged failure, a fix that was not run again, or a planned item without a record is
+        incomplete: it is in :attr:`Evaluation.states` and in no view. The entries of the other methods are
+        imputed where they have no result, and :meth:`Evaluation.view` gives the headline, the common support
+        and the eligible tasks.
+
+        Args:
+            store: The result store of the arena.
+            methods: The methods.
+            subset: A subset of the arena.
+            settings: The reference entries and the thresholds; the working values when ``None``.
+        """
+        import pandas as pd
+
+        from tabarena.contexts.tabarena_v0pt2.evaluation import evaluate
+        from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
+
+        states = {method: self.state(store, method, subset=subset) for method in methods}
+        cells = self.cells(subset)
+        frames = [self.entries(store, m, subset=subset) for m, state in states.items() if state.state != "incomplete"]
+        entries = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(COLUMNS))
+        at = pd.MultiIndex.from_frame(entries[["dataset", "fold"]])
+        entries = entries[at.isin(pd.MultiIndex.from_frame(cells[["dataset", "fold"]]))]
+        return evaluate(entries, states, cells, settings)
 
     def certificate(self, method: str) -> Certificate | None:
         """The certificate a plan schedules ``method`` under: the newest one that holds for the installed code

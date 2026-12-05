@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import pandas as pd
 
 from tabarena.pipeline import Pipeline, pooled_oof, validation_error
+from tabarena.pipeline.post import as_scored
 from tabarena.run import arrays as run_arrays
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ def rescore(record: RunRecord, held: CoreArrays, split: ScoredSplit, train: Trai
         )
     pipe = Pipeline.from_refs(record.pipeline)
     post = pipe.fit_post(held.validation, train, seed=record.seeds.data)
-    scores = split.score(post.transform(held.pred_test), raw=held.pred_test)
+    scores = split.score(post.transform(held.pred_test), raw=as_scored(held.pred_test, train.info))
     if held.validation is None:
         return scores
     return dataclasses.replace(scores, val_error=validation_error(post, pooled_oof(held.validation), train))

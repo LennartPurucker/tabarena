@@ -253,8 +253,24 @@ def _certificate(path: str | Path, method: str, out: Path) -> str:
     return held.key
 
 
+def _triage(path: str | Path, out: Path) -> int:
+    """Copy the entries of a triage worklist into an upload and return their number."""
+    import yaml
+
+    entries = yaml.safe_load(Path(path).read_text()) or []
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) and "signature" in entry for entry in entries):
+        raise PackError(f"{path} is no triage worklist: a list of entries with a signature each.")
+    (out / layout.TRIAGE_FILE).write_text(json.dumps(entries, indent=1, sort_keys=True, default=str) + "\n")
+    return len(entries)
+
+
 def pack(
-    items: str | Path, out: str | Path, *, method: str | None = None, certificate: str | Path | None = None
+    items: str | Path,
+    out: str | Path,
+    *,
+    method: str | None = None,
+    certificate: str | Path | None = None,
+    triage: str | Path | None = None,
 ) -> dict[str, Any]:
     """Merge the item folders of a run into the files of one upload.
 
@@ -266,13 +282,16 @@ def pack(
         out: An empty folder for the upload's files.
         method: The method to pack, when the folder holds several.
         certificate: The certificate the method ran under; it is stored with the results.
+        triage: The triage worklist of the run for this method version (``tabflow triage`` writes it); what
+            was decided about each failure is stored with the results, where evaluation reads it.
 
     Returns:
         The manifest that was written to ``manifest.json``.
 
     Raises:
         PackError: A file is not the one its record states, two records name one attempt, the configs of a split
-            name other test rows, the certificate is of another method, or ``out`` is not empty.
+            name other test rows, the certificate is of another method, the worklist is none, or ``out`` is not
+            empty.
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -325,6 +344,7 @@ def pack(
         "schema": MANIFEST_SCHEMA,
         "method": packed,
         "certificate": None if certificate is None else _certificate(certificate, packed, out),
+        "triage": None if triage is None else _triage(triage, out),
         "records": len(found),
         "items": len(last),
         "ok": sum(item.record.status == "ok" for item in last.values()),

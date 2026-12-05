@@ -21,7 +21,7 @@ from data_foundry.task import (
 
 from tabarena.method import FitContext, build_method
 from tabarena.pipeline import check_validation
-from tabarena.pipeline.post import default_decision
+from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord
 from tabarena.run.recorder import (
@@ -123,11 +123,8 @@ def _checked(validation, train) -> None:
 
 def _scored(split: Split, final, raw):
     """The scores of the final prediction and of the raw output, the latter as labels when the metric takes labels."""
-    info = split.task.info
-    if raw.kind == "proba" and info.metric.prediction == "label":
-        raw = default_decision(raw, info)
     try:
-        return split.score(final, raw=raw)
+        return split.score(final, raw=as_scored(raw, split.task.info))
     except ValueError as error:
         raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
 

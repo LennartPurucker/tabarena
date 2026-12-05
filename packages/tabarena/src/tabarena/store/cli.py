@@ -28,13 +28,15 @@ if TYPE_CHECKING:
 
 
 def _pack(args: argparse.Namespace) -> int:
-    manifest = pack(args.items, args.out, method=args.method, certificate=args.certificate)
+    manifest = pack(args.items, args.out, method=args.method, certificate=args.certificate, triage=args.triage)
     size = sum(file["bytes"] for file in manifest["files"].values())
     print(
         f"{manifest['method']}: {manifest['records']:,} records of {manifest['items']:,} items "
         f"({manifest['ok']:,} ok) packed into {len(manifest['files']):,} files, {size:,} bytes, in {args.out}."
     )
     print(f"certificate: {manifest['certificate'] or 'none'}")
+    decided = "none" if manifest["triage"] is None else f"{manifest['triage']:,} entries"
+    print(f"triage worklist: {decided}")
     return 0
 
 
@@ -108,6 +110,7 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--out", required=True, help="An empty folder for the upload's files.")
     cmd.add_argument("--method", help="The method, when the folder holds several.")
     cmd.add_argument("--certificate", help="The certificate file the method ran under; stored with the results.")
+    cmd.add_argument("--triage", help="The triage worklist of the run for this method; stored with the results.")
 
     cmd = commands.add_parser("references", help="Write the reference file of every outer split of a release.")
     cmd.add_argument("--release", required=True, help="The release, as <line>@<version>.")

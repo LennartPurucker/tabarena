@@ -23,7 +23,7 @@ from tabarena.store.r2 import (
 )
 from tabarena.store.rescore import NeedsRefitError, final_prediction, rescore, write_rescored
 from tabarena.store.result_store import ResultStore, VerificationError, mismatches
-from tabarena.store.source import PredictionSource, RecordSource, repository_of
+from tabarena.store.source import PredictionSource, RecordSource, SplitSide, charged_seconds, repository_of, sides_of
 
 __all__ = [
     "Bucket",
@@ -34,8 +34,10 @@ __all__ = [
     "RecordSource",
     "RemoteMismatchError",
     "ResultStore",
+    "SplitSide",
     "UploadRef",
     "VerificationError",
+    "charged_seconds",
     "final_prediction",
     "lock_rules",
     "mismatches",
@@ -44,6 +46,7 @@ __all__ = [
     "read_manifest",
     "repository_of",
     "rescore",
+    "sides_of",
     "upload",
     "upload_references",
     "verify_remote",

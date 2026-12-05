@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 from typing import TYPE_CHECKING, ClassVar
@@ -9,9 +10,9 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 from botocore.exceptions import ClientError
 from data_foundry.release import RELEASE_STORE_ENV, build_release
-from data_foundry.task import TaskRef, source_from_frame
+from data_foundry.task import Predictions, TaskRef, source_from_frame
 
-from tabarena.method import MethodEntry, MethodSettings, register_method
+from tabarena.method import MethodEntry, MethodSettings, Validation, register_method
 from tabarena.pipeline import SYSTEM_PIPELINE, Temperature
 from tabarena.run import Budget, RunEnv, WorkItem, run_item
 from tests.tabarena.run.helpers import ToySystem, register_toy, toy_frame
@@ -111,9 +112,72 @@ class ToyCalibrated(ToySystem):
     )
 
 
+@dataclasses.dataclass
+class _OnColumns:
+    """A fitted toy that reads the columns its config names."""
+
+    fitted: object
+    columns: list[str]
+
+    @property
+    def validation(self):
+        return self.fitted.validation
+
+    def prepare_predict(self) -> None:
+        self.fitted.prepare_predict()
+
+    def predict(self, test):
+        return self.fitted.predict(dataclasses.replace(test, X=test.X[self.columns]))
+
+    def metadata(self) -> dict:
+        return self.fitted.metadata()
+
+    def report(self):
+        return self.fitted.report()
+
+
+class ToyTuned(ToyCalibrated):
+    """The calibrated toy on the columns its config names: configs that differ in what they can learn."""
+
+    settings: ClassVar[MethodSettings] = dataclasses.replace(ToyCalibrated.settings, name="ToyTuned")
+
+    def fit(self, train, *, ctx):
+        columns = list(self.hyperparameters.get("columns", train.X.columns))
+        fitted = super().fit(dataclasses.replace(train, X=train.X[columns]), ctx=ctx)
+        share = self.hyperparameters.get("validated")
+        if share is not None:
+            fitted.validation = _first_rows(fitted.validation, float(share))
+        return _OnColumns(fitted, columns)
+
+
+def _first_rows(validation: Validation, share: float) -> Validation:
+    """A validation report that keeps the first ``share`` of the train rows; the others count as never validated."""
+    before = np.asarray(validation.fold_of)
+    keep = np.arange(before.shape[1]) < int(share * before.shape[1])
+    layers = []
+    for repeat, layer in enumerate(validation.oof):
+        kept = keep[np.flatnonzero(before[repeat] >= 0)]
+        layers.append(Predictions(layer.values[kept], kind=layer.kind, index=layer.index[kept]))
+    return Validation(tuple(layers), np.where(keep, before, -1), "own", dropped=validation.dropped)
+
+
+TUNED_CONFIGS = (
+    {"columns": ["a"]},
+    {"columns": ["b"]},
+    {"raise": True},
+    {"columns": ["a", "b", "c"]},
+    {"columns": ["c"]},
+    {"columns": ["a", "c"], "fold_seed": 1},
+    {"columns": ["a", "b"], "validated": 0.7},
+)
+"""The configs of ``ToyTuned``: the default reads one column, config 2 fails, config 3 reads all, config 5
+validates in other inner folds, and config 6 validates only a part of the rows."""
+
+
 def register_toys() -> None:
     register_toy()
     register_method(MethodEntry(name="ToyCalibrated", cls=ToyCalibrated, configs=({}, {"folds": 3})), replace=True)
+    register_method(MethodEntry(name="ToyTuned", cls=ToyTuned, configs=TUNED_CONFIGS), replace=True)
 
 
 def _source(name: str, problem: str, metric: str, n: int):
@@ -123,14 +187,19 @@ def _source(name: str, problem: str, metric: str, n: int):
     return source_from_frame(frame, name=name, target="y", metric=metric, splits=splits, problem_type=problem)
 
 
-def release(tmp: Path, monkeypatch) -> Path:
-    """A local release of three toy tasks, set as the store that task references are read from."""
+def release(tmp: Path, monkeypatch, *, label_metric: bool = False) -> Path:
+    """A local release of three toy tasks, set as the store that task references are read from.
+
+    ``label_metric`` adds ``toy_f1``, a binary task whose metric takes labels.
+    """
     folder = tmp / "released"
     sources = [
         _source("toy_binary", "binary", "roc_auc", 240),
         _source("toy_multi", "multiclass", "log_loss", 600),
         _source("toy_reg", "regression", "rmse", 180),
     ]
+    if label_metric:
+        sources.append(_source("toy_f1", "binary", "f1", 450))
     build_release(RELEASE, sources, folder)
     monkeypatch.setenv(RELEASE_STORE_ENV, str(folder))
     return folder

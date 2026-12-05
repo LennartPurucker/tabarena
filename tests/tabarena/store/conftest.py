@@ -10,7 +10,7 @@ import pytest
 from tabarena.run import record_failure
 from tabarena.store import ResultStore, UploadRef, layout, pack, write_references
 
-from .helpers import ARENA, RELEASE, register_toys, release, run
+from .helpers import ARENA, RELEASE, TUNED_CONFIGS, register_toys, release, run
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,10 +34,13 @@ class Hosted:
         return ResultStore(self.root, ARENA)
 
 
-def host(tmp: Path, method: str, *, name: str = "run") -> Hosted:
-    """Pack the items of ``method`` and lay them out as the live upload of a folder bucket."""
+def host(tmp: Path, method: str, *, name: str = "run", **options) -> Hosted:
+    """Pack the items of ``method`` and lay them out as the live upload of a folder bucket.
+
+    ``options`` go to :func:`tabarena.store.pack`, such as ``triage``.
+    """
     root, packed = tmp / "bucket", tmp / f"packed-{name}"
-    manifest = pack(tmp / "items" / method, packed)
+    manifest = pack(tmp / "items" / method, packed, **options)
     ref = UploadRef.new(ARENA, method)
     shutil.copytree(packed, root / ref.prefix)
     pointer = root / layout.current_key(ARENA, method)
@@ -70,3 +73,25 @@ def hosted(toys) -> Hosted:
     (toys / "items" / "ToySystem" / first.key / "log.txt").write_text("the node went away\n")
     write_references(RELEASE, toys / "bucket", datasets=["toy_binary", "toy_reg"])
     return host(toys, "ToySystem")
+
+
+TUNED_DATASETS = ("toy_binary", "toy_multi", "toy_reg", "toy_f1")
+
+
+def tuned_run(tmp: Path, monkeypatch, *, folds: tuple[int, ...] = (0,), leave_out: tuple[int, ...] = ()) -> Hosted:
+    """ToyTuned on four toy tasks, every config but ``leave_out`` on ``folds``, hosted in a folder bucket."""
+    register_toys()
+    release(tmp, monkeypatch, label_metric=True)
+    for dataset in TUNED_DATASETS:
+        for fold in folds:
+            for config in range(len(TUNED_CONFIGS)):
+                if config not in leave_out:
+                    run(tmp, "ToyTuned", dataset, config=config, fold=fold)
+    write_references(RELEASE, tmp / "bucket", datasets=list(TUNED_DATASETS))
+    return host(tmp, "ToyTuned")
+
+
+@pytest.fixture
+def tuned(tmp_path, monkeypatch) -> Hosted:
+    """ToyTuned with all its configs on the first split of four toy tasks."""
+    return tuned_run(tmp_path, monkeypatch)

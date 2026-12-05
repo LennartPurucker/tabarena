@@ -173,6 +173,13 @@ class ResultStore:
             return None
         return Certificate.model_validate_json(self.file(ref, layout.CERTIFICATE_FILE).read_text())
 
+    def triage(self, method: str, *, upload: str | None = None) -> list[dict[str, Any]]:
+        """What was decided about the failures of an upload, one entry per signature; empty when it holds none."""
+        ref = self._ref(method, upload)
+        if layout.TRIAGE_FILE not in self.manifest(ref)["files"]:
+            return []
+        return json.loads(self.file(ref, layout.TRIAGE_FILE).read_text())
+
     def file(self, ref: layout.UploadRef, name: str) -> Path:
         """The local path of a file of an upload, held against the manifest when it was fetched."""
         return self._fetch(ref.key(name), sha256=self.manifest(ref)["files"][name]["sha256"])

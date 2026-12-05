@@ -71,3 +71,13 @@ def test_a_fit_that_read_the_task_scorer_needs_a_refit(calibrated):
     used = record.model_copy(update={"method": record.method.model_copy(update={"fit_metric_used": "task"})})
     with pytest.raises(NeedsRefitError, match="needs a refit"):
         rescore(used, held, reference, reference.train_rows(held.fit_rows.to_numpy()))
+
+
+def test_a_rescore_under_a_metric_that_takes_labels_gives_the_scores_of_the_run(tuned):
+    """The raw output of such a task is probabilities, and both the run and the rescore score them as labels."""
+    store = tuned.store()
+    record = store.record(method="ToyTuned", config=3, dataset="toy_f1", repeat=0, fold=0)
+    held, reference = store.arrays(record), store.reference(record)
+    assert (reference.spec.info.metric.prediction, held.pred_test.kind) == ("label", "proba")
+
+    assert rescore(record, held, reference, reference.train_rows(held.fit_rows.to_numpy())) == record.scores

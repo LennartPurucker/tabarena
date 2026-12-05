@@ -4,6 +4,7 @@
 artifacts/<arena>/<method>/<upload id>/     one upload, written once (:func:`tabarena.store.pack` makes its files)
   manifest.json                             every file with its sha256 and size
   certificate.json                          the certificate the method ran under, when the run had one
+  triage.json                               what a maintainer decided about the run's failures, by signature
   records/<dataset>/<fit_key>.parquet       one row per record: every config, split and attempt
   core/<dataset>/<fit_key>/r<r>_f<f>.test.parquet     the raw test prediction of every config
   core/<dataset>/<fit_key>/r<r>_f<f>.fit.parquet      the validation layers of every config
@@ -28,9 +29,12 @@ WRITE_ONCE = (ARTIFACTS, RESCORED, POINTERS, REFERENCE)
 """The prefixes whose keys are written once and never changed; a bucket lock covers them."""
 MANIFEST_FILE = "manifest.json"
 CERTIFICATE_FILE = "certificate.json"
+TRIAGE_FILE = "triage.json"
 RECORDS, CORE, CHILDREN, INFO, FAILURES = "records", "core", "children", "info", "failures"
 SMALL_TIERS = (RECORDS, CORE, FAILURES)
 """The tiers of an upload that get a second copy; the per-child tier can be restored by a rerun."""
+SMALL_FILES = (CERTIFICATE_FILE, TRIAGE_FILE)
+"""The files at the top of an upload that are read back after an upload and get a second copy too."""
 
 
 def stamp(now: float | None = None) -> str:
