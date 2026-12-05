@@ -248,3 +248,22 @@ def valid_certificate(
         if all(certificate.passed(tier) for tier in tiers) and not certificate.stale():
             return certificate
     return None
+
+
+def why_no_certificate(method: str, folder: str | Path | None = None, *, tiers: tuple[str, ...] = ("fast",)) -> str:
+    """Why :func:`valid_certificate` finds none for a method, as one clause; empty when it finds one."""
+    if valid_certificate(method, folder, tiers=tiers) is not None:
+        return ""
+    found = read_certificates(method, folder)
+    if not found:
+        return "it has no certificate"
+    newest = found[0]
+    failing = [name for tier in tiers for name in newest.failing(tier)]
+    if failing:
+        return f"the gates {failing} of its newest certificate {newest.key} do not pass"
+    missing = [tier for tier in tiers if not newest.gates(tier)]
+    if missing:
+        return f"its newest certificate {newest.key} has no result of the tiers {missing}"
+    changed = newest.stale()
+    shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
+    return f"its newest certificate {newest.key} is stale ({shown} changed)"

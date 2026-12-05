@@ -42,6 +42,8 @@ def plan(
     study: dict | None = None,
     on_demand_above_s: float | None = None,
     store: str | Path | None = None,
+    certificates: Mapping[str, str] | None = None,
+    uncertified: Mapping[str, str] | None = None,
 ) -> WorkBatch:
     """The work items of ``methods`` on the tasks of ``release``, for this environment.
 
@@ -57,6 +59,9 @@ def plan(
         study: Changes to the methods' settings, the same for every item.
         on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
         store: Where the release is read from; Data Foundry's default when ``None``.
+        certificates: Per method, the key of the certificate it is planned under; every item of the method and
+            its record state the key. An arena's plan fills it (``TabArenaV0pt2Context.plan``).
+        uncertified: Per method planned without a certificate that holds, the reason; kept in the batch.
 
     Returns:
         The batch, with the lock hash and the code sha of this environment.
@@ -81,10 +86,17 @@ def plan(
             preemptible = on_demand_above_s is None or budget.fit_s <= on_demand_above_s
             pairs = [(f.repeat, f.fold) for f in spec.split_facts] if splits is None else list(splits(spec))
             task = TaskRef(name=name, release=release)
+            key = (certificates or {}).get(method, "")
             items += [
-                WorkItem(method, config, task, repeat, fold, budget, replicate, preemptible, study)
+                WorkItem(method, config, task, repeat, fold, budget, replicate, preemptible, study, certificate=key)
                 for repeat, fold in pairs
                 for config in range(_n_configs(method, configs))
                 for replicate in seed_replicates
             ]
-    return WorkBatch(items=tuple(items), release=release, lock_hash=lock_hash(), code_sha=code_sha())
+    return WorkBatch(
+        items=tuple(items),
+        release=release,
+        lock_hash=lock_hash(),
+        code_sha=code_sha(),
+        uncertified=dict(uncertified or {}),
+    )

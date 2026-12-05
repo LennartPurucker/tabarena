@@ -38,6 +38,8 @@ class WorkItem:
     study: dict | None = None
     """The ablation override as stored: an element name to its reference, or to ``None`` for a stage switched off."""
     attempt: int = 0
+    certificate: str = ""
+    """The key of the certificate the method was planned under; empty for a method planned without one."""
 
     @property
     def key(self) -> str:
@@ -68,6 +70,8 @@ class WorkBatch:
     lock_hash: str
     """The hash of the lock file of the environment."""
     code_sha: str
+    uncertified: dict[str, str] = dataclasses.field(default_factory=dict)
+    """Per method that was planned without a certificate that holds: the reason given for planning it anyway."""
 
     def __post_init__(self) -> None:
         """Items are a tuple, and no item is named twice."""
@@ -84,6 +88,7 @@ class WorkBatch:
             "release": self.release,
             "lock_hash": self.lock_hash,
             "code_sha": self.code_sha,
+            "uncertified": self.uncertified,
         }
         lines = [json.dumps(header), *(json.dumps(item.to_dict(), sort_keys=True) for item in self.items)]
         Path(path).parent.mkdir(parents=True, exist_ok=True)

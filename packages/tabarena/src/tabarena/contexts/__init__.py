@@ -4,7 +4,8 @@ A *context* bundles everything an evaluation needs to know about a benchmark fam
 collection, its task metadata, and its subset predicates. Concrete contexts subclass
 :class:`AbstractArenaContext`: :class:`TabArenaContext` is the TabArena-v0.1 context and
 :class:`BeyondArenaContext` the data-foundry (BeyondArena) one. New benchmark families add a
-context module here.
+context module here. :class:`TabArenaV0pt2Context` is TabArena-v0.2 on a Data Foundry release; it is a class of
+its own and shares no code with the other two.
 
 Re-exports are resolved lazily (PEP 562) so importing ``tabarena.contexts`` does not eagerly pull
 in the heavy context modules — preserving the lazy-import cycle avoidance the runners rely on.
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from .abstract_arena_context import AbstractArenaContext
     from .beyondarena.context import BeyondArenaContext
     from .tabarena.context import TabArenaContext
+    from .tabarena_v0pt2.context import TabArenaV0pt2Context
 
 __all__ = [
     "BEYONDARENA_VALIDATION_PROTOCOL",
@@ -38,6 +40,7 @@ __all__ = [
     "BeyondArenaContext",
     "CacheConfig",
     "TabArenaContext",
+    "TabArenaV0pt2Context",
     "ValidationProtocol",
     "ValidationProtocolError",
 ]
@@ -46,6 +49,7 @@ _EXPORTS = {
     "AbstractArenaContext": "abstract_arena_context",
     "TabArenaContext": "tabarena.context",
     "BeyondArenaContext": "beyondarena.context",
+    "TabArenaV0pt2Context": "tabarena_v0pt2.context",
 }
 
 

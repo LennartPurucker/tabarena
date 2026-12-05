@@ -107,3 +107,23 @@ def test_an_entry_whose_failures_are_gone_stays_with_a_count_of_zero(flow):
         "oom_host",
     )
     assert entries[-1]["status"] == "unfixable"
+
+
+def test_a_rerun_states_the_certificates_of_the_fixed_versions_or_the_reason_it_has_none(flow):
+    batch, raised, killed = _run(flow)
+    worklists = flow.tmp / "triage"
+    triage(flow.store, worklists, batch)
+    path = worklists / "ForkToy" / "0.yaml"
+    entries = yaml.safe_load(path.read_text())
+    entries[0].update({"class": "wrapper_bug", "rerun": "affected", "decided_by": "maintainer"})
+    entries[0]["status"] = "fixed_in_version_1"
+    path.write_text(yaml.safe_dump(entries, sort_keys=False))
+
+    assert {item.certificate for item in rerun_batch(flow.store, worklists, batch).items} == {""}
+    fixed = rerun_batch(flow.store, worklists, batch, certificates={"ForkToy": "0123456789abcdef"})
+    assert {item.certificate for item in fixed.items} == {"0123456789abcdef"}
+    assert sorted(item.key for item in fixed.items) == sorted(i.key for i in batch.items if i.config == 5)
+
+    reason = {"ForkToy": "a study (it has no certificate)"}
+    without = rerun_batch(flow.store, worklists, batch, certificates={}, uncertified=reason)
+    assert ({item.certificate for item in without.items}, without.uncertified) == ({""}, reason)

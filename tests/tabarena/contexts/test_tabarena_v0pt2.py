@@ -1,0 +1,107 @@
+"""The TabArena-v0.2 context: what it plans, under which budgets, and that a method needs a certificate."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from tabarena.certify import CheckResult, new_certificate, write_certificate
+from tabarena.contexts import TabArenaV0pt2Context
+from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, CertificateError, Subset
+from tabarena.method import MethodEntry, register_method
+from tabarena.run import BudgetPolicy, RunEnv, WorkBatch, run_item
+from tests.tabarena.run.helpers import ToySystem
+from tests.tabarena.store.helpers import RELEASE, register_toys, release
+
+
+def _certify(folder, method: str, *, status: str = "pass", tier: str = "fast") -> str:
+    """Write a certificate of ``method`` with one gate and return its key."""
+    gate = CheckResult(name="ignores_test_labels", kind="gate", tier=tier, status=status)
+    certificate = new_certificate(method, (0,), modules={}, packages={}, results=[gate])
+    write_certificate(certificate, folder)
+    return certificate.key
+
+
+@pytest.fixture
+def context(tmp_path, monkeypatch) -> TabArenaV0pt2Context:
+    register_toys()
+    release(tmp_path, monkeypatch)
+    return TabArenaV0pt2Context(RELEASE, certificates=tmp_path / "certificates")
+
+
+def test_the_context_reads_the_tasks_and_subsets_of_its_release(context):
+    assert sorted(context.specs()) == ["toy_binary", "toy_multi", "toy_reg"]
+    assert [spec.name for spec in context.tasks(datasets=["toy_reg"])] == ["toy_reg"]
+    assert context.subset("pilot").pairs(context.specs()["toy_reg"]) == [(0, 0)]
+    assert len(context.subset("full").pairs(context.specs()["toy_reg"])) == 3
+    assert not context.subset("pilot").published
+    with pytest.raises(KeyError, match="has no subset"):
+        context.subset("lite")
+    with pytest.raises(KeyError, match="has no task"):
+        context.tasks(datasets=["other"])
+
+
+def test_a_plan_has_the_budgets_and_the_config_count_of_the_arena(context):
+    batch = context.plan(["ToySystem"], uncertified="a test")
+
+    assert len(batch.items) == 3 * 3 * 5, "three tasks, three splits, the five configs of the toy"
+    assert {item.budget.fit_s for item in batch.items} == {POLICY.system_multiple * POLICY.fit_min_s}
+    assert {item.budget.predict_s for item in batch.items} == {POLICY.fit_min_s}
+    assert context.configs_of("ToySystem") == 5
+
+    register_method(MethodEntry("Generated", ToySystem, lambda position: {"folds": 3 + position}), replace=True)
+    assert context.configs_of("Generated") == N_CONFIGS
+    pilot = context.plan(["Generated"], subset="pilot", datasets=["toy_reg"], uncertified="a test")
+    assert sorted(item.config for item in pilot.items) == list(range(N_CONFIGS))
+    assert {(item.repeat, item.fold) for item in pilot.items} == {(0, 0)}
+
+    study = context.plan(
+        ["ToySystem"],
+        subset=Subset("one", tasks=lambda spec: spec.name == "toy_multi"),
+        budget=BudgetPolicy(a=1.0, b=1.0, fit_min_s=60.0, fit_max_s=60.0),
+        configs=1,
+        uncertified="a test",
+    )
+    assert {(item.task.name, item.budget.predict_s) for item in study.items} == {("toy_multi", 60.0)}
+
+
+def test_a_method_without_a_certificate_is_planned_only_with_a_reason_that_the_batch_keeps(context, tmp_path):
+    with pytest.raises(CertificateError, match="ToySystem: it has no certificate"):
+        context.plan(["ToySystem"])
+
+    batch = context.plan(["ToySystem"], datasets=["toy_reg"], uncertified="a smoke run")
+    assert batch.uncertified == {"ToySystem": "a smoke run (it has no certificate)"}
+    assert {item.certificate for item in batch.items} == {""}
+    batch.save(tmp_path / "batch.jsonl")
+    assert WorkBatch.load(tmp_path / "batch.jsonl") == batch
+
+
+def test_items_and_records_state_the_certificate_their_method_was_planned_under(context, tmp_path):
+    key = _certify(context.certificates, "ToySystem")
+
+    batch = context.plan(["ToySystem"], subset="pilot", datasets=["toy_binary"], configs=1)
+    (item,) = batch.items
+    assert (item.certificate, batch.uncertified) == (key, {})
+    assert context.certificate("ToySystem").key == key
+
+    record = run_item(item, env=RunEnv(out=tmp_path / "items", scratch=tmp_path / "scratch"))
+    assert record.status == "ok"
+    assert record.versions.certificate == key
+    assert dataclasses.replace(item, certificate="").key == item.key, "the certificate is no part of the item's path"
+
+
+def test_a_failing_gate_a_missing_tier_and_a_changed_method_keep_a_method_out_of_a_plan(context):
+    _certify(context.certificates, "ToyCalibrated", status="fail")
+    with pytest.raises(CertificateError, match=r"the gates \['ignores_test_labels'\] of its newest certificate"):
+        context.plan(["ToyCalibrated"])
+
+    key = _certify(context.certificates, "ToySystem")
+    both = TabArenaV0pt2Context(RELEASE, certificates=context.certificates, certify_tiers=("fast", "large"))
+    with pytest.raises(CertificateError, match=rf"{key} has no result of the tiers \['large'\]"):
+        both.plan(["ToySystem"])
+
+    register_method(MethodEntry(name="ToySystem", cls=ToySystem, configs=({}, {"folds": 7})), replace=True)
+    with pytest.raises(CertificateError, match=rf"{key} is stale \(method.configs changed\)"):
+        context.plan(["ToySystem"])
+    assert context.plan(["ToySystem"], configs=1, uncertified="a study").uncertified["ToySystem"].startswith("a study")

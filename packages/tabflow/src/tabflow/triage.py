@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,8 @@ from tabarena.run import WorkBatch, WorkItem, code_sha, lock_hash
 from tabflow.worker import MAX_ATTEMPTS, RETRIED
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from tabarena.run import RunRecord
     from tabflow.store import RunStore
 
@@ -158,11 +161,26 @@ def untriaged(store: RunStore, folder: str | Path, batch: WorkBatch | None = Non
     return [f for f in failures(store, batch) if not is_decided(_decision(Path(folder), f))]
 
 
-def rerun_batch(store: RunStore, folder: str | Path, batch: WorkBatch | None = None) -> WorkBatch:
+def rerun_batch(
+    store: RunStore,
+    folder: str | Path,
+    batch: WorkBatch | None = None,
+    *,
+    certificates: Mapping[str, str] | None = None,
+    uncertified: Mapping[str, str] | None = None,
+) -> WorkBatch:
     """The items to run again after fixes, as the worklists decide: a new batch for this environment.
 
     An entry with ``rerun: all`` reruns every item of its method, ``affected`` the items with its signature,
     and ``none`` nothing. Only entries with a ``fixed_in_version_N`` status count.
+
+    Args:
+        store: The run whose failures were triaged.
+        folder: The folder of the worklists.
+        batch: The batch of the run; read from the store when ``None``.
+        certificates: Per method, the key of the certificate of its fixed version. Given, every item states the
+            key of its method, or none. ``None`` keeps the keys the items were planned with.
+        uncertified: Per method that reruns without a certificate that holds, the reason; kept in the batch.
     """
     batch = batch or store.batch()
     methods, keys = set(), set()
@@ -175,4 +193,12 @@ def rerun_batch(store: RunStore, folder: str | Path, batch: WorkBatch | None = N
         elif entry.get("rerun") == "affected":
             keys.add((failure.item.method, WorkItem.from_dict({**failure.item.to_dict(), "attempt": 0}).key))
     items = [item for item in batch.items if item.method in methods or (item.method, item.key) in keys]
-    return WorkBatch(items=tuple(items), release=batch.release, lock_hash=lock_hash(), code_sha=code_sha())
+    if certificates is not None:
+        items = [dataclasses.replace(item, certificate=certificates.get(item.method, "")) for item in items]
+    return WorkBatch(
+        items=tuple(items),
+        release=batch.release,
+        lock_hash=lock_hash(),
+        code_sha=code_sha(),
+        uncertified=dict(uncertified or {}),
+    )

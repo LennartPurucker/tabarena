@@ -309,6 +309,7 @@ class Recorder:
             lock_hash=os.environ.get(ENV_LOCK_HASH, ""),
             fetched_files=dict(getattr(report, "fetched_files", None) or {}),
             api_versions=list(getattr(report, "api_versions", None) or []),
+            certificate=self.item.certificate,
         )
 
     def _resources(self) -> Resources:

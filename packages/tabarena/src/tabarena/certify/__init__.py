@@ -15,6 +15,7 @@ from tabarena.certify.certificate import (
     new_certificate,
     read_certificates,
     valid_certificate,
+    why_no_certificate,
     write_certificate,
 )
 from tabarena.certify.checks import CHECKS, Check, Result, Session, Verdict, run_check
@@ -42,5 +43,6 @@ __all__ = [
     "read_certificates",
     "run_check",
     "valid_certificate",
+    "why_no_certificate",
     "write_certificate",
 ]

@@ -1,6 +1,7 @@
 """The command line of tabflow: plan a run, fill its mirror, start workers, and read its progress and failures.
 
 ```text
+tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --arena tabarena-v0.2
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --budget-a 0.5 --budget-b 0.6
 tabflow prepare  --store RUN --mirror MIRROR
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
@@ -14,26 +15,61 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tabflow.store import RunStore
+
+if TYPE_CHECKING:
+    from tabarena.run import WorkBatch
+
+ARENAS = ("tabarena-v0.2",)
+"""The arenas ``tabflow plan --arena`` knows."""
+
+
+def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
+    """The plan of an arena: its budget policy, config count and subset, and a certificate per method."""
+    from tabarena.contexts.tabarena_v0pt2 import CertificateError, TabArenaV0pt2Context
+
+    try:
+        return TabArenaV0pt2Context(args.release).plan(
+            args.method,
+            subset=args.subset,
+            datasets=args.dataset or None,
+            configs=args.configs,
+            on_demand_above_s=args.on_demand_above_s,
+            uncertified=args.uncertified,
+        )
+    except CertificateError as error:
+        print(error, file=sys.stderr)
+        return None
 
 
 def _plan(args: argparse.Namespace) -> int:
     from tabarena.run import BudgetPolicy, plan
 
-    policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, fit_min_s=args.fit_min_s, fit_max_s=args.fit_max_s)
-    splits = None if args.splits == "all" else (lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]])
-    batch = plan(
-        args.release,
-        args.method,
-        policy=policy,
-        configs=args.configs,
-        datasets=args.dataset or None,
-        splits=splits,
-        on_demand_above_s=args.on_demand_above_s,
-    )
+    if args.arena is not None:
+        batch = _arena_plan(args)
+        if batch is None:
+            return 2
+    elif args.budget_a is None or args.budget_b is None:
+        print("a plan without --arena needs --budget-a and --budget-b.", file=sys.stderr)
+        return 2
+    else:
+        policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, fit_min_s=args.fit_min_s, fit_max_s=args.fit_max_s)
+        first = lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]]
+        batch = plan(
+            args.release,
+            args.method,
+            policy=policy,
+            configs=args.configs,
+            datasets=args.dataset or None,
+            splits=None if args.splits == "all" else first,
+            on_demand_above_s=args.on_demand_above_s,
+        )
     RunStore.open(args.store).save_batch(batch)
     print(f"{len(batch.items):,} items planned into {args.store} (lock {batch.lock_hash}, code {batch.code_sha}).")
+    for method, reason in batch.uncertified.items():
+        print(f"{method} is planned without a certificate: {reason}")
     return 0
 
 
@@ -99,7 +135,7 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def _triage(args: argparse.Namespace) -> int:
-    from tabflow.triage import rerun_batch, triage, untriaged
+    from tabflow.triage import triage, untriaged
 
     store = RunStore.open(args.store)
     for (method, version), entries in triage(store, args.worklists).items():
@@ -108,10 +144,35 @@ def _triage(args: argparse.Namespace) -> int:
     left = untriaged(store, args.worklists)
     print(f"{len(left):,} failures without a closed entry in {args.worklists}")
     if args.rerun_store:
-        batch = rerun_batch(store, args.worklists)
+        batch = _rerun(store, args)
+        if batch is None:
+            return 2
         RunStore.open(args.rerun_store).save_batch(batch)
         print(f"{len(batch.items):,} items to rerun planned into {args.rerun_store}")
     return 1 if left else 0
+
+
+def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
+    """The rerun batch of a run. A method that was planned under a certificate needs one for its fixed version."""
+    from tabflow.triage import rerun_batch
+
+    planned = store.batch()
+    rerun = rerun_batch(store, args.worklists, planned)
+    gated = sorted({item.method for item in rerun.items if item.certificate})
+    if not gated:
+        return rerun
+    from tabarena.certify import valid_certificate, why_no_certificate
+
+    found = {method: valid_certificate(method) for method in gated}
+    keys = {method: certificate.key for method, certificate in found.items() if certificate is not None}
+    without = {method: why_no_certificate(method) for method in gated if method not in keys}
+    if without and args.uncertified is None:
+        for method, why in without.items():
+            print(f"{method} cannot rerun: {why}.", file=sys.stderr)
+        print("Certify the fixed versions, or pass --uncertified REASON.", file=sys.stderr)
+        return None
+    reasons = {method: f"{args.uncertified} ({why})" for method, why in without.items()}
+    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -135,8 +196,13 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--splits", choices=("all", "first"), default="all", help="every outer split, or the first of each task"
     )
-    sub.add_argument("--budget-a", type=float, required=True, help="fit budget = clamp(a * cells ** b, min, max)")
-    sub.add_argument("--budget-b", type=float, required=True)
+    sub.add_argument(
+        "--arena", choices=ARENAS, help="plan as this arena does: its budgets, config count and certificate gate"
+    )
+    sub.add_argument("--subset", default="full", help="with --arena: a subset of the arena")
+    sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
+    sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")
+    sub.add_argument("--budget-b", type=float)
     sub.add_argument("--fit-min-s", type=float, default=3_600.0)
     sub.add_argument("--fit-max-s", type=float, default=36_000.0)
     sub.add_argument(
@@ -184,6 +250,7 @@ def parser() -> argparse.ArgumentParser:
     sub = command("triage", _triage, "Group the failures by signature into worklists; exit 1 while one is open.")
     sub.add_argument("--worklists", required=True, help="the folder of the worklists")
     sub.add_argument("--rerun-store", help="plan the reruns the worklists decide into this new run store")
+    sub.add_argument("--uncertified", help="the reason to rerun methods without a certificate of the fixed version")
     return top
 
 
