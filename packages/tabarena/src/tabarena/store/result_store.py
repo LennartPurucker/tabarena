@@ -18,6 +18,7 @@ from tabarena.store import layout
 from tabarena.store.pack import KINDS_KEY, ROW, prefix_of
 
 if TYPE_CHECKING:
+    from tabarena.certify.certificate import Certificate
     from tabarena.run.arrays import CoreArrays
 
 KEY_COLUMNS = ("dataset", "repeat", "fold", "config", "seed_replicate", "attempt")
@@ -162,6 +163,15 @@ class ResultStore:
         if ref not in self._manifests:
             self._manifests[ref] = json.loads(self._fetch(ref.key(layout.MANIFEST_FILE)).read_text())
         return self._manifests[ref]
+
+    def certificate(self, method: str, *, upload: str | None = None) -> Certificate | None:
+        """The certificate the method ran under, or ``None`` for an upload that holds none."""
+        from tabarena.certify.certificate import Certificate
+
+        ref = self._ref(method, upload)
+        if layout.CERTIFICATE_FILE not in self.manifest(ref)["files"]:
+            return None
+        return Certificate.model_validate_json(self.file(ref, layout.CERTIFICATE_FILE).read_text())
 
     def file(self, ref: layout.UploadRef, name: str) -> Path:
         """The local path of a file of an upload, held against the manifest when it was fetched."""

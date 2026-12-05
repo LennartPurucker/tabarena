@@ -40,7 +40,7 @@ from tabarena.run.record import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from data_foundry.task import Predictions, Scores, Task, TrainData
 
@@ -57,6 +57,9 @@ SAMPLE_S = 2.0
 STALE_S = 300.0
 """A heartbeat older than this belongs to an item that no longer runs."""
 CLOCKS = ("fit", "predict")
+OBSERVERS: list[Callable[[str, bool], None]] = []
+"""Called with a phase and ``True`` when it starts, and with ``False`` when it ends. An audit that reads the state
+of the process around the clocks adds itself here; an observer must not raise."""
 ENV_LOCK_HASH = "TABARENA_LOCK_HASH"
 TRACEBACK_CHARS = 8_000
 
@@ -177,6 +180,8 @@ class Recorder:
         Raises:
             DeadlineExceededError: The phase took longer than 1.1 times ``limit`` plus the grace.
         """
+        for observe in OBSERVERS:
+            observe(phase, True)
         start = time.perf_counter()
         self._open.append((phase, start, limit))
         self._beat()
@@ -188,6 +193,8 @@ class Recorder:
             raise
         finally:
             elapsed = time.perf_counter() - start
+            for observe in OBSERVERS:
+                observe(phase, False)
             self._open.remove((phase, start, limit))
             self.parts[phase] = self.parts.get(phase, 0.0) + elapsed
         over = deadline(limit)

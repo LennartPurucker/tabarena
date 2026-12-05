@@ -3,6 +3,7 @@
 ```text
 artifacts/<arena>/<method>/<upload id>/     one upload, written once (:func:`tabarena.store.pack` makes its files)
   manifest.json                             every file with its sha256 and size
+  certificate.json                          the certificate the method ran under, when the run had one
   records/<dataset>/<fit_key>.parquet       one row per record: every config, split and attempt
   core/<dataset>/<fit_key>/r<r>_f<f>.test.parquet     the raw test prediction of every config
   core/<dataset>/<fit_key>/r<r>_f<f>.fit.parquet      the validation layers of every config
@@ -26,6 +27,7 @@ ARTIFACTS, RESCORED, POINTERS, REFERENCE, CURRENT = "artifacts", "rescored", "po
 WRITE_ONCE = (ARTIFACTS, RESCORED, POINTERS, REFERENCE)
 """The prefixes whose keys are written once and never changed; a bucket lock covers them."""
 MANIFEST_FILE = "manifest.json"
+CERTIFICATE_FILE = "certificate.json"
 RECORDS, CORE, CHILDREN, INFO, FAILURES = "records", "core", "children", "info", "failures"
 SMALL_TIERS = (RECORDS, CORE, FAILURES)
 """The tiers of an upload that get a second copy; the per-child tier can be restored by a rerun."""

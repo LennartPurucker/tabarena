@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pickle
 import subprocess
 import sys
@@ -15,10 +16,12 @@ pytest.importorskip("lightgbm")
 
 from autogluon.tabular.models import LGBModel
 
-from tabarena.method import MethodEntry, register_method
+from tabarena.method import MethodEntry, register_method, settings_of
 from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class
 from tabarena.pipeline import FeatureSteps, Holdout, NoValidation, Refit, check_validation
 from tabarena.run import read_arrays, run_item
+from tabarena.run.machine import ENV_CPUS, ENV_GPUS
+from tabarena.utils.ray_utils import DISABLE_RAY_WARMUP_ENV
 from tests.tabarena.method.helpers import LimitedSpyModel, SpyModel, TargetMean, fit_method, logs
 from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
 
@@ -151,6 +154,13 @@ def test_without_validation_one_model_is_fitted_on_all_rows_with_the_refit_seed(
     assert fit["seed"] == seeds.refit
     assert fitted.report().refit
     assert fitted.predict(split.test()).values.shape == (300, 2)
+
+
+def test_a_fit_without_validation_reports_the_rounds_it_trained(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    study = {"validation": NoValidation()}
+    _, _, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 17}, study=study)
+    assert fitted.report().trained["num_boost_round"] == 17
 
 
 def test_a_refit_predicts_test_with_one_model_on_all_rows(tmp_path):
@@ -380,6 +390,39 @@ def test_folds_fitted_in_ray_workers_report_the_same_as_in_process(tmp_path):
     assert remote.report().parallel_folds
     assert np.allclose(remote.report().child_val_errors, local.report().child_val_errors, atol=1e-6)
     assert np.allclose(remote.validation.oof[0].values, local.validation.oof[0].values, atol=1e-6)
+
+
+# ------------------------------------------------------------------------------------------- the warm-up
+def test_only_a_bag_with_parallel_folds_on_cpus_has_ray_started_by_the_warmup(monkeypatch):
+    monkeypatch.setenv(ENV_CPUS, "6")
+    monkeypatch.setenv(ENV_GPUS, "0")
+    settings = settings_of(LGBModel)
+    assert AutoGluonMethod(LGBModel, settings=settings)._ray_cpus() == 6
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(parallel_folds=False))._ray_cpus() is None
+    for validation in (Holdout(0.2), NoValidation()):
+        one_fit = settings.replace(pipeline=settings.pipeline.replace(validation=validation))
+        assert AutoGluonMethod(LGBModel, settings=one_fit)._ray_cpus() is None
+    monkeypatch.setenv(ENV_GPUS, "1")
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=1))._ray_cpus() is None
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=0))._ray_cpus() == 6
+
+
+def test_the_warmup_starts_ray_with_the_cpus_of_the_fit():
+    pytest.importorskip("ray")
+    code = (
+        "from autogluon.tabular.models import LGBModel; from tabarena.method.autogluon import AutoGluonMethod; "
+        "AutoGluonMethod(LGBModel).warmup(); import ray; "
+        "print(ray.is_initialized(), int(ray.cluster_resources()['CPU']))"
+    )
+    env = {name: value for name, value in os.environ.items() if name != DISABLE_RAY_WARMUP_ENV}  # set by the suite
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-P", "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**env, ENV_CPUS: "2", ENV_GPUS: "0"},
+    )
+    assert out.stdout.split()[-2:] == ["True", "2"]
 
 
 # --------------------------------------------------------------------------------------------- through a run

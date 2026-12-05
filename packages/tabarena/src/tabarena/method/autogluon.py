@@ -276,13 +276,36 @@ class AutoGluonMethod:
             )
 
     def warmup(self) -> None:
-        """Import what fit and predict need and run the model's declared warm-up; sees no data."""
+        """Import what fit and predict need, start Ray for parallel folds and run the model's declared warm-up.
+
+        It sees no data. AutoGluon starts Ray inside the fit when it is not running, so a bag whose folds run in
+        parallel on CPUs gets it started here, with the resources the fit passes.
+        """
         for module in self.settings.warmup_modules:
             with contextlib.suppress(ImportError):
                 importlib.import_module(module)
+        cpus = self._ray_cpus()
+        if cpus is not None:
+            from tabarena.utils.ray_utils import ensure_ray_initialized
+
+            with contextlib.suppress(Exception):  # AutoGluon starts Ray inside the fit when this fails
+                ensure_ray_initialized(num_cpus=cpus, num_gpus=None)
         warm = getattr(self.model_cls, "warmup", None)
         if callable(warm):
             warm(problem_type=None, num_cpus=None, num_gpus=None, hyperparameters=self.settings.cheap_hyperparameters)
+
+    def _ray_cpus(self) -> int | None:
+        """The CPUs Ray is started with when a fit of this method runs its fold models as Ray tasks.
+
+        That is a fit with parallel folds, several of them, and no GPU. ``None`` for every other fit.
+        """
+        from tabarena.run.machine import Machine
+
+        settings, machine = self.settings, Machine.detect()
+        one_fit = type(settings.pipeline.validation).__name__ in ("NoValidation", "Holdout")
+        if not settings.parallel_folds or one_fit or min(settings.gpus, machine.gpus) > 0:
+            return None
+        return machine.cpus
 
     # ------------------------------------------------------------------------------------------------ fit
     def fit(self, train: TrainData, *, ctx: FitContext) -> AutoGluonFitted:
@@ -512,6 +535,7 @@ class _Work:
         report = self.report
         report.refit, report.refit_s, report.fit_no_val_s = True, took, took
         report.child_seeds = [self.ctx.seeds.refit] if self.settings.seed_param else []
+        report.trained = dict(getattr(predictor._trainer.load_model(name), "params_trained", None) or {})
         return AutoGluonFitted(self, None, [(predictor, name)], final=True)
 
     def holdout(self, splits: InnerSplits, train: TrainData, refit: bool) -> AutoGluonFitted:

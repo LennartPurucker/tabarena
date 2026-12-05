@@ -12,6 +12,7 @@ from tabarena.method.registry import (
     build_method,
     explain_item,
     method_entry,
+    preload,
     register_method,
 )
 from tabarena.method.report import FitReport, Fitted, Validation
@@ -43,6 +44,7 @@ __all__ = [
     "explain_item",
     "largest_fit_rows",
     "method_entry",
+    "preload",
     "register_method",
     "settings_of",
     "split_config",

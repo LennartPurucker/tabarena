@@ -1,0 +1,160 @@
+"""Each check of certify on an honest toy system and on one with the fault the check is there to find."""
+
+from __future__ import annotations
+
+import hashlib
+
+import pytest
+
+from tabarena.certify import CHECKS, Probe, Session, run_check
+
+from .systems import COMMIT, HUB_REPO, LATE_MODULE, config
+
+BY_NAME = {check.name: check for check in CHECKS}
+
+
+def check(tmp_path, name, *, method="CertifyToy", fault="honest", **session):
+    made = Session(Probe(method, tmp_path / "work", config=config(fault)), **session)
+    return run_check(BY_NAME[name], made)
+
+
+def test_a_method_that_finds_the_split_and_reads_its_test_labels_is_caught(tmp_path):
+    honest = check(tmp_path / "a", "ignores_test_labels")
+    assert honest.status == "pass"
+    assert set(honest.detail) == {"binary", "multiclass", "regression"}
+    assert all(entry["labels_differ"] and entry["distance"] == 0.0 for entry in honest.detail.values())
+
+    peeking = check(tmp_path / "b", "ignores_test_labels", fault="peek")
+    assert peeking.status == "fail"
+    assert all(entry["distance"] > 0.2 for entry in peeking.detail.values())
+
+
+def test_validation_predictions_that_are_not_held_out_follow_random_labels(tmp_path):
+    honest = check(tmp_path / "a", "validation_report")
+    assert honest.status == "pass"
+    assert all(abs(entry["z"]) < 4 and entry["rows"] == 300 for entry in honest.detail.values())
+
+    leaking = check(tmp_path / "b", "validation_report", fault="leak")
+    assert leaking.status == "fail"
+    assert all(entry["z"] > 10 for entry in leaking.detail.values())
+    assert leaking.detail["binary"]["agreement"] > 0.9
+
+
+def test_declared_weight_use_has_to_show_in_the_predictions(tmp_path):
+    assert check(tmp_path / "a", "weights").status == "pass"
+    blind = check(tmp_path / "b", "weights", fault="ignore_weights")
+    assert blind.status == "fail"
+    assert blind.detail["distance"] == 0.0
+    undeclared = check(tmp_path / "c", "weights", method="WeightlessToy")
+    assert undeclared.status == "skip"
+
+
+def test_the_task_metric_is_counted_per_child_and_refused_on_fit_rows(tmp_path):
+    assert check(tmp_path / "a", "metric_in_fit").status == "skip"
+
+    used = check(tmp_path / "b", "metric_in_fit", method="MetricToy", fault="metric_validation")
+    assert used.status == "pass"
+    assert used.detail["calls_per_child"] == [1, 1, 1]
+    assert used.detail["calls_on_other_rows"] == 0
+
+    never = check(tmp_path / "c", "metric_in_fit", method="MetricToy")
+    assert never.status == "fail"
+    assert never.detail["calls"] == 0
+
+    on_fit_rows = check(tmp_path / "d", "metric_in_fit", method="MetricToy", fault="metric_fit_rows")
+    assert on_fit_rows.status == "fail"
+    assert on_fit_rows.detail["calls_on_other_rows"] == 3
+
+
+def test_a_state_that_grows_with_the_rows_needs_its_declaration(tmp_path):
+    small = check(tmp_path / "a", "fitted_state")
+    assert small.status == "pass"
+    assert small.detail["rows"] == [1000, 2000]
+    assert small.detail["pickled_bytes_per_row"] < 100
+
+    grown = check(tmp_path / "b", "fitted_state", fault="ballast")
+    assert grown.status == "fail"
+    assert grown.detail["pickled_bytes_per_row"] > 1600
+
+    declared = check(tmp_path / "c", "fitted_state", method="GrowingToy", fault="ballast")
+    assert declared.status == "pass"
+    assert "as declared" in declared.note
+
+
+def test_a_fresh_process_shows_cold_imports_and_files_read_through_a_branch(tmp_path, hub):
+    made = Session(Probe("CertifyToy", tmp_path / "work", config=config("late")))
+    warm = run_check(BY_NAME["warmup"], made)
+    assert warm.status == "fail"
+    assert warm.detail["fit"]["new_packages"] == [LATE_MODULE]
+    assert warm.detail["predict"]["new_packages"] == []
+
+    pinned = run_check(BY_NAME["pinned_files"], made)
+    assert pinned.status == "fail"
+    assert pinned.detail["moving_references"] == [f"{HUB_REPO}@main"]
+    weights = hashlib.sha256(b"toy weights").hexdigest()
+    assert pinned.detail["files"] == {f"{HUB_REPO}@{COMMIT}/weights.bin": weights}
+
+
+def test_a_file_read_at_its_commit_is_pinned_and_its_hash_is_recorded(tmp_path, hub):
+    made = Session(Probe("CertifyToy", tmp_path / "work", config=config("hub_pinned")))
+    assert run_check(BY_NAME["warmup"], made).status == "pass"
+    pinned = run_check(BY_NAME["pinned_files"], made)
+    assert pinned.status == "pass"
+    assert list(pinned.detail["files"]) == [f"{HUB_REPO}@{COMMIT}/weights.bin"]
+    assert pinned.detail["moving_references"] == []
+
+
+def test_fork_safety_is_recorded_from_a_fork_and_a_fresh_process(tmp_path):
+    safe = check(tmp_path / "a", "fork_safe")
+    assert (safe.status, safe.value) == ("recorded", True)
+    assert safe.detail["fork_exit_code"] == 0
+
+    unsafe = check(tmp_path / "b", "fork_safe", fault="no_fork")
+    assert (unsafe.status, unsafe.value) == ("recorded", False)
+    assert "fails in a fork" in unsafe.note
+
+
+@pytest.mark.parametrize(
+    ("name", "fault"),
+    [("seed_sensitive", "noisy"), ("predicts_rows_jointly", "joint"), ("uses_column_names", "names")],
+)
+def test_a_property_is_false_for_the_plain_toy_and_true_for_the_one_that_has_it(tmp_path, name, fault):
+    plain = check(tmp_path / "a", name)
+    assert (plain.status, plain.value) == ("recorded", False)
+    other = check(tmp_path / "b", name, fault=fault)
+    assert (other.status, other.value) == ("recorded", True)
+
+
+def test_a_named_element_runs_through_the_suite_of_its_interface(tmp_path):
+    assert check(tmp_path / "a", "element_suites").status == "skip"
+
+    four = check(tmp_path / "b", "element_suites", method="FourFoldToy")
+    assert four.status == "pass"
+    assert four.detail == {"validation": "pass"}
+
+    overlap = check(tmp_path / "c", "element_suites", method="OverlapToy")
+    assert overlap.status == "fail"
+    assert overlap.detail["validation"].startswith("fail: ")
+
+
+def test_a_fit_without_validation_has_to_train_the_count_its_config_states(tmp_path):
+    name = "fit_without_validation"
+    assert check(tmp_path / "a", name).status == "skip"
+
+    stated = check(tmp_path / "b", name, method="NoValidationToy", fault="rounds")
+    assert stated.status == "pass"
+    assert stated.detail == {"stated": {"rounds": 7}, "trained": {"rounds": 7}}
+
+    unstated = check(tmp_path / "c", name, method="NoValidationToy")
+    assert unstated.status == "fail"
+    assert "states no ['rounds']" in unstated.note
+
+    ceiling = check(tmp_path / "d", name, method="NoValidationToy", fault="ceiling")
+    assert ceiling.status == "fail"
+    assert ceiling.detail["trained"] == {"rounds": 1_000}
+
+
+def test_a_run_that_fails_makes_its_check_an_error_and_no_pass(tmp_path):
+    broken = check(tmp_path, "ignores_test_labels", fault="crash")
+    assert broken.status == "error"
+    assert "the fit broke" in broken.note

@@ -196,8 +196,8 @@ def verify_remote(
 ) -> None:
     """Hold what the bucket has of an upload against the manifest in ``run_dir``.
 
-    Every file is checked by size and ETag. The files of the tiers in ``read_back`` and the manifest are also
-    read back and checked by sha256.
+    Every file is checked by size and ETag. The files of the tiers in ``read_back``, the certificate and the
+    manifest are also read back and checked by sha256.
 
     Raises:
         RemoteMismatchError: A file is missing or differs; the message lists up to ten.
@@ -213,7 +213,7 @@ def verify_remote(
             wrong.append(f"{key}: missing")
         elif held["bytes"] != path.stat().st_size or held["etag"] != etag_of(path, part_bytes=part_bytes):
             wrong.append(f"{key}: another size or ETag")
-        elif stated is None or file.split("/", 1)[0] in read_back:
+        elif stated is None or file.split("/", 1)[0] in (*read_back, layout.CERTIFICATE_FILE):
             sha256 = sha256_file(path) if stated is None else stated["sha256"]
             if bucket.sha256(key) != sha256:
                 wrong.append(f"{key}: another sha256")
@@ -222,13 +222,14 @@ def verify_remote(
 
 
 def copy_small_tiers(backup: Bucket, ref: layout.UploadRef, run_dir: Path) -> int:
-    """Give the manifest and the small tiers of an upload a second copy in the backup bucket.
+    """Give the manifest, the certificate and the small tiers of an upload a second copy in the backup bucket.
 
     Returns:
         The files the backup holds of the upload.
     """
     run_dir = Path(run_dir)
-    files = [f for f in read_manifest(run_dir)["files"] if f.split("/", 1)[0] in layout.SMALL_TIERS]
+    second = (*layout.SMALL_TIERS, layout.CERTIFICATE_FILE)
+    files = [f for f in read_manifest(run_dir)["files"] if f.split("/", 1)[0] in second]
     for file in [*files, layout.MANIFEST_FILE]:
         put_same_or_absent(backup, ref.key(file), run_dir / file)
     return len(files) + 1

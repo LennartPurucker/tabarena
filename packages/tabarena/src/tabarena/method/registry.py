@@ -113,6 +113,17 @@ def build(name: str, config: int = 0, study: dict | None = None, runner: Runner 
     return method if runner is None else runner.wrap(method)
 
 
+def preload(methods: Sequence[str]) -> None:
+    """Import what the methods import, so a forked item starts with it. Nothing is computed and no GPU is asked for."""
+    importlib.import_module("tabarena.run")
+    for name in methods:
+        entry = method_entry(name)
+        if entry.kind == "model":
+            importlib.import_module("tabarena.method.autogluon")
+        for module in settings_of(entry.cls, entry.config(0)).warmup_modules:
+            importlib.import_module(module)
+
+
 def build_method(item: Any, runner: Runner | None = None) -> Method:
     """The method of a work item."""
     return build(item.method, item.config, item.study, runner)

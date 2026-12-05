@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from tabarena.pipeline import DEFAULT_PIPELINE, Pipeline
 
@@ -79,6 +79,9 @@ class MethodSettings(ModelSpec):
     """The method version the settings are frozen with."""
     fork_certified: bool = False
     """Whether a worker may fork the item's process after its imports, with no fresh interpreter per item."""
+    state_growth: Literal["none", "rows"] = "none"
+    """Whether the fitted state grows with the train rows: ``rows`` for a model that keeps them or grows a node
+    per row (a forest, nearest neighbours, a model that predicts from its train rows in context)."""
     pipeline: Pipeline = DEFAULT_PIPELINE
 
     def over_limits(self, *, rows: int, features: int, classes: int | None) -> list[str]:
@@ -103,13 +106,15 @@ AUTOGLUON_MODELS: dict[str, dict[str, Any]] = {
         "uses_sample_weight": True,
         "warmup_modules": ("sklearn.ensemble",),
         "cheap_hyperparameters": {"n_estimators": 20},
+        "state_growth": "rows",
     },
     "XT": {
         "uses_sample_weight": True,
         "warmup_modules": ("sklearn.ensemble",),
         "cheap_hyperparameters": {"n_estimators": 20},
+        "state_growth": "rows",
     },
-    "KNN": {"warmup_modules": ("sklearn.neighbors",)},
+    "KNN": {"warmup_modules": ("sklearn.neighbors",), "state_growth": "rows"},
     "LR": {"uses_sample_weight": True, "warmup_modules": ("sklearn.linear_model",)},
     "NN_TORCH": {"warmup_modules": ("torch",), "cheap_hyperparameters": {"num_epochs": 2}},
     "FASTAI": {"warmup_modules": ("fastai.tabular.all",), "cheap_hyperparameters": {"epochs": 2}},

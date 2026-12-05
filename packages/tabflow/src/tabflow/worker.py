@@ -7,7 +7,6 @@ every computation happens in the item's process.
 from __future__ import annotations
 
 import hashlib
-import importlib
 import os
 import platform
 import signal
@@ -19,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import psutil
 
+from tabarena.method import preload
 from tabarena.run import Machine, code_sha, code_shas, lock_hash
 from tabflow.launcher import NodeNotCleanError, fork_in_own_session, gpu_processes, launch, start_in_own_session
 from tabflow.store import MACHINES, ItemState, RunStore
@@ -106,19 +106,6 @@ def machine_profile(seconds: float = 10.0) -> dict[str, Any]:
     text = f"{profile['hostname']}|{model}|{profile['cpus_logical']}|{profile['gpus']}"
     profile["id"] = f"{profile['hostname']}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
     return profile
-
-
-def preload(methods: Sequence[str]) -> None:
-    """Import what the methods import, so a forked item starts with it. Nothing is computed and no GPU is asked for."""
-    import tabarena.run  # noqa: F401 - the run path itself
-    from tabarena.method import method_entry, settings_of
-
-    for name in methods:
-        entry = method_entry(name)
-        if entry.kind == "model":
-            importlib.import_module("tabarena.method.autogluon")
-        for module in settings_of(entry.cls, entry.config(0)).warmup_modules:
-            importlib.import_module(module)
 
 
 def fork_certified(method: str) -> bool:

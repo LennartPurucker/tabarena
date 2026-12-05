@@ -242,7 +242,20 @@ def find_items(items: Path, method: str | None = None) -> list[_Item]:
     return found
 
 
-def pack(items: str | Path, out: str | Path, *, method: str | None = None) -> dict[str, Any]:
+def _certificate(path: str | Path, method: str, out: Path) -> str:
+    """Copy the certificate of ``method`` into an upload and return its key."""
+    from tabarena.certify.certificate import Certificate
+
+    held = Certificate.model_validate_json(Path(path).read_text())
+    if held.method != method:
+        raise PackError(f"{path} is the certificate of {held.method}, and the results are of {method}.")
+    (out / layout.CERTIFICATE_FILE).write_text(held.model_dump_json(indent=1))
+    return held.key
+
+
+def pack(
+    items: str | Path, out: str | Path, *, method: str | None = None, certificate: str | Path | None = None
+) -> dict[str, Any]:
     """Merge the item folders of a run into the files of one upload.
 
     The last attempt of an item governs: its arrays are merged when it succeeded, and nothing is merged for an
@@ -252,13 +265,14 @@ def pack(items: str | Path, out: str | Path, *, method: str | None = None) -> di
         items: The folder that holds the item folders: the ``items/`` of a run store, or a copy of it.
         out: An empty folder for the upload's files.
         method: The method to pack, when the folder holds several.
+        certificate: The certificate the method ran under; it is stored with the results.
 
     Returns:
         The manifest that was written to ``manifest.json``.
 
     Raises:
         PackError: A file is not the one its record states, two records name one attempt, the configs of a split
-            name other test rows, or ``out`` is not empty.
+            name other test rows, the certificate is of another method, or ``out`` is not empty.
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
@@ -306,9 +320,11 @@ def pack(items: str | Path, out: str | Path, *, method: str | None = None) -> di
             logs["log"] = [_log(by_attempt[key].folder) for key in order]
             arrays.write_frame(out / layout.failures_file(dataset, fit_key), logs)
 
+    packed = found[0].record.item.method
     manifest = {
         "schema": MANIFEST_SCHEMA,
-        "method": found[0].record.item.method,
+        "method": packed,
+        "certificate": None if certificate is None else _certificate(certificate, packed, out),
         "records": len(found),
         "items": len(last),
         "ok": sum(item.record.status == "ok" for item in last.values()),

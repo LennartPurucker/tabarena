@@ -1,0 +1,123 @@
+"""The certificate of a method: what the fast tier writes, what its key covers, and when it goes stale."""
+
+from __future__ import annotations
+
+import pytest
+
+from tabarena.certify import CHECKS, Certificate, certify, read_certificates, valid_certificate, write_certificate
+from tabarena.certify.cli import main
+from tabarena.method import MethodEntry, register_method
+
+from .conftest import child_environment
+from .systems import CONFIGS, CertifyToy, config
+
+
+@pytest.fixture(scope="module")
+def honest(tmp_path_factory):
+    """The fast tier on the honest toy, run once."""
+    patch = pytest.MonkeyPatch()
+    child_environment(patch)
+    folder = tmp_path_factory.mktemp("honest")
+    try:
+        yield certify("CertifyToy", work=folder / "work", out=folder / "out"), folder / "out"
+    finally:
+        patch.undo()
+
+
+def test_the_fast_tier_of_an_honest_method_passes_and_records_its_properties(honest):
+    certificate, _ = honest
+    fast = [check.name for check in CHECKS if check.tier == "fast"]
+    assert [result.name for result in certificate.results] == fast
+    assert certificate.passed("fast")
+    assert not certificate.passed("large")  # no gate of the large tier was run
+    assert certificate.failing() == []
+    assert certificate.gates() == {
+        "ignores_test_labels": "pass",
+        "validation_report": "pass",
+        "weights": "pass",
+        "metric_in_fit": "skip",
+        "fitted_state": "pass",
+        "warmup": "pass",
+        "pinned_files": "skip",
+        "element_suites": "skip",
+        "fit_without_validation": "skip",
+    }
+    assert certificate.properties() == {
+        "fork_safe": True,
+        "seed_sensitive": False,
+        "predicts_rows_jointly": False,
+        "uses_column_names": False,
+    }
+    assert certificate.probe["study"]["validation"]["params"]["folds"] == 3
+
+
+def test_the_key_covers_the_method_and_the_code_a_fit_loaded(honest):
+    certificate, _ = honest
+    inputs = certificate.inputs
+    assert inputs["method"]["class"] == "tests.tabarena.certify.systems.CertifyToy"
+    assert inputs["method"]["pipeline"]["validation"]["params"]["folds"] == 8  # the method's own, not the probe's
+    modules = inputs["code"]["modules"]
+    assert {"tabarena.run.item", "tabarena.method.system", "tabarena.pipeline.validation"} <= set(modules)
+    assert not any(name.startswith("tabarena.certify") for name in modules)
+    assert {"numpy", "pandas", "scikit-learn", "data_foundry"} <= set(inputs["code"]["packages"])
+    assert "tabarena" not in inputs["code"]["packages"]
+    assert certificate.observed["fetched_files"] == {}
+    assert len(certificate.key) == 16
+
+
+def test_a_certificate_holds_until_a_config_a_setting_or_a_loaded_file_changes(honest):
+    certificate, out = honest
+    assert certificate.stale() == []
+    assert valid_certificate("CertifyToy", out).key == certificate.key
+    assert valid_certificate("CertifyToy", out, tiers=("fast", "large")) is None
+
+    other = {**certificate.inputs, "code": {**certificate.inputs["code"]}}
+    other["code"]["modules"] = {**other["code"]["modules"], "tabarena.run.item": "0" * 64}
+    assert certificate.model_copy(update={"inputs": other}).stale() == ["code.modules.tabarena.run.item"]
+
+    register_method(MethodEntry("CertifyToy", CertifyToy, ({"sharper": True}, *CONFIGS.values())), replace=True)
+    try:
+        assert certificate.stale() == ["method.configs"]
+        assert valid_certificate("CertifyToy", out) is None
+    finally:
+        register_method(MethodEntry("CertifyToy", CertifyToy, tuple(CONFIGS.values())), replace=True)
+
+
+def test_results_of_a_later_run_join_the_certificate_of_the_same_key(honest, tmp_path):
+    certificate, _ = honest
+    first = certificate.model_copy(update={"results": certificate.results[:3]})
+    write_certificate(first, tmp_path)
+    later = certificate.model_copy(update={"results": certificate.results[2:5]})
+    path = write_certificate(later, tmp_path)
+    merged = Certificate.model_validate_json(path.read_text())
+    assert [r.name for r in merged.results] == [r.name for r in (*certificate.results[2:5], *certificate.results[:2])]
+    assert [c.key for c in read_certificates("CertifyToy", tmp_path)] == [certificate.key]
+    with pytest.raises(ValueError, match="other keys"):
+        certificate.merged(certificate.model_copy(update={"key": "0" * 16}))
+
+
+def test_a_failing_gate_fails_the_tier_and_the_command(tmp_path, capsys):
+    out, work = tmp_path / "out", tmp_path / "work"
+    args = ["CertifyToy", "--config", str(config("ignore_weights")), "--only", "weights", "validation_report"]
+    assert main([*args, "--out", str(out), "--work", str(work), "--json", str(tmp_path / "c.json")]) == 2
+    printed = capsys.readouterr().out
+    assert "fail     gate     weights" in printed
+    assert "failing gates: weights" in printed
+    certificate = Certificate.model_validate_json((tmp_path / "c.json").read_text())
+    assert certificate.failing("fast") == ["weights"]
+    assert certificate.configs == [config("ignore_weights")]
+    assert valid_certificate("CertifyToy", out) is None
+
+    assert main(["CertifyToy", "--status", "--out", str(out)]) == 2
+    status = capsys.readouterr().out
+    assert "failing gates: weights" in status
+    assert "holds for the installed code" in status
+    assert main(["MetricToy", "--status", "--out", str(out)]) == 2
+    assert "no certificate" in capsys.readouterr().out
+
+
+def test_unknown_checks_and_tiers_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="are no checks"):
+        certify("CertifyToy", only=["ignores_labels"], work=tmp_path)
+    with pytest.raises(ValueError, match="tiers are fast and large"):
+        certify("CertifyToy", tier="slow", work=tmp_path)

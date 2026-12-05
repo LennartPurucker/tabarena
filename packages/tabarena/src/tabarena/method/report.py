@@ -40,6 +40,8 @@ class FitReport:
     """Whether one model fitted on all sampled rows predicts test."""
     parallel_folds: bool = False
     refit_uses_folds: bool | None = None
+    trained: dict = field(default_factory=dict)
+    """What the training of the one model of a fit without folds settled, such as the rounds or epochs it ran."""
     child_seeds: list[int] = field(default_factory=list)
     child_val_errors: list[float] = field(default_factory=list)
     child_fit_rows: list[int] = field(default_factory=list)
