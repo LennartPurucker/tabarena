@@ -1,7 +1,8 @@
-"""Two models and one system through ``run_item`` on every task of the tiny dev release.
+"""Two models and one system through ``run_item`` on every task of the tiny dev release, and their records
+through the result store and the simulation.
 
-The test reads the dev release of Data Foundry, which is built from a private Hub repo on first use, so it is
-marked ``network`` and skipped where the release cannot be opened. It takes about three minutes.
+The tests read the dev release of Data Foundry, which is built from a private Hub repo on first use, so they are
+marked ``network`` and skipped where the release cannot be opened. They take about three minutes.
 """
 
 from __future__ import annotations
@@ -22,9 +23,13 @@ from data_foundry.release import get_release
 from data_foundry.task import Predictions, Task, TaskRef
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
+from tabarena.contexts.tabarena_v0pt2.tuning import Tuner, split_position
 from tabarena.method import MethodEntry, MethodSettings, SystemMethod, register_method
 from tabarena.pipeline import SYSTEM_PIPELINE
 from tabarena.run import Budget, RunEnv, WorkBatch, WorkItem, prepare, read_arrays, run_item
+from tabarena.simulation.task_scored import TaskScoredEnsembleScorer
+from tabarena.store import RecordSource, repository_of, sides_of, write_references
+from tests.tabarena.store.conftest import host
 
 pytestmark = pytest.mark.network
 
@@ -124,16 +129,22 @@ def tiny(tmp_path_factory):
         for method in METHODS
     ]
     prepare(WorkBatch(items=tuple(items), release=RELEASE, lock_hash="test", code_sha="test"), root / "mirror")
-    env = RunEnv(out=root / "results", mirror=root / "mirror", scratch=root / "scratch")
+    env = RunEnv(out=root / "items", mirror=root / "mirror", scratch=root / "scratch")
     return specs, items, env
 
 
-def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny):
-    specs, items, env = tiny
+@pytest.fixture(scope="module")
+def ran(tiny):
+    """The record of every item of the tiny set, each run once."""
+    _, items, env = tiny
+    return [(item, run_item(item, env=env)) for item in items]
+
+
+def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny, ran):
+    specs, _, env = tiny
     assert len(specs) == 9
     failed = []
-    for item in items:
-        record = run_item(item, env=env)
+    for item, record in ran:
         if record.status != "ok":
             failure = record.failure
             failed.append(f"{item.method} on {item.task.name}: {failure.stage}: {failure.exception['message'][:200]}")
@@ -154,3 +165,34 @@ def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny):
             assert record.method.fit_metric_used == "task"
             assert len(arrays.validation.oof) == record.method.repeats_done
     assert not failed, "\n".join(failed)
+
+
+def test_the_simulation_of_one_config_has_the_errors_of_its_record_on_every_released_task(tiny, ran):
+    """The stored arrays, the reference files and the task scorer give the numbers of the run again: for groups,
+    weights, scoring units and forward windows as the tiny set has them.
+    """
+    specs, _, env = tiny
+    root = env.out.parent
+    by_name = {spec.name: spec for spec in specs if spec.name not in NEEDS_REBUILD}
+    write_references(RELEASE, root / "bucket", datasets=list(by_name))
+    records = {(item.method, item.task.name): record for item, record in ran}
+    simulated = 0
+    for method in METHODS:
+        store = host(root, method, name=method).store()
+        for name, spec in by_name.items():
+            record, facts = records[method, name], spec.split_facts[0]
+            position = split_position(spec, facts.repeat, facts.fold)
+            source = RecordSource(store, method, dataset=name)
+            (default,) = Tuner(source, by_name, planned=1).entries(k=1).to_dict("records")
+            assert (default["status"], default["fold"]) == ("ok", position), (method, name)
+            assert default["metric_error"] == record.scores.test_error, (method, name)
+            if record.scores.val_error is None:
+                continue
+            assert default["metric_error_val"] == record.scores.val_error, (method, name)
+            scorer = TaskScoredEnsembleScorer(repository_of([source]), sides_of([source]))
+            alone = scorer.evaluate_task(name, position, [f"{method}_c0"])
+            assert alone["metric_error"] == pytest.approx(record.scores.test_error, rel=1e-6), (method, name)
+            assert alone["metric_error_raw"] == pytest.approx(record.scores.test_error_raw, rel=1e-6), (method, name)
+            assert alone["metric_error_val"] == pytest.approx(record.scores.val_error, rel=1e-6), (method, name)
+            simulated += 1
+    assert simulated == 2 * len(by_name) == 16, "the two models report validation on every released task"
