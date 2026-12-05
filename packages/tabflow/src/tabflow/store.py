@@ -164,12 +164,23 @@ class RunStore:
         self.storage.put(folder / RECORD_FILE, self.key(item, RECORD_FILE))
         return record.status
 
-    def fail_stale(self, item: WorkItem, message: str) -> None:
-        """Write the failure record of an attempt whose heartbeat stopped; a record that exists by then is kept."""
+    def owner(self, item: WorkItem) -> str | None:
+        """The worker that last renewed the heartbeat of an attempt, or ``None`` without a heartbeat."""
+        beat = self.read_json(self.key(item, HEARTBEAT_FILE))
+        return None if beat is None else beat.get("owner")
+
+    def fail_stale(self, item: WorkItem, message: str, *, cause: str = "infra") -> None:
+        """Write the failure record of an attempt whose heartbeat stopped; a record that exists by then is kept.
+
+        Args:
+            item: The attempt.
+            message: What is known about the end of the attempt.
+            cause: ``preempted`` when the machine was taken away, ``infra`` otherwise.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / item.method / item.key
             self.storage.get(self.key(item, HEARTBEAT_FILE), folder / HEARTBEAT_FILE)
-            record_failure(item, "infra", -1, message, store=tmp)
+            record_failure(item, cause, -1, message, store=tmp)
             self.storage.create(self.key(item, RECORD_FILE), (folder / RECORD_FILE).read_bytes())
 
     # ------------------------------------------------------------------- scan

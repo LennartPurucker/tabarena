@@ -11,6 +11,7 @@ import os
 import platform
 import signal
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from tabflow.launcher import NodeNotCleanError, fork_in_own_session, gpu_process
 from tabflow.store import MACHINES, ItemState, RunStore
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from tabarena.run import WorkBatch, WorkItem
 
@@ -34,6 +35,13 @@ MAX_ATTEMPTS = 3
 """The attempts of an item, the first one included."""
 EXIT_DRAINED, EXIT_NOT_CLEAN, EXIT_STOPPED = 0, 2, 143
 STALE_MESSAGE = "The heartbeat stopped and the item left no record: its launcher or its machine is gone."
+RESTARTED_MESSAGE = (
+    "The heartbeat stopped and the item left no record. The job that ran it was started again by its scheduler, "
+    "so its machine was taken away."
+)
+SLURM_PREEMPTED_MESSAGE = (
+    "The heartbeat stopped and the item left no record. SLURM's accounting states that the job was preempted."
+)
 
 
 class EnvironmentMismatchError(RuntimeError):
@@ -65,6 +73,33 @@ def worker_id() -> str:
     if env.get("SLURM_JOB_ID"):
         return f"slurm-{env['SLURM_JOB_ID']}"
     return f"{socket.gethostname()}-{os.getpid()}"
+
+
+def has_scheduler_id() -> bool:
+    """Whether :func:`worker_id` is the id of a scheduler's job, which stays the same when the job starts again."""
+    return any(os.environ.get(name) for name in ("SKYPILOT_TASK_ID", "SLURM_ARRAY_JOB_ID", "SLURM_JOB_ID"))
+
+
+def slurm_job_state(owner: str, *, run: Callable[..., Any] = subprocess.run) -> str | None:
+    """The state SLURM's accounting gives the job of a worker, such as ``PREEMPTED`` or ``NODE_FAIL``.
+
+    Args:
+        owner: A worker id as :func:`worker_id` makes it.
+        run: Runs ``sacct``; ``subprocess.run`` by default.
+
+    Returns:
+        The first word of the job's state, or ``None`` for a worker of another backend and when ``sacct`` gives
+        no answer.
+    """
+    if not owner.startswith("slurm-"):
+        return None
+    command = ["sacct", "-X", "-n", "-P", "-j", owner.removeprefix("slurm-"), "-o", "State"]
+    try:
+        out = run(command, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    words = (out.stdout or "").split()
+    return words[0] if out.returncode == 0 and words else None
 
 
 def machine_profile(seconds: float = 10.0) -> dict[str, Any]:
@@ -121,6 +156,24 @@ class Queue:
 
     A claim is the creation of the item's heartbeat in the store. An attempt whose heartbeat stopped gets its
     failure record here, and an attempt that failed for a cause in :data:`RETRIED` runs again as the next one.
+
+    A stopped heartbeat is recorded as ``preempted`` in two cases, and as ``infra`` otherwise. The attempt
+    belongs to this worker's own job, and the job has its id from a scheduler: such a job finds no stale attempt
+    of its own unless the scheduler started it again, which SkyPilot does for a managed job after a preemption
+    and SLURM for a requeued one. Or the attempt belongs to a SLURM job whose state in the accounting is
+    ``PREEMPTED``.
+
+    Args:
+        store: The store of the run.
+        batch: The planned items; read from the store when ``None``.
+        owner: The worker's id; :func:`worker_id` when ``None``.
+        rank: The worker's rank, which sets the group of items it starts at.
+        methods: Only items of these methods.
+        preemptible: Only items planned for such machines.
+        max_attempts: The attempts an item gets before it stays failed.
+        job_state: Reads the state of a SLURM job from its worker id.
+        restartable: Whether ``owner`` stays the same when a scheduler starts the worker's job again;
+            :func:`has_scheduler_id` when ``None``.
     """
 
     def __init__(
@@ -133,9 +186,13 @@ class Queue:
         methods: Sequence[str] | None = None,
         preemptible: bool | None = None,
         max_attempts: int = MAX_ATTEMPTS,
+        job_state: Callable[[str], str | None] = slurm_job_state,
+        restartable: bool | None = None,
     ):
         self.store, self.batch = store, batch or store.batch()
         self.owner, self.rank, self.max_attempts = owner or worker_id(), rank, max_attempts
+        self.job_state = job_state
+        self.restartable = has_scheduler_id() if restartable is None else restartable
         self.items = [
             item
             for item in self.batch.items
@@ -156,6 +213,15 @@ class Queue:
         start = self.rank % max(len(ordered), 1)
         return ordered[start:] + ordered[:start]
 
+    def lost(self, item: WorkItem) -> tuple[str, str]:
+        """Why an attempt with a stopped heartbeat ended: the exit cause and the message of its record."""
+        owner = self.store.owner(item)
+        if owner is not None and owner == self.owner and self.restartable:
+            return "preempted", RESTARTED_MESSAGE
+        if owner is not None and (self.job_state(owner) or "").startswith("PREEMPTED"):
+            return "preempted", SLURM_PREEMPTED_MESSAGE
+        return "infra", STALE_MESSAGE
+
     def next_attempt(self, state: ItemState) -> WorkItem | None:
         """The attempt to run for a planned item in ``state``, or ``None`` when it has none to run."""
         item = state.item
@@ -163,7 +229,8 @@ class Queue:
             return item
         cause = state.cause
         if state.status == "stale":
-            self.store.fail_stale(item, STALE_MESSAGE)
+            lost_cause, message = self.lost(item)
+            self.store.fail_stale(item, message, cause=lost_cause)
             record = self.store.record(item)
             if record is None or record.failure is None:
                 return None

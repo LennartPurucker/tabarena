@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 
 import pytest
 from data_foundry.task import TaskRef
 from tabflow.progress import progress
-from tabflow.worker import fork_certified, machine_profile, preload, worker_id
+from tabflow.worker import (
+    fork_certified,
+    has_scheduler_id,
+    machine_profile,
+    preload,
+    slurm_job_state,
+    worker_id,
+)
 
 from tabarena.run import code_sha, lock_hash, record_failure
 from tabarena.run.recorder import STALE_S
@@ -75,6 +83,63 @@ def test_a_stale_item_gets_its_failure_record_and_runs_again_as_the_next_attempt
     assert flow.store.status(running) == "running", "an item with a live heartbeat is left alone"
     counts = progress(flow.store, batch).counts["ForkToy"]
     assert (counts["done"], counts["running"]) == (1, 1)
+
+
+def _lost(flow, owner: str, finder: Queue, fold: int):
+    """The record of an attempt that ``owner`` claimed and left, after ``finder`` looked at the queue."""
+    item = flow.item(fold=fold)
+    flow.store.claim(item, owner)
+    flow.storage.time += STALE_S + 1
+    retry = finder.next_attempt(flow.store.scan([item])[0])
+    assert retry == item.retry()
+    return flow.store.record(item).failure
+
+
+def test_a_stale_item_is_preempted_when_its_job_was_restarted_or_slurm_says_so(flow):
+    states = {"slurm-71_3": "PREEMPTED", "slurm-72": "NODE_FAIL"}
+    batch = flow.batch(*(flow.item(fold=fold) for fold in range(5)))
+    finder = Queue(flow.store, batch, owner="sky-managed-2026-12-05-1", job_state=states.get, restartable=True)
+
+    own = _lost(flow, "sky-managed-2026-12-05-1", finder, 0)
+    assert own.exit_cause == "preempted" and "started again by its scheduler" in own.exception["message"]
+    preempted = _lost(flow, "slurm-71_3", finder, 1)
+    assert preempted.exit_cause == "preempted" and "SLURM's accounting" in preempted.exception["message"]
+    assert _lost(flow, "slurm-72", finder, 2).exit_cause == "infra", "a node that failed is no preemption"
+    assert _lost(flow, "slurm-73", finder, 3).exit_cause == "infra", "no answer from the accounting"
+    other = _lost(flow, "sky-managed-2026-12-05-2", finder, 4)
+    assert other.exit_cause == "infra" and "heartbeat stopped" in other.exception["message"]
+    assert own.signature != other.signature, "the two causes are two entries of a triage worklist"
+
+    local = Queue(flow.store, batch, owner="node7-4242", job_state=states.get, restartable=False)
+    flow.store.claim(flow.item(fold=5), "node7-4242")
+    flow.storage.time += STALE_S + 1
+    local.next_attempt(flow.store.scan([flow.item(fold=5)])[0])
+    assert flow.store.record(flow.item(fold=5)).failure.exit_cause == "infra", "a process id can come back"
+
+
+def test_the_state_of_a_slurm_job_is_read_from_sacct():
+    calls = []
+
+    def sacct(stdout: str, returncode: int = 0):
+        def run(command, **options):
+            calls.append(command)
+            return type("Done", (), {"stdout": stdout, "returncode": returncode})()
+
+        return run
+
+    assert slurm_job_state("slurm-71_3", run=sacct("PREEMPTED\n")) == "PREEMPTED"
+    assert calls[-1] == ["sacct", "-X", "-n", "-P", "-j", "71_3", "-o", "State"]
+    assert slurm_job_state("slurm-72", run=sacct("CANCELLED by 1001\n")) == "CANCELLED"
+    assert slurm_job_state("slurm-72", run=sacct("")) is None
+    assert slurm_job_state("slurm-72", run=sacct("PREEMPTED\n", returncode=1)) is None
+
+    def missing(command, **options):
+        raise FileNotFoundError("sacct")
+
+    assert slurm_job_state("slurm-72", run=missing) is None
+    count = len(calls)
+    assert slurm_job_state("sky-managed-2026-12-05-1", run=sacct("PREEMPTED\n")) is None
+    assert len(calls) == count, "a worker of another backend is not looked up in SLURM"
 
 
 def test_only_failures_the_method_had_no_part_in_run_again_and_not_forever(flow):
@@ -175,8 +240,10 @@ def test_what_a_worker_knows_about_itself_and_its_methods(flow, monkeypatch):
 
     monkeypatch.delenv("SKYPILOT_TASK_ID", raising=False)
     monkeypatch.delenv("SLURM_ARRAY_JOB_ID", raising=False)
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    assert not has_scheduler_id() and worker_id() == f"{profile['hostname']}-{os.getpid()}"
     monkeypatch.setenv("SLURM_JOB_ID", "48")
-    assert worker_id() == "slurm-48"
+    assert has_scheduler_id() and worker_id() == "slurm-48"
     monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "41")  # an array task has a job id of its own; the array's id names it
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "7")
     assert worker_id() == "slurm-41_7"
