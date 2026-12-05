@@ -55,7 +55,7 @@ def test_a_broken_row_is_shown_with_its_fix():
     with pytest.raises(SchemaError, match="column 'metric_error' has 1 missing values among 8 rows") as error:
         check_results(data.assign(metric_error=data.metric_error.where(data.index != 5)), SCHEMA)
     assert "bencheval.imputation.impute" in str(error.value)
-    with pytest.raises(SchemaError, match="has the dtype object and has to be numeric"):
+    with pytest.raises(SchemaError, match=r"has the dtype (object|str) and has to be numeric"):
         check_results(data.assign(metric_error=data.metric_error.astype(str)), SCHEMA)
     with pytest.raises(SchemaError, match=r"is below 0 in 1 rows \(lowest value -0.5\)") as error:
         check_results(data.assign(metric_error=data.metric_error.where(data.index != 0, -0.5)), SCHEMA)
