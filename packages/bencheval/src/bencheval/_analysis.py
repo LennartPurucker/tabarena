@@ -1,3 +1,7 @@
+"""Analyses of the tasks of a benchmark: which datasets rank the methods like the others do, and how much a
+dataset's ranking changes from fold to fold.
+"""
+
 from __future__ import annotations
 
 import numpy as np
@@ -937,6 +941,22 @@ class DatasetAnalysisMixin:
         seed: int = 0,
         drop_methods_with_any_missing: bool = True,
     ) -> pd.DataFrame:
+        """:meth:`dataset_jitter_bootstrap_curve` for every dataset, stacked.
+
+        Args:
+            results_per_task: The output of ``compute_results_per_task(..., include_seed_col=True)``.
+            rank_col: The rank column.
+            metric: The score per fold and method: ``"winrate"`` or ``"rank"``.
+            k_values: The fold counts to evaluate; the default of :meth:`dataset_jitter_bootstrap_curve` when
+                ``None``.
+            n_bootstrap: The resamples per fold count.
+            seed: The seed of the resampling.
+            drop_methods_with_any_missing: Leave out a method that lacks a fold of the dataset.
+
+        Returns:
+            The rows of every dataset's curve. A dataset whose curve fails has one row with the message in an
+            ``error`` column and no ``k``.
+        """
         datasets = list(pd.Index(results_per_task[self.task_col].unique()).sort_values())
         dfs: list[pd.DataFrame] = []
 

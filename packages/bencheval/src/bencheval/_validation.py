@@ -1,3 +1,5 @@
+"""The checks of :mod:`bencheval.schema` as methods of the evaluator, and the fill-in of missing results."""
+
 from __future__ import annotations
 
 import copy

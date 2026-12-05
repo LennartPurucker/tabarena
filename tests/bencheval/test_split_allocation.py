@@ -34,6 +34,8 @@ def _results(errors: dict[str, np.ndarray]) -> pd.DataFrame:
 def test_the_splits_a_reliability_needs():
     assert splits_needed(0.3, 0.8, cap=100) == 10, "0.8 * 0.7 / (0.3 * 0.2) = 9.3, rounded up"
     assert splits_needed(0.7, 0.9, cap=100) == 4
+    assert splits_needed(0.5, 0.8, cap=100) == 4, "exactly 4, which floating point puts just above 4"
+    assert splits_needed(0.5, 0.9, cap=100) == 9
     assert splits_needed(1.0, 0.9, cap=100) == 1
     assert splits_needed(0.01, 0.9, cap=30) == 30
     assert splits_needed(0.0, 0.9, cap=30) == splits_needed(float("nan"), 0.9, cap=30) == 30

@@ -63,7 +63,8 @@ def splits_needed(rho: float, target_reliability: float, cap: int) -> int:
         raise ValueError(f"target_reliability must be in (0, 1), got {target_reliability!r}.")
     if not np.isfinite(rho) or rho <= 0:
         return int(cap)
-    needed = int(np.ceil(tau * (1.0 - rho) / (rho * (1.0 - tau))))
+    # a ratio that is a whole number in exact arithmetic can land just above it in floating point
+    needed = int(np.ceil(tau * (1.0 - rho) / (rho * (1.0 - tau)) - 1e-9))
     return max(1, min(int(cap), needed))
 
 

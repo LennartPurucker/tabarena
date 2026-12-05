@@ -26,8 +26,8 @@ def compare_methods_per_task(
     Per task it gives the mean, median and standard deviation of each method's error, of the paired difference
     ``A - B`` (negative when A is better), the share of seeds A wins, ties and loses, the mean relative
     improvement of A over B, and a z-score of the mean difference: ``mean(diff) / (std(diff) / sqrt(n))``.
-    The z-score is missing with fewer than two seeds or a standard deviation of 0, and it is unstable with few
-    seeds.
+    The z-score is missing with fewer than two seeds or with differences that are equal up to rounding, and it
+    is unstable with few seeds.
 
     Args:
         df: Results with one row per task, seed and method.
