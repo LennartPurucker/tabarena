@@ -214,21 +214,28 @@ def _frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return frame.sort_values(order, kind="stable").reset_index(drop=True)
 
 
-def find_items(items: Path, method: str | None = None) -> list[_Item]:
-    """Every item folder below ``items`` that holds a record, for one method.
+def find_items(items: Path, method: str | None = None, study: str | None = None) -> list[_Item]:
+    """Every item folder below ``items`` that holds a record, for one method on the board or in one study.
 
     Raises:
-        PackError: The folders hold several methods and ``method`` names none, hold no record, or hold a failure
-            without a build for a dataset that has several.
+        PackError: The folders hold several methods and ``method`` names none, hold the board results and a
+            study or several studies and ``study`` names none, hold no record, or hold a failure without a
+            build for a dataset that has several.
     """
     read = []
     for path in sorted(Path(items).rglob(RECORD_FILE)):
         record = RunRecord.model_validate_json(path.read_text())
-        if method is None or record.item.method == method:
+        if (method is None or record.item.method == method) and (study is None or record.item.study == study):
             read.append((record, path.parent))
     methods = sorted({record.item.method for record, _ in read})
     if len(methods) != 1:
         raise PackError(f"{items} holds records of {methods or 'no method'}; an upload holds one method.")
+    studies = sorted({record.item.study for record, _ in read})
+    if len(studies) != 1:
+        named = ", ".join(f"the study {name}" if name else "the board" for name in studies)
+        raise PackError(
+            f"{items} holds records of {named}; an upload holds the board results of a method or one study of it."
+        )
     builds: dict[str, set[str]] = defaultdict(set)
     for record, _ in read:
         if record.item.fit_key:
@@ -271,6 +278,7 @@ def pack(
     out: str | Path,
     *,
     method: str | None = None,
+    study: str | None = None,
     certificate: str | Path | None = None,
     triage: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -283,6 +291,8 @@ def pack(
         items: The folder that holds the item folders: the ``items/`` of a run store, or a copy of it.
         out: An empty folder for the upload's files.
         method: The method to pack, when the folder holds several.
+        study: The study to pack, when the folder holds the board results and a study, or several studies; an
+            empty string is the board. The manifest states it, and the upload goes where it says.
         certificate: The certificate the method ran under; it is stored with the results.
         triage: The triage worklist of the run for this method version (``tabflow triage`` writes it); what
             was decided about each failure is stored with the results, where evaluation reads it.
@@ -292,13 +302,13 @@ def pack(
 
     Raises:
         PackError: A file is not the one its record states, two records name one attempt, the configs of a split
-            name other test rows, the certificate is of another method, the worklist is none, or ``out`` is not
-            empty.
+            name other test rows, the certificate is of another method, the worklist is none, ``out`` is not
+            empty, or the folder holds records of the board and of a study and ``study`` names none.
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
         raise PackError(f"{out} is not empty.")
-    found = find_items(Path(items), method)
+    found = find_items(Path(items), method, study)
     last: dict[tuple, _Item] = {}
     seen: set[tuple] = set()
     for item in found:
@@ -345,6 +355,7 @@ def pack(
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "method": packed,
+        "study": found[0].record.item.study,
         "certificate": None if certificate is None else _certificate(certificate, packed, out),
         "triage": None if triage is None else _triage(triage, out),
         "records": len(found),

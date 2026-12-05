@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from data_foundry.task import TaskRef
 
 from tabarena.run.environment import code_sha, lock_hash
-from tabarena.run.work import WorkBatch, WorkItem
+from tabarena.run.work import WorkBatch, WorkItem, check_study_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -40,6 +40,7 @@ def plan(
     splits: Callable[[TaskSpec], Sequence[tuple[int, int]]] | None = None,
     seed_replicates: Sequence[int] = (0,),
     study: dict | None = None,
+    study_name: str = "",
     on_demand_above_s: float | None = None,
     store: str | Path | None = None,
     certificates: Mapping[str, str] | None = None,
@@ -57,6 +58,9 @@ def plan(
         splits: The outer splits of a task to plan, as ``(repeat, fold)`` pairs; every split when ``None``.
         seed_replicates: 0 is the board; other values are seed studies.
         study: Changes to the methods' settings, the same for every item.
+        study_name: The name of the study the items belong to; empty for the board. A plan with ``study`` or with
+            a seed replicate other than 0 is a study and needs one: every item and its record state the name,
+            and the results are stored under it, beside the board results of the method.
         on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
         store: Where the release is read from; Data Foundry's default when ``None``.
         certificates: Per method, the key of the certificate it is planned under; every item of the method and
@@ -68,11 +72,24 @@ def plan(
 
     Raises:
         KeyError: A dataset is not in the release.
+        ValueError: The plan is a study and has no name, or the name cannot name a study.
     """
     from data_foundry.release import get_release
 
     from tabarena.method import method_entry
 
+    departs = [
+        what
+        for what, there in (("a study override", bool(study)), ("a seed replicate other than 0", any(seed_replicates)))
+        if there
+    ]
+    if departs and not study_name:
+        raise ValueError(
+            f"A plan with {' and '.join(departs)} is a study: give it a study_name. Its results are stored under "
+            "that name, beside the board results of the method and never in their place."
+        )
+    if study_name:
+        check_study_name(study_name)
     specs = {spec.name: spec for spec in get_release(release, store=store).tasks()}
     unknown = sorted(set(datasets or ()) - set(specs))
     if unknown:
@@ -88,7 +105,19 @@ def plan(
             task = TaskRef(name=name, release=release)
             key = (certificates or {}).get(method, "")
             items += [
-                WorkItem(method, config, task, repeat, fold, budget, replicate, preemptible, study, certificate=key)
+                WorkItem(
+                    method,
+                    config,
+                    task,
+                    repeat,
+                    fold,
+                    budget,
+                    replicate,
+                    preemptible,
+                    study,
+                    certificate=key,
+                    study_name=study_name,
+                )
                 for repeat, fold in pairs
                 for config in range(_n_configs(method, configs))
                 for replicate in seed_replicates

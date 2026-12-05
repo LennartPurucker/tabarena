@@ -206,7 +206,16 @@ def release(tmp: Path, monkeypatch, *, label_metric: bool = False) -> Path:
 
 
 def run(
-    tmp: Path, method: str, dataset: str, *, config: int = 0, fold: int = 0, attempt: int = 0, release: str = RELEASE
+    tmp: Path,
+    method: str,
+    dataset: str,
+    *,
+    config: int = 0,
+    fold: int = 0,
+    attempt: int = 0,
+    release: str = RELEASE,
+    seed_replicate: int = 0,
+    study_name: str = "",
 ):
     """Run one item into ``<tmp>/items``, the layout of a run store's item folders."""
     item = WorkItem(
@@ -216,7 +225,9 @@ def run(
         repeat=0,
         fold=fold,
         budget=Budget(fit_s=60.0, predict_s=60.0, setup_s=60.0),
+        seed_replicate=seed_replicate,
         attempt=attempt,
+        study_name=study_name,
     )
     record = run_item(item, env=RunEnv(out=tmp / "items", scratch=tmp / "scratch"))
     return item, record

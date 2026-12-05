@@ -117,6 +117,7 @@ class TabArenaV0pt2Context:
         datasets: Sequence[str] | None = None,
         upload: str | None = None,
         workers: int = 1,
+        seed_replicate: int = 0,
     ) -> pd.DataFrame:
         """The board entries of a method from its stored records, one row per entry and outer split.
 
@@ -134,6 +135,8 @@ class TabArenaV0pt2Context:
                 the scorer of its task a thousand times on the validated rows of a split, which takes minutes
                 on a split with a million rows, and that time is spent in numpy and scikit-learn, where threads
                 run side by side. The entries do not depend on the number.
+            seed_replicate: The seed replicate whose records make the entries: 0 on the board, another one in
+                the store of a seed study.
 
         Returns:
             The columns of :data:`tabarena.contexts.tabarena_v0pt2.tuning.COLUMNS`. Datasets without a record
@@ -146,11 +149,11 @@ class TabArenaV0pt2Context:
         from tabarena.store import RecordSource
 
         planned, specs = self.configs_of(method), self.specs()
-        ran = set(store.records(method, upload=upload, governs=True).dataset)
+        ran = set(store.records(method, upload=upload, governs=True, seed_replicate=seed_replicate).dataset)
 
         def of(spec: TaskSpec) -> list[pd.DataFrame]:
             source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
-            tuner = Tuner(source, specs, planned=planned)
+            tuner = Tuner(source, specs, planned=planned, seed_replicate=seed_replicate)
             found = [tuner.entries(k=planned)]
             if planned > 1:
                 by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
@@ -199,17 +202,66 @@ class TabArenaV0pt2Context:
         return pd.DataFrame(rows, columns=["dataset", "repeat", "outer_fold", "fold"])
 
     def state(
-        self, store: ResultStore, method: str, *, subset: str | Subset = "full", upload: str | None = None
+        self,
+        store: ResultStore,
+        method: str,
+        *,
+        subset: str | Subset = "full",
+        upload: str | None = None,
+        seed_replicate: int = 0,
     ) -> MethodState:
         """Where a method stands against its plan on a subset: complete, complete with exclusions, or incomplete.
 
         A method that ran on another release is partial when the plan holds datasets that its release does not:
-        :attr:`MethodState.lacks` names them, and they do not make it incomplete.
+        :attr:`MethodState.lacks` names them, and they do not make it incomplete. The records of seed replicate
+        0 are held against the plan; the store of a seed study holds other replicates.
         """
         from tabarena.contexts.tabarena_v0pt2.evaluation import method_state
 
-        planned = self.planned(method, subset)
-        return method_state(store, method, planned, upload=upload, specs=self.specs(), builds_of=self.builds_of)
+        return method_state(
+            store,
+            method,
+            self.planned(method, subset),
+            upload=upload,
+            specs=self.specs(),
+            builds_of=self.builds_of,
+            seed_replicate=seed_replicate,
+        )
+
+    def study(
+        self,
+        store: ResultStore,
+        name: str,
+        methods: Sequence[str],
+        *,
+        subset: str | Subset = "full",
+        seed_replicates: Sequence[int] = (0,),
+        workers: int = 1,
+    ) -> pd.DataFrame:
+        """The entries of some methods under a study, next to their board entries.
+
+        A study is a plan that departs from the arena (:meth:`plan` with a ``study_name``). Its results are in
+        no leaderboard. :func:`tabarena.contexts.tabarena_v0pt2.against_board` and
+        :func:`~tabarena.contexts.tabarena_v0pt2.seed_spread` make the two tables of a study from the rows.
+
+        Args:
+            store: The result store of the arena.
+            name: The name of the study.
+            methods: The methods.
+            subset: A subset of the arena, by name or as an object.
+            seed_replicates: The seed replicates of the study to read.
+            workers: The datasets of a method whose entries are computed at one time (:meth:`entries`).
+
+        Returns:
+            :data:`~tabarena.contexts.tabarena_v0pt2.studies.STUDY_COLUMNS`: the entry columns, then ``study``
+            (empty for the rows of the board) and ``seed_replicate``. A method without an upload on one side
+            has no rows of that side.
+        """
+        from tabarena.contexts.tabarena_v0pt2.studies import study_entries
+
+        return study_entries(
+            self, store, name, methods, subset=subset, seed_replicates=seed_replicates, workers=workers
+        )
 
     def evaluate(
         self,
@@ -270,6 +322,7 @@ class TabArenaV0pt2Context:
         configs: int | Mapping[str, int] | None = None,
         seed_replicates: Sequence[int] = (0,),
         study: dict | None = None,
+        study_name: str = "",
         on_demand_above_s: float | None = None,
         uncertified: str | None = None,
     ) -> WorkBatch:
@@ -284,16 +337,25 @@ class TabArenaV0pt2Context:
                 arena's count when ``None``.
             seed_replicates: 0 is the board; other values are seed studies.
             study: Changes to the methods' settings, the same for every item.
+            study_name: The name of the study. A plan with ``study``, with another ``budget`` than the arena's
+                or with a seed replicate other than 0 is a study and needs one. Its results are stored under the
+                name, beside the board results of the methods, and :meth:`study` reads them.
             on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
             uncertified: The reason to plan methods that have no certificate that holds. The batch records the
                 reason per method, and the records of such a method state no certificate.
 
         Raises:
             CertificateError: A method has no certificate that holds, and no reason was given.
+            ValueError: The plan is a study and has no name.
         """
         from tabarena.certify import why_no_certificate
         from tabarena.run import plan
 
+        if budget is not None and budget != self.policy and not study_name:
+            raise ValueError(
+                "A plan under another budget policy than the arena's is a study: give it a study_name. Its "
+                "results are stored under that name, beside the board results of the method."
+            )
         chosen = self.subset(subset)
         names = [spec.name for spec in self.tasks(chosen, datasets)]
         keys, without = {}, {}
@@ -321,6 +383,7 @@ class TabArenaV0pt2Context:
             splits=chosen.pairs,
             seed_replicates=seed_replicates,
             study=study,
+            study_name=study_name,
             on_demand_above_s=on_demand_above_s,
             store=self.store,
             certificates=keys,

@@ -93,7 +93,15 @@ class ResultStore:
     files. A file read from a remote store is kept in ``cache`` and held against the sha256 of the manifest.
     """
 
-    def __init__(self, root: str | Path | Any, arena: str, *, cache: str | Path | None = None, **options: Any):
+    def __init__(
+        self,
+        root: str | Path | Any,
+        arena: str,
+        *,
+        cache: str | Path | None = None,
+        study: str = "",
+        **options: Any,
+    ):
         """A store rooted at ``root``.
 
         Args:
@@ -101,9 +109,13 @@ class ResultStore:
                 :class:`~tabarena.store.r2.Bucket`.
             arena: The arena whose results are read.
             cache: Where files of a remote store are kept. The default is ``store/`` in the TabArena cache.
+            study: A study of the arena, by name. The store then reads the results of the study and nothing of
+                the board; without one it reads the board and nothing of a study.
             **options: Passed to the file system of a URL (an endpoint, credentials).
         """
-        self.arena = arena
+        self.board, self.study = arena, study
+        self.arena = layout.study_arena(arena, study)
+        self._made = (root, options)
         self._bucket = root if hasattr(root, "fetch") else None
         self.fs = self.root = None
         if self._bucket is None:
@@ -159,10 +171,27 @@ class ResultStore:
     def _ref(self, method: str, upload: str | None) -> layout.UploadRef:
         return self.live(method) if upload is None else layout.UploadRef(self.arena, method, upload)
 
+    def of_study(self, name: str) -> ResultStore:
+        """A store of one study of this arena on the same root and cache; an empty name gives the board."""
+        root, options = self._made
+        return ResultStore(root, self.board, cache=self.cache, study=name, **options)
+
     def manifest(self, ref: layout.UploadRef) -> dict[str, Any]:
-        """The manifest of an upload: its files with their sha256 and size."""
+        """The manifest of an upload: its files with their sha256 and size.
+
+        Raises:
+            VerificationError: The upload holds the results of a study and is kept with those of the board, or
+                the other way round.
+        """
         if ref not in self._manifests:
-            self._manifests[ref] = json.loads(self._fetch(ref.key(layout.MANIFEST_FILE)).read_text())
+            manifest = json.loads(self._fetch(ref.key(layout.MANIFEST_FILE)).read_text())
+            held = manifest.get("study") or ""
+            if held != self.study:
+                whose = {name: f"the study {name}" if name else "the board" for name in (held, self.study)}
+                raise VerificationError(
+                    f"{ref.prefix} holds results of {whose[held]} and is kept with those of {whose[self.study]}."
+                )
+            self._manifests[ref] = manifest
         return self._manifests[ref]
 
     def certificate(self, method: str, *, upload: str | None = None) -> Certificate | None:

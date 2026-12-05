@@ -321,6 +321,7 @@ def record_failure(
             fold=item.fold,
             seed_replicate=item.seed_replicate,
             attempt=item.attempt,
+            study=item.study_name,
         ),
         method=MethodRef(model_type=item.method),
         pipeline={},

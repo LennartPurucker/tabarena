@@ -44,10 +44,13 @@ if TYPE_CHECKING:
 
 
 def _pack(args: argparse.Namespace) -> int:
-    manifest = pack(args.items, args.out, method=args.method, certificate=args.certificate, triage=args.triage)
+    manifest = pack(
+        args.items, args.out, method=args.method, study=args.study, certificate=args.certificate, triage=args.triage
+    )
     size = sum(file["bytes"] for file in manifest["files"].values())
+    of = f" in the study {manifest['study']}" if manifest["study"] else ""
     print(
-        f"{manifest['method']}: {manifest['records']:,} records of {manifest['items']:,} items "
+        f"{manifest['method']}{of}: {manifest['records']:,} records of {manifest['items']:,} items "
         f"({manifest['ok']:,} ok) packed into {len(manifest['files']):,} files, {size:,} bytes, in {args.out}."
     )
     print(f"certificate: {manifest['certificate'] or 'none'}")
@@ -71,21 +74,22 @@ def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
         print("--backup names a second bucket; an upload into a folder has no second copy.", file=sys.stderr)
         return 2
     target = args.root or args.bucket
-    resume = None if args.resume is None else layout.UploadRef(args.arena, args.method, args.resume)
+    study = manifest.get("study") or ""
+    arena = layout.study_arena(args.arena, study)
+    whose = f"the study {study} of {args.method}" if study else args.method
+    resume = None if args.resume is None else layout.UploadRef(arena, args.method, args.resume)
     if args.dry_run:
         by_tier: dict[str, list[int]] = {}
         for name, file in manifest["files"].items():
             by_tier.setdefault(name.split("/")[0], []).append(file["bytes"])
-        where = f"{layout.ARTIFACTS}/{args.arena}/{args.method}/" + (
-            "<new upload id>" if resume is None else resume.upload
-        )
+        where = f"{layout.ARTIFACTS}/{arena}/{args.method}/" + ("<new upload id>" if resume is None else resume.upload)
         print(f"dry run: {len(manifest['files']) + 1:,} keys would be written once under {target}/{where}/")
         for tier, sizes in sorted(by_tier.items()):
             copy = " (second copy in the backup bucket)" if args.backup and tier in layout.SMALL_TIERS else ""
             print(f"  {tier:<9} {len(sizes):>6,} files {sum(sizes):>15,} bytes{copy}")
         if args.references:
             print(f"the reference files below {args.references} would be written where the bucket has none.")
-        print(f"then {layout.current_key(args.arena, args.method)} would name the upload. Pass --no-dry-run to write.")
+        print(f"then {layout.current_key(arena, args.method)} would name the upload. Pass --no-dry-run to write.")
         return 0
     bucket = folder_bucket(args.root) if args.root else bucket_of(args.bucket)
     backup = None if args.backup is None else bucket_of(args.backup)
@@ -93,13 +97,13 @@ def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int
         count = upload_references(bucket, args.references, backup=backup)
         print(f"{count:,} reference files are in {target}.")
     ref = upload(args.run, arena=args.arena, method=args.method, bucket=bucket, backup=backup, resume=resume)
-    print(f"uploaded and checked: {target}/{ref.prefix}/ is the live upload of {args.method} (not verified).")
+    print(f"uploaded and checked: {target}/{ref.prefix}/ is the live upload of {whose} (not verified).")
     return 0
 
 
 def _verify(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int:
     root = bucket_of(args.bucket) if args.bucket else args.root
-    store = ResultStore(root, args.arena, cache=args.cache)
+    store = ResultStore(root, args.arena, cache=args.cache, study=args.study)
     rows = store.records(args.method, upload=args.upload, governs=True, status="ok")
     failed = 0
     for row in rows.itertuples():
@@ -125,7 +129,7 @@ def _rescore(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> in
     from data_foundry.release import get_release
 
     root = bucket_of(args.bucket) if args.bucket else args.root
-    store = ResultStore(root, args.arena, cache=args.cache)
+    store = ResultStore(root, args.arena, cache=args.cache, study=args.study)
     specs = {spec.name: spec for spec in get_release(args.release).tasks()}
     try:
         done = rescore_upload(store, args.method, specs, args.release, args.out, upload=args.upload)
@@ -175,6 +179,7 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--items", required=True, help="The folder that holds the item folders of the method.")
     cmd.add_argument("--out", required=True, help="An empty folder for the upload's files.")
     cmd.add_argument("--method", help="The method, when the folder holds several.")
+    cmd.add_argument("--study", help="The study, when the folder holds the board results and a study; '' is the board.")
     cmd.add_argument("--certificate", help="The certificate file the method ran under; stored with the results.")
     cmd.add_argument("--triage", help="The triage worklist of the run for this method; stored with the results.")
 
@@ -201,6 +206,7 @@ def _parser() -> argparse.ArgumentParser:
     where.add_argument("--bucket", help="The results bucket, reached with the R2 variables of the environment.")
     cmd.add_argument("--arena", required=True)
     cmd.add_argument("--method", required=True)
+    cmd.add_argument("--study", default="", help="A study of the arena; the board by default.")
     cmd.add_argument("--upload", help="An upload id; the live upload by default.")
     cmd.add_argument("--against", choices=("reference", "container"), default="reference")
     cmd.add_argument("--cache", help="Where files of a remote store are kept.")
@@ -213,6 +219,7 @@ def _parser() -> argparse.ArgumentParser:
     cmd.add_argument("--method", required=True)
     cmd.add_argument("--release", required=True, help="The release whose scorer is used, as <line>@<version>.")
     cmd.add_argument("--out", required=True, help="A folder for the score files; they go below rescored/ in it.")
+    cmd.add_argument("--study", default="", help="A study of the arena; the board by default.")
     cmd.add_argument("--upload", help="An upload id; the live upload by default.")
     cmd.add_argument("--cache", help="Where files of a remote store are kept.")
 

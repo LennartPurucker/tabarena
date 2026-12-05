@@ -56,10 +56,18 @@ def test_a_plan_can_be_narrowed_and_names_what_it_cannot_plan(release):
         splits=lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]],
         seed_replicates=(0, 1),
         study={"calibration": None},
+        study_name="narrow",
     )
 
     assert [(i.config, i.seed_replicate, i.fold) for i in first.items] == [(0, 0, 0), (0, 1, 0), (1, 0, 0), (1, 1, 0)]
     assert all(item.study == {"calibration": None} and item.preemptible for item in first.items)
+    assert {item.study_name for item in first.items} == {"narrow"}
+    assert {item.study_name for item in plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["small"]).items} == {""}
+    for departure in ({"seed_replicates": (0, 1)}, {"study": {"calibration": None}}):
+        with pytest.raises(ValueError, match="is a study: give it a study_name"):
+            plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["small"], **departure)
+    with pytest.raises(ValueError, match="cannot name a study"):
+        plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["small"], study_name="Not a name")
     with pytest.raises(KeyError, match="has no task"):
         plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["other"])
     register_method(MethodEntry("Generated", ToySystem, lambda position: {"folds": 3 + position}), replace=True)

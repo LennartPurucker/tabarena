@@ -36,10 +36,12 @@ def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
             subset=args.subset,
             datasets=args.dataset or None,
             configs=args.configs,
+            seed_replicates=args.seed_replicate or (0,),
+            study_name=args.study,
             on_demand_above_s=args.on_demand_above_s,
             uncertified=args.uncertified,
         )
-    except CertificateError as error:
+    except (CertificateError, ValueError) as error:  # no certificate, or a study without a name
         print(error, file=sys.stderr)
         return None
 
@@ -64,6 +66,8 @@ def _plan(args: argparse.Namespace) -> int:
             configs=args.configs,
             datasets=args.dataset or None,
             splits=None if args.splits == "all" else first,
+            seed_replicates=args.seed_replicate or (0,),
+            study_name=args.study,
             on_demand_above_s=args.on_demand_above_s,
         )
     RunStore.open(args.store).save_batch(batch)
@@ -202,6 +206,15 @@ def parser() -> argparse.ArgumentParser:
         "--arena", choices=ARENAS, help="plan as this arena does: its budgets, config count and certificate gate"
     )
     sub.add_argument("--subset", default="full", help="with --arena: a subset of the arena")
+    sub.add_argument(
+        "--seed-replicate",
+        type=int,
+        action="append",
+        help="a seed replicate; repeat for more. 0, the board, when absent",
+    )
+    sub.add_argument(
+        "--study", default="", help="the name of a study; a plan with a seed replicate other than 0 needs one"
+    )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")
     sub.add_argument("--budget-b", type=float)

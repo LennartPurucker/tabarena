@@ -16,6 +16,9 @@ pointers/<arena>/<method>/<stamp>.json      the history of what was live
 reference/<release>/<dataset>/<fit_key>/r<r>_f<f>.parquet           labels and role columns of a split
 current/<arena>/<method>.json               the one key that is overwritten: which upload is live
 ```
+
+The results of a study are stored like those of an arena of its own: every ``<arena>`` above is
+``<arena>.study/<study>`` for them (:func:`study_arena`). No key of a study is a key of the board.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ from dataclasses import dataclass
 ARTIFACTS, RESCORED, POINTERS, REFERENCE, CURRENT = "artifacts", "rescored", "pointers", "reference", "current"
 WRITE_ONCE = (ARTIFACTS, RESCORED, POINTERS, REFERENCE)
 """The prefixes whose keys are written once and never changed; a bucket lock covers them."""
+STUDY_MARK = ".study"
+"""What follows the name of an arena in the keys of its studies."""
 MANIFEST_FILE = "manifest.json"
 CERTIFICATE_FILE = "certificate.json"
 TRIAGE_FILE = "triage.json"
@@ -84,6 +89,21 @@ def info_file(dataset: str, fit_key: str, repeat: int, fold: int) -> str:
 def reference_key(release: str, dataset: str, fit_key: str, repeat: int, fold: int) -> str:
     """The key of the labels and role columns of one split of a release."""
     return f"{REFERENCE}/{release}/{dataset}/{fit_key}/{split_name(repeat, fold)}.parquet"
+
+
+def study_arena(arena: str, study: str = "") -> str:
+    """The arena part of the keys of a study's results; the arena itself for the board.
+
+    A study is a plan that departs from the arena: other settings of a method, another budget policy, other
+    seeds. Its uploads, pointers and score files are kept under ``<arena>.study/<study>``, so an upload of a
+    study is never the live upload of the method on the board.
+
+    Raises:
+        ValueError: ``arena`` is such a key already.
+    """
+    if arena.endswith(STUDY_MARK) or f"{STUDY_MARK}/" in arena:
+        raise ValueError(f"{arena!r} is the key of a study; name the arena and the study apart.")
+    return f"{arena}{STUDY_MARK}/{study}" if study else arena
 
 
 def current_key(arena: str, method: str) -> str:

@@ -89,6 +89,14 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
     assert (len(study.items), {item.certificate for item in study.items}) == (3, {""})
     assert study.uncertified == {"ToySystem": "a smoke run (it has no certificate)"}
 
+    seeds = [*arena, "--uncertified", "a smoke run", "--seed-replicate", "1"]
+    assert main([*seeds, "--store", str(tmp_path / "unnamed")]) == 2
+    assert "is a study: give it a study_name" in capsys.readouterr().err
+    assert main([*seeds, "--study", "seeds", "--store", str(tmp_path / "seeds")]) == 0
+    capsys.readouterr()
+    planned = RunStore.open(tmp_path / "seeds").batch().items
+    assert {(item.seed_replicate, item.study_name) for item in planned} == {(1, "seeds")}
+
     key = _certify("ToySystem")
     assert main([*arena, "--store", str(tmp_path / "run")]) == 0
     planned = RunStore.open(tmp_path / "run").batch()

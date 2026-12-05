@@ -67,7 +67,7 @@ def test_an_item_runs_and_its_record_states_what_happened(tmp_path, problem):
     train = split.train()
     assert record.item.model_dump() == {
         "method": "ToySystem", "method_version": "", "config": 0, "dataset": "toy", "fit_key": task.fit_key,
-        "repeat": 0, "fold": 1, "seed_replicate": 0, "attempt": 0,
+        "repeat": 0, "fold": 1, "seed_replicate": 0, "attempt": 0, "study": "",
     }  # fmt: skip
     assert record.seeds == Seeds.derive(task.seed, 0, 1, 0)
     assert record.pipeline == ToySystem.settings.pipeline.refs()
@@ -112,6 +112,17 @@ def test_the_record_holds_the_memory_a_method_estimated_for_its_fit(tmp_path):
     assert record.status == "ok"
     assert record.resources.memory_estimate_gb == 1.5
     assert record.resources.gpu_memory_estimate_gb is None
+
+
+def test_a_record_states_the_study_of_its_item(tmp_path):
+    task, env = toy_task(tmp_path), toy_env(tmp_path)
+    item = toy_item(task, seed_replicate=1, study_name="seeds")
+    assert run_item(item, env=env).item.study == "seeds"
+    lost = dataclasses.replace(item, attempt=1)
+    record_failure(lost, "preempted", -15, "the node went away", store=env.out)
+    assert read_record(env.item_dir(lost.method, lost.key)).item.study == "seeds"
+    with pytest.raises(ValueError, match="cannot name a study"):
+        toy_item(task, study_name="../other")
 
 
 class SpySplit:

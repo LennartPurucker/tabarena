@@ -283,9 +283,12 @@ def upload(
     The manifest goes last, so a prefix with a manifest is complete. The pointer is written after the bucket's
     copy was held against the manifest, and it starts as not verified.
 
+    The results of a study go under the keys of the study (:func:`tabarena.store.layout.study_arena`). The
+    manifest decides that and the caller cannot: a study never becomes the live upload of a method on the board.
+
     Args:
         run_dir: The folder :func:`tabarena.store.pack` wrote.
-        arena: The arena the results belong to.
+        arena: The arena the results belong to; for a study too, the name of the arena alone.
         method: The method; it has to be the method of the manifest.
         bucket: The results bucket.
         backup: The bucket of the second copy of the small tiers; no second copy when ``None``.
@@ -301,9 +304,10 @@ def upload(
     manifest = read_manifest(run_dir)
     if manifest["method"] != method:
         raise ValueError(f"{run_dir} holds results of {manifest['method']}, not of {method}.")
-    ref = layout.UploadRef.new(arena, method, now=now) if resume is None else resume
-    if (ref.arena, ref.method) != (arena, method):
-        raise ValueError(f"the upload to resume is {ref.arena}/{ref.method}, not {arena}/{method}.")
+    held = layout.study_arena(arena, manifest.get("study") or "")
+    ref = layout.UploadRef.new(held, method, now=now) if resume is None else resume
+    if (ref.arena, ref.method) != (held, method):
+        raise ValueError(f"the upload to resume is {ref.arena}/{ref.method}, not {held}/{method}.")
     for file in [*manifest["files"], layout.MANIFEST_FILE]:
         put_same_or_absent(bucket, ref.key(file), run_dir / file)
     verify_remote(bucket, ref, run_dir)

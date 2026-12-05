@@ -310,6 +310,7 @@ class Recorder:
             fold=item.fold,
             seed_replicate=item.seed_replicate,
             attempt=item.attempt,
+            study=item.study_name,
         )
 
     def _settings_dict(self) -> dict:

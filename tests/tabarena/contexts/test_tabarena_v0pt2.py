@@ -56,14 +56,18 @@ def test_a_plan_has_the_budgets_and_the_config_count_of_the_arena(context):
     assert sorted(item.config for item in pilot.items) == list(range(N_CONFIGS))
     assert {(item.repeat, item.fold) for item in pilot.items} == {(0, 0)}
 
-    study = context.plan(
-        ["ToySystem"],
-        subset=Subset("one", tasks=lambda spec: spec.name == "toy_multi"),
-        budget=BudgetPolicy(a=1.0, b=1.0, fit_min_s=60.0, fit_max_s=60.0),
-        configs=1,
-        uncertified="a test",
-    )
+    short = {
+        "subset": Subset("one", tasks=lambda spec: spec.name == "toy_multi"),
+        "budget": BudgetPolicy(a=1.0, b=1.0, fit_min_s=60.0, fit_max_s=60.0),
+        "configs": 1,
+        "uncertified": "a test",
+    }
+    with pytest.raises(ValueError, match="another budget policy than the arena's is a study"):
+        context.plan(["ToySystem"], **short)
+    study = context.plan(["ToySystem"], **short, study_name="short")
     assert {(item.task.name, item.budget.predict_s) for item in study.items} == {("toy_multi", 60.0)}
+    assert {item.study_name for item in study.items} == {"short"}
+    assert {item.study_name for item in pilot.items} == {""}
 
 
 def test_a_method_without_a_certificate_is_planned_only_with_a_reason_that_the_batch_keeps(context, tmp_path):

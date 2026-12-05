@@ -68,6 +68,8 @@ class ItemKey(_Model):
     fold: int
     seed_replicate: int = 0
     attempt: int = 0
+    study: str = ""
+    """The study the item ran under, by name; empty for an item of the board."""
 
 
 class MethodRef(_Model):

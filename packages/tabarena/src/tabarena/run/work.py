@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,23 @@ from data_foundry.task import TaskRef
 from tabarena.run.budget import Budget
 
 BATCH_SCHEMA = 1
+STUDY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+"""What can name a study: one segment of a key of the results bucket."""
+
+
+def check_study_name(name: str) -> str:
+    """``name``, when it can name a study.
+
+    Raises:
+        ValueError: The name is not made of lower-case letters, digits, dots, hyphens and underscores, does not
+            start with a letter or a digit, or has more than 64 characters.
+    """
+    if not STUDY_NAME.fullmatch(name):
+        raise ValueError(
+            f"{name!r} cannot name a study: a name is lower-case letters, digits, dots, hyphens and underscores, "
+            "starts with a letter or a digit, and has 64 characters at most."
+        )
+    return name
 
 
 @dataclass(frozen=True)
@@ -40,6 +58,13 @@ class WorkItem:
     attempt: int = 0
     certificate: str = ""
     """The key of the certificate the method was planned under; empty for a method planned without one."""
+    study_name: str = ""
+    """The study the item belongs to; empty for an item of the board. A study's results are stored under its name."""
+
+    def __post_init__(self) -> None:
+        """A study name can be a segment of a key."""
+        if self.study_name:
+            check_study_name(self.study_name)
 
     @property
     def key(self) -> str:

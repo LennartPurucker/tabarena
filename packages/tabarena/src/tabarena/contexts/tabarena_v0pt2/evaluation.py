@@ -111,6 +111,7 @@ def method_state(
     upload: str | None = None,
     specs: Mapping[str, TaskSpec] | None = None,
     builds_of: Callable[[str], Mapping[str, str]] | None = None,
+    seed_replicate: int = 0,
 ) -> MethodState:
     """The state of a method: its governing records against the planned items and its triage worklist.
 
@@ -126,11 +127,12 @@ def method_state(
             ``specs``, a planned dataset whose build none of the releases the upload ran on holds does not count
             against the method (:attr:`MethodState.lacks`), as long as one planned item has a record. A method
             that ran on the release of ``specs`` lacks nothing: every missing item counts.
+        seed_replicate: The seed replicate whose records are held against the plan; 0 on the board.
     """
     key = ["dataset", "repeat", "fold", "config"]
     stale, left, lacks = 0, None, ()
     try:
-        records = store.records(method, upload=upload, governs=True, seed_replicate=0)
+        records = store.records(method, upload=upload, governs=True, seed_replicate=seed_replicate)
         decided = {entry["signature"]: entry for entry in store.triage(method, upload=upload) if signed_off(entry)}
     except FileNotFoundError:  # the arena has no upload of the method
         records, decided = pd.DataFrame(columns=[*key, "status", "signature"]), {}
