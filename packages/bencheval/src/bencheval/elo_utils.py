@@ -85,11 +85,29 @@ class EloHelper:
         task_col: str = "task",
         error_col: str = "metric_error",
         split_col: str | None = None,
+        tie_tol: float = 0.0,
+        solver_tol: float | None = None,
     ):
+        """Elo from results or from battles.
+
+        Args:
+            method_col: The column that names the method.
+            task_col: The column that names the task.
+            error_col: The error column; lower is better.
+            split_col: The column that tells the runs of one task apart; battles are paired within a task and
+                split, and every task has a total weight of 1 however many splits it has.
+            tie_tol: Two errors tie when they differ by at most this share of the larger one. 0 ties only
+                equal errors.
+            solver_tol: The tolerance of the fit on battles. :func:`elo_solver_tol` when ``None``.
+        """
+        if tie_tol < 0 or tie_tol >= 1:
+            raise ValueError(f"tie_tol is a share of the larger error in [0, 1), not {tie_tol}.")
         self.method_col = method_col
         self.task_col = task_col
         self.error_col = error_col
         self.split_col = split_col
+        self.tie_tol = float(tie_tol)
+        self.solver_tol = solver_tol
 
         self.method_1 = f"{self.method_col}_1"
         self.method_2 = f"{self.method_col}_2"
@@ -133,8 +151,7 @@ class EloHelper:
         if len(wide) < 2:
             raise ValueError(f"The rank path needs at least two methods to compare, got {len(wide)}.")
 
-        n_methods = len(wide)
-        wins_per_unit = n_methods - wide.rank(axis=0, method="average", ascending=True).to_numpy()
+        wins_per_unit = self._wins_per_unit(wide)
 
         units = wide.columns
         tasks = units.to_numpy() if self.split_col is None else units.get_level_values(self.task_col).to_numpy()
@@ -146,6 +163,31 @@ class EloHelper:
         unit_to_task = np.zeros((len(task_of_unit), n_tasks))
         unit_to_task[np.arange(len(task_of_unit)), task_of_unit] = 1.0
         return wide.index, (wins_per_unit * weights) @ unit_to_task
+
+    def _wins_per_unit(self, wide: pd.DataFrame) -> np.ndarray:
+        """The games each method wins on each unit, with half a game per tie; shape ``(n_methods, n_units)``.
+
+        Without a tie tolerance this is ``n_methods - rank`` with averaged ranks. With one, the methods a
+        method ties with are those within the tolerance of its error, which is no longer a ranking: A can tie
+        with B and B with C while A beats C. The count is then taken per method from the sorted errors.
+        """
+        n_methods = len(wide)
+        if self.tie_tol == 0:
+            return n_methods - wide.rank(axis=0, method="average", ascending=True).to_numpy()
+        errors = wide.to_numpy(dtype=float)
+        wins = np.empty_like(errors)
+        for unit in range(errors.shape[1]):
+            column = errors[:, unit]
+            ordered = np.sort(column)
+            # the errors that tie with e are those in [e * (1 - tol), e / (1 - tol)]
+            not_worse = np.searchsorted(ordered, column / (1 - self.tie_tol), side="right")
+            better = np.searchsorted(ordered, column * (1 - self.tie_tol), side="left")
+            wins[:, unit] = (n_methods - not_worse) + 0.5 * (not_worse - better - 1)
+        return wins
+
+    def _solver_tol(self) -> float:
+        """The tolerance of the fit on battles: the one given, or :func:`elo_solver_tol`."""
+        return elo_solver_tol() if self.solver_tol is None else self.solver_tol
 
     def can_compute_elo_from_ranks(self, results_per_task: pd.DataFrame) -> bool:
         """Whether the rank path applies: at least two methods, no duplicate or missing units."""
@@ -278,7 +320,7 @@ class EloHelper:
                     f"comparison to fit."
                 )
 
-            lr = LogisticRegression(fit_intercept=False, max_iter=max_iter, C=1e6, tol=elo_solver_tol())
+            lr = LogisticRegression(fit_intercept=False, max_iter=max_iter, C=1e6, tol=self._solver_tol())
             lr.fit(X, Y, sample_weight=sample_weight)
             coef = lr.coef_[0]
             # map coef -> ELO
@@ -322,7 +364,7 @@ class EloHelper:
                     models=models,
                 )
             else:
-                lr = LogisticRegression(fit_intercept=False, max_iter=max_iter, C=1e6, tol=elo_solver_tol())
+                lr = LogisticRegression(fit_intercept=False, max_iter=max_iter, C=1e6, tol=self._solver_tol())
                 lr.fit(X, Y, sample_weight=sample_weight)
                 elo_scores = SCALE * lr.coef_[0] + INIT_RATING
 
@@ -502,6 +544,11 @@ class EloHelper:
         return df[df.median().sort_values(ascending=False).index]
 
     def calc_battle_outcome(self, error_1: float, error_2: float) -> str:
+        """Who wins a battle: ``"1"``, ``"2"`` or ``"tie"``. The lower error wins, and two errors within the tie
+        tolerance of each other tie.
+        """
+        if self.tie_tol > 0 and abs(error_1 - error_2) <= self.tie_tol * max(abs(error_1), abs(error_2)):
+            return "tie"
         if error_1 < error_2:
             winner = "1"
         elif error_1 > error_2:
@@ -1165,7 +1212,7 @@ class EloHelper:
             X_fit, Y_fit, sw_fit = X2, Y2, sw
 
         # Fit LR on the fixed design with per-draw weights
-        lr = LogisticRegression(fit_intercept=False, C=1e6, solver=solver, max_iter=max_iter, tol=elo_solver_tol())
+        lr = LogisticRegression(fit_intercept=False, C=1e6, solver=solver, max_iter=max_iter, tol=self._solver_tol())
         lr.fit(X_fit, Y_fit, sample_weight=sw_fit)
 
         # Map coefficients -> ELO

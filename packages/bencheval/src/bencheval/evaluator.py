@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -14,6 +15,7 @@ from ._validation import ResultsValidationMixin
 from .elo_utils import EloHelper, use_fast_elo
 from .mean_utils import compute_weighted_mean_by_task
 from .metrics import improvability_per_task, rank_per_task, rescaled_loss_per_task
+from .schema import check_datasets, mixed_metrics
 from .winrate_utils import compute_winrate, compute_winrate_matrix
 
 if TYPE_CHECKING:
@@ -330,6 +332,8 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         elo_kwargs: dict | None = None,
         sort_by: str | list[str] | None = "rank",
         metrics: Sequence[str | LeaderboardMetric] | None = None,
+        datasets: pd.DataFrame | None = None,
+        metric_col: str = "metric",
     ):
         """Build a per-method leaderboard.
 
@@ -354,6 +358,11 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         Their columns are emitted after the built-in ones, in the order passed. With no
         metric keys next to them, the ``include_*`` flags still select the built-ins, so
         ``metrics=[LeaderboardMetric(...)]`` adds a column to the default leaderboard.
+
+        ``datasets`` is a frame with one row per task. When its ``metric_col`` column names more
+        than one metric among the tasks of ``data``, the result's ``attrs["mixed_metrics"]`` lists
+        them, and a leaderboard with the mean error (``include_error``) warns, because that mean
+        adds numbers of different units. The other columns compare methods within a task.
         """
         if elo_kwargs is None:
             elo_kwargs = {}
@@ -378,6 +387,20 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         )
 
         self.verify_data(data=data)
+        metrics_of_tasks = None
+        if datasets is not None:
+            check_datasets(datasets, task=self.task_col, results=data)
+            metrics_of_tasks = mixed_metrics(
+                datasets, task=self.task_col, metric=metric_col, tasks=data[self.task_col].unique()
+            )
+            if metrics_of_tasks and include_error:
+                warnings.warn(
+                    f"The mean of {self.error_col!r} averages the errors of {len(metrics_of_tasks)} metrics "
+                    f"({', '.join(metrics_of_tasks)}), which have different units. Compare methods by rank, "
+                    "win rate, Elo or improvability, or build one leaderboard per metric.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         # average_seeds=True averages each method's per-task error across seeds first;
         # otherwise metrics are computed per seed and averaged afterwards.
@@ -423,6 +446,8 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         if "improvability" not in enabled:
             results = results.drop(columns=[IMPROVABILITY])
         results.index.name = self.method_col
+        if metrics_of_tasks is not None:
+            results.attrs["mixed_metrics"] = metrics_of_tasks
 
         return results
 
@@ -590,6 +615,10 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         use_bootstrap_median_for_quantiles: bool = False,
         clip_negative_ci: bool = True,
         post_calibrate: bool = True,
+        solver: Literal["auto", "ranks", "battles"] = "auto",
+        solver_tol: float | None = None,
+        tie_tol: float = 0.0,
+        bootstrap_seed: int = 0,
     ) -> pd.DataFrame:
         """Compute Elo ratings for methods evaluated across multiple tasks.
 
@@ -635,6 +664,20 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
             After determining the 95% CI, the returned `elo` will be adjusted
             so that the `calibration_framework` has an elo of `calibration_elo`.
             This makes the 95% CI +/- independent of the calibration_framework.
+        solver
+            How the Bradley-Terry model is fitted. ``"ranks"`` reads each method's win total off its per-task
+            ranks, which needs every method on every task and is linear in the number of methods.
+            ``"battles"`` builds the table of pairwise battles and fits a logistic regression on it.
+            ``"auto"`` takes the ranks when the results allow it. Both give the same ratings on complete
+            results. The environment variables ``TABARENA_DISABLE_FAST_ELO`` and
+            ``TABARENA_LEGACY_ELO_SOLVER_TOL`` turn ``"auto"`` into ``"battles"``.
+        solver_tol
+            The tolerance of the fit on battles. ``None`` takes :func:`bencheval.elo_utils.elo_solver_tol`.
+            A value given here makes ``"auto"`` fit on battles, so that the value is the one that is used.
+        tie_tol
+            Two errors tie when they differ by at most this share of the larger one. 0 ties only equal errors.
+        bootstrap_seed
+            The seed of the task resampling.
 
         Returns:
         -------
@@ -668,11 +711,22 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
             calibration_elo = INIT_RATING
 
         elo_helper = EloHelper(
-            method_col=self.method_col, task_col=self.task_col, error_col=self.error_col, split_col=split_col
+            method_col=self.method_col,
+            task_col=self.task_col,
+            error_col=self.error_col,
+            split_col=split_col,
+            tie_tol=tie_tol,
+            solver_tol=solver_tol,
         )
         # The rank path covers both the single fit and the bootstrap, so when it applies no battle
         # table is built at all.
-        use_rank_path = use_fast_elo() and elo_helper.can_compute_elo_from_ranks(results_per_task)
+        if solver == "auto":
+            by_default = solver_tol is None and use_fast_elo()
+            use_rank_path = by_default and elo_helper.can_compute_elo_from_ranks(results_per_task)
+        elif solver in ("ranks", "battles"):
+            use_rank_path = solver == "ranks"
+        else:
+            raise ValueError(f"solver is 'auto', 'ranks' or 'battles', not {solver!r}.")
         needs_bootstrap = use_bootstrap_median or (include_quantiles and BOOTSTRAP_ROUNDS > 1)
 
         battles = None if use_rank_path else elo_helper.convert_results_to_battles(results_df=results_per_task)
@@ -725,6 +779,7 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
                 BOOTSTRAP_ROUNDS=BOOTSTRAP_ROUNDS,
                 SCALE=SCALE,
                 show_process=False,
+                seed=bootstrap_seed,
             )
             bootstrap_median = bootstrap_elo_lu.quantile(0.5)
 

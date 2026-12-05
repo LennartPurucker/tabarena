@@ -240,6 +240,27 @@ def check_datasets(
     _check_covers(datasets, name, task, results)
 
 
+def mixed_metrics(
+    datasets: pd.DataFrame, *, task: str = "task", metric: str = "metric", tasks: Sequence | None = None
+) -> list[str]:
+    """The metrics of the tasks when they have more than one, sorted; an empty list for one metric.
+
+    A mean error over tasks with different metrics adds numbers of different units. Ranks, win rates, Elo and
+    improvability compare methods within a task and are not affected.
+
+    Args:
+        datasets: The datasets frame.
+        task: The task column.
+        metric: The column that names the metric of a task; without it the answer is an empty list.
+        tasks: The tasks to look at; every task of ``datasets`` when ``None``.
+    """
+    if metric not in datasets.columns:
+        return []
+    rows = datasets if tasks is None else datasets[datasets[task].isin(list(tasks))]
+    seen = sorted(rows[metric].dropna().astype(str).unique())
+    return seen if len(seen) > 1 else []
+
+
 def check_methods(
     methods: pd.DataFrame, *, method: str = "method", results: pd.DataFrame | None = None, name: str = "methods"
 ) -> None:
