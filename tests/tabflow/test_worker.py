@@ -174,7 +174,10 @@ def test_what_a_worker_knows_about_itself_and_its_methods(flow, monkeypatch):
     assert profile["cpus"] >= 1
 
     monkeypatch.delenv("SKYPILOT_TASK_ID", raising=False)
-    monkeypatch.setenv("SLURM_JOB_ID", "41")
+    monkeypatch.delenv("SLURM_ARRAY_JOB_ID", raising=False)
+    monkeypatch.setenv("SLURM_JOB_ID", "48")
+    assert worker_id() == "slurm-48"
+    monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "41")  # an array task has a job id of its own; the array's id names it
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "7")
     assert worker_id() == "slurm-41_7"
     monkeypatch.setenv("SKYPILOT_TASK_ID", "sky-managed-1_job_2-0")

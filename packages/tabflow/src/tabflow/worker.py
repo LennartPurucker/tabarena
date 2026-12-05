@@ -60,8 +60,10 @@ def worker_id() -> str:
     env = os.environ
     if env.get("SKYPILOT_TASK_ID"):
         return env["SKYPILOT_TASK_ID"]
+    if env.get("SLURM_ARRAY_JOB_ID"):
+        return f"slurm-{env['SLURM_ARRAY_JOB_ID']}_{env.get('SLURM_ARRAY_TASK_ID', '0')}"
     if env.get("SLURM_JOB_ID"):
-        return "slurm-" + "_".join(env[name] for name in ("SLURM_JOB_ID", "SLURM_ARRAY_TASK_ID") if env.get(name))
+        return f"slurm-{env['SLURM_JOB_ID']}"
     return f"{socket.gethostname()}-{os.getpid()}"
 
 
