@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pandas as pd
 
+from bencheval.metrics import rank_per_task
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
@@ -71,7 +73,7 @@ def per_split_ranks(results_per_split: pd.DataFrame) -> pd.DataFrame:
     ``results_per_split.csv`` that ``compare`` writes to its ``output_dir``.
     """
     out = results_per_split[["dataset", "fold", "method", "metric_error"]].copy()
-    out["rank"] = out.groupby(["dataset", "fold"])["metric_error"].rank(method="average")
+    out["rank"] = rank_per_task(out, ["dataset", "fold"])
     return out
 
 

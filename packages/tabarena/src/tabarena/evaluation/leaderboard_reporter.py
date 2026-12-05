@@ -16,6 +16,7 @@ import pandas as pd
 from autogluon.common.savers import save_pd
 
 from bencheval.evaluator import BenchmarkEvaluator
+from bencheval.metrics import normalized_error_per_task
 from tabarena.benchmark.task.metadata import TaskMetadataCollection, default_task_metadata_collection
 from tabarena.evaluation.framework_naming import (
     get_f_map_suffix_plots,
@@ -27,7 +28,6 @@ from tabarena.plot.interactive.pareto_explorer import build_pareto_explorer_html
 from tabarena.plot.interactive.winrate_explorer import build_winrate_explorer_html
 from tabarena.plot.plot_ens_weights import create_heatmap
 from tabarena.plot.plot_pareto_focus import plot_pareto_focus
-from tabarena.utils.normalized_scorer import NormalizedScorer
 from tabarena.website.website_format import (
     api_display_names,
     get_model_family,
@@ -228,35 +228,12 @@ class LeaderboardReporter:
 
         # Alternative, this also incorporates Portfolios and HPO into the normalized scoring. This makes normalized-error dependent on what simulations we run.
         # This is unbiased against very strong simulation results because the best method defines what is `0.0` on a dataset.
-        normalized_scorer_dataset = NormalizedScorer(
-            df_results_per_dataset,
-            tasks=list(df_results_per_dataset["dataset"].unique()),
-            baseline=None,
-            task_col="dataset",
-            framework_col=method_col,
-            metric_error_col=self.error_col,
-        )
-
-        all_tasks = df_results[["dataset", "fold"]].drop_duplicates().values.tolist()
-        all_tasks = [tuple(task) for task in all_tasks]
-
-        normalized_scorer_task = NormalizedScorer(
-            df_results,
-            tasks=all_tasks,
-            baseline=None,
-            task_col=["dataset", "fold"],
-            framework_col=method_col,
-        )
-
-        df_results["normalized-error-task"] = normalized_scorer_task.rank_many(
-            tasks=pd.MultiIndex.from_arrays([df_results["dataset"], df_results["fold"]]),
-            errors=df_results[self.error_col].to_numpy(),
-        )
-
-        df_results_per_dataset["normalized-error-dataset"] = normalized_scorer_dataset.rank_many(
-            tasks=pd.Index(df_results_per_dataset["dataset"]),
-            errors=df_results_per_dataset[self.error_col].to_numpy(),
-        )
+        df_results["normalized-error-task"] = normalized_error_per_task(
+            df_results, ["dataset", "fold"], error=self.error_col
+        ).to_numpy()
+        df_results_per_dataset["normalized-error-dataset"] = normalized_error_per_task(
+            df_results_per_dataset, "dataset", error=self.error_col
+        ).to_numpy()
 
         df_results_per_dataset = df_results_per_dataset.set_index(["dataset", method_col], drop=True)[
             "normalized-error-dataset"

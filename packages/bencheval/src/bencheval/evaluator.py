@@ -13,6 +13,7 @@ from ._plotting import PlottingMixin
 from ._validation import ResultsValidationMixin
 from .elo_utils import EloHelper, use_fast_elo
 from .mean_utils import compute_weighted_mean_by_task
+from .metrics import improvability_per_task, rank_per_task, rescaled_loss_per_task
 from .winrate_utils import compute_winrate, compute_winrate_matrix
 
 if TYPE_CHECKING:
@@ -916,39 +917,19 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         df: pd.DataFrame,
         task_groupby_cols: list[str],
     ) -> pd.Series:
-        """Add a per-(task, seed) rank column based on error (lower is better).
-        - Ties receive average ranks.
-        - If `seed_col` is None, each task is treated as a single group.
+        """The rank of each row among the rows of its task (:func:`bencheval.metrics.rank_per_task`).
 
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Must contain task_groupby_cols, self.error_col.
-        task_groupby_cols : list[str]
-            The groupby columns for calculating rank.
-
-        Returns:
-        -------
-        pd.Series
-            Ranks for each method on each task/split.
+        Args:
+            df: Results with ``task_groupby_cols`` and the error column.
+            task_groupby_cols: The columns that identify a task, with the seed when ranks are per seed.
         """
-        # FIXME: Rounding, parameterize
-        #  Maybe rounding should be done as preprocessing?
-        # df = df.copy()
-        # df[self.error_col] = [round(x[0], 5) for x in zip(df[self.error_col])]
-
-        # Rank within each (task, seed) group; lower error => better (rank 1)
-        # groupby(...).rank(...) preserves the original index order
-        rank = df.groupby(task_groupby_cols, sort=False)[self.error_col].rank(method="average", ascending=True)
-        rank.name = RANK
-
-        return rank
+        return rank_per_task(df, task_groupby_cols, error=self.error_col)
 
     def compute_improvability_per(self, results_per_task: pd.DataFrame, task_groupby_cols: list[str]) -> pd.Series:
-        best_error_per = results_per_task.groupby(task_groupby_cols)[self.error_col].transform("min")
-        improvability = (1 - (best_error_per / results_per_task[self.error_col])).fillna(0)
-        improvability.name = IMPROVABILITY
-        return improvability
+        """``1 - best_error / error`` of each row within its task
+        (:func:`bencheval.metrics.improvability_per_task`).
+        """
+        return improvability_per_task(results_per_task, task_groupby_cols, error=self.error_col)
 
     def compute_baseline_advantage(
         self,
@@ -1058,15 +1039,10 @@ class BenchmarkEvaluator(ResultsValidationMixin, DatasetAnalysisMixin, PlottingM
         )
 
     def compute_loss_rescaled_per(self, results_per_task: pd.DataFrame, task_groupby_cols: list[str]) -> pd.Series:
-        best_error_per = results_per_task.groupby(task_groupby_cols)[self.error_col].transform("min")
-        worst_error_per = results_per_task.groupby(task_groupby_cols)[self.error_col].transform("max")
-        # fillna(0) must wrap the whole ratio: when worst == best (all methods tied on a
-        # task) the denominator is 0 and the ratio is 0/0 = NaN, which should rescale to 0.
-        loss_rescaled = (
-            (results_per_task[self.error_col] - best_error_per) / (worst_error_per - best_error_per)
-        ).fillna(0)
-        loss_rescaled.name = LOSS_RESCALED
-        return loss_rescaled
+        """``(error - best) / (worst - best)`` of each row within its task
+        (:func:`bencheval.metrics.rescaled_loss_per_task`).
+        """
+        return rescaled_loss_per_task(results_per_task, task_groupby_cols, error=self.error_col)
 
     def compute_rank(self, results_per_task: pd.DataFrame) -> pd.Series:
         if self.seed_column is not None and self.seed_column not in results_per_task.columns:
