@@ -126,3 +126,15 @@ def test_stage_names_the_results_folder_and_a_process_learns_methods_from_the_en
         method_entry("FromTheEnvironment")
     monkeypatch.setenv(ENV_METHOD_MODULES, "my_methods")
     assert method_entry("FromTheEnvironment").cls is ToySystem
+
+
+def test_the_lock_hash_does_not_follow_the_import_path(tmp_path, monkeypatch):
+    """Ray adds a folder with the packages it ships to ``sys.path``, so a worker would hash another environment."""
+    before = lock_hash.__wrapped__()
+    info = tmp_path / "shipped-9.9.9.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: shipped\nVersion: 9.9.9\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    assert lock_hash.__wrapped__() == before
+    assert "shipped" not in code_shas.__wrapped__()

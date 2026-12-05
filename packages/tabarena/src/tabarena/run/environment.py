@@ -8,16 +8,29 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import site
 import subprocess
 from functools import cache
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 
+def _installed() -> list[importlib.metadata.Distribution]:
+    """The distributions in the interpreter's site folders.
+
+    ``sys.path`` is not read, because imports change it: Ray, for one, adds a folder with the packages it ships, and a
+    process that imported Ray would then see another environment than one that did not.
+    """
+    folders = list(site.getsitepackages())
+    if site.ENABLE_USER_SITE:
+        folders.append(site.getusersitepackages())
+    return [dist for dist in importlib.metadata.distributions(path=folders) if dist.name]
+
+
 @cache
 def lock_hash() -> str:
     """A hash of every installed distribution with its version."""
-    pins = sorted({f"{dist.name.lower()}=={dist.version}" for dist in importlib.metadata.distributions() if dist.name})
+    pins = sorted({f"{dist.name.lower()}=={dist.version}" for dist in _installed()})
     return hashlib.sha256("\n".join(pins).encode()).hexdigest()[:16]
 
 
@@ -49,12 +62,12 @@ def code_shas() -> dict[str, str]:
     so two workers with other uncommitted changes do not compare equal.
     """
     shas: dict[str, str] = {}
-    for dist in importlib.metadata.distributions():
+    for dist in _installed():
         try:
             origin = json.loads(dist.read_text("direct_url.json") or "{}")
         except ValueError:
             continue
-        if not origin.get("dir_info", {}).get("editable") or not dist.name:
+        if not origin.get("dir_info", {}).get("editable"):
             continue
         folder = Path(unquote(urlparse(origin.get("url", "")).path))
         head = _git(folder, "rev-parse", "HEAD")
