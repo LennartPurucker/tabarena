@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -28,13 +28,18 @@ __all__ = [
     "CoreArrays",
     "ag_pooled",
     "array_hash",
+    "arrays_of",
+    "kinds_of",
     "labels_hash",
     "on_axis",
     "read_arrays",
+    "read_table",
     "rows_hash",
     "sha256_file",
     "write_children",
     "write_fit",
+    "write_frame",
+    "write_table",
     "write_test",
 ]
 """``labels_hash`` is Data Foundry's: the train labels of a record and the test labels it scores share one digest."""
@@ -116,25 +121,49 @@ def _block(frame: pd.DataFrame, prefix: str) -> np.ndarray | None:
     return frame[sorted(columns, key=lambda c: int(c.rsplit(".", 1)[1]))].to_numpy()
 
 
-def _write(path: Path, columns: dict[str, np.ndarray], kinds: dict[str, str]) -> str:
-    table = pa.table({name: pa.array(values) for name, values in columns.items()})
-    table = table.replace_schema_metadata({KIND_KEY: repr(sorted(kinds.items())).encode()})
-    split = [name for name, values in columns.items() if np.asarray(values).dtype.kind == "f"]
+def write_table(path: Path, table: pa.Table, metadata: dict[bytes, bytes] | None = None) -> str:
+    """Write an array table the way every array file is stored: zstd, floats with byte-stream split.
+
+    Args:
+        path: The file; its folder is made.
+        table: The columns, on one row axis.
+        metadata: The schema metadata of the file.
+
+    Returns:
+        The sha256 of the file.
+    """
+    table = table.replace_schema_metadata(metadata or {})
+    split = [f.name for f in table.schema if pa.types.is_floating(f.type)]
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, path, compression="zstd", use_byte_stream_split=split or False, use_dictionary=False)
     return sha256_file(path)
 
 
-def _read(path: Path) -> pd.DataFrame:
-    """A file of this module as a frame; through pyarrow, as pandas' own reader can abort at interpreter exit."""
-    return pq.ParquetFile(path).read().to_pandas()
+def write_frame(path: Path, frame: pd.DataFrame) -> str:
+    """Write a frame of records (no array) as zstd Parquet without its index; returns the sha256 of the file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), path, compression="zstd")
+    return sha256_file(path)
 
 
-def _kinds(path: Path) -> dict[str, str]:
+def read_table(path: Path) -> pa.Table:
+    """An array file as a table; through pyarrow, as pandas' own reader can abort at interpreter exit."""
+    return pq.ParquetFile(path).read()
+
+
+def kinds_of(path: Path) -> dict[str, str]:
+    """What an array file states about its columns: the kind of each prediction block, and of the validation."""
     import ast
 
     meta = pq.read_schema(path).metadata or {}
     return dict(ast.literal_eval(meta.get(KIND_KEY, b"[]").decode()))
+
+
+def _write(path: Path, columns: dict[str, np.ndarray], kinds: dict[str, str]) -> str:
+    table = pa.table({name: pa.array(values) for name, values in columns.items()})
+    return write_table(path, table, {KIND_KEY: repr(sorted(kinds.items())).encode()})
 
 
 def write_test(folder: Path, raw: Predictions, final: Predictions | None) -> dict[str, str]:
@@ -230,33 +259,43 @@ class CoreArrays:
     """The sampled train rows: the row axis of the validation arrays."""
 
 
-def read_arrays(folder: Path) -> CoreArrays:
-    """The arrays of the run in ``folder``."""
-    folder = Path(folder)
-    test = _read(folder / TEST_FILE)
-    kinds = _kinds(folder / TEST_FILE)
+def arrays_of(
+    test: pd.DataFrame,
+    test_kinds: dict[str, str],
+    fit: pd.DataFrame | None = None,
+    fit_kinds: dict[str, str] | None = None,
+    children: pd.DataFrame | None = None,
+    children_kinds: dict[str, str] | None = None,
+) -> CoreArrays:
+    """The arrays of one run from the columns of its files.
+
+    Args:
+        test: The columns of ``test.parquet``, with ``row``.
+        test_kinds: What that file states about its columns (:func:`kinds_of`).
+        fit: The columns of ``fit.parquet``, or ``None`` for a run without validation.
+        fit_kinds: What that file states.
+        children: The columns of ``children.parquet``, or ``None``.
+        children_kinds: What that file states.
+    """
     rows = pd.Index(test["row"].to_numpy())
-    raw = Predictions(_block(test, "pred_test"), kind=kinds["pred_test"], index=rows)
+    raw = Predictions(_block(test, "pred_test"), kind=test_kinds["pred_test"], index=rows)
     final = _block(test, "pred_final")
-    children: tuple[Predictions, ...] = ()
-    if (folder / CHILDREN_FILE).is_file():
-        frame = _read(folder / CHILDREN_FILE)
-        kind = _kinds(folder / CHILDREN_FILE)["children"]
+    held: tuple[Predictions, ...] = ()
+    if children is not None:
         blocks, k = [], 0
-        while (block := _block(frame, f"child{k}")) is not None:
-            blocks.append(Predictions(block, kind=kind, index=pd.Index(frame["row"].to_numpy())))
+        child_rows = pd.Index(children["row"].to_numpy())
+        while (block := _block(children, f"child{k}")) is not None:
+            blocks.append(Predictions(block, kind=children_kinds["children"], index=child_rows))
             k += 1
-        children = tuple(blocks)
+        held = tuple(blocks)
     validation, axis = None, None
-    if (folder / FIT_FILE).is_file():
-        fit = _read(folder / FIT_FILE)
-        kinds_fit = _kinds(folder / FIT_FILE)
+    if fit is not None:
         axis = pd.Index(fit["row"].to_numpy())
         layers, folds, r = [], [], 0
         while f"fold{r}" in fit.columns:
             fold = fit[f"fold{r}"].to_numpy()
-            held = fold >= 0
-            layers.append(Predictions(_block(fit, f"oof{r}")[held], kind=kinds_fit["oof"], index=axis[held]))
+            validated = fold >= 0
+            layers.append(Predictions(_block(fit, f"oof{r}")[validated], kind=fit_kinds["oof"], index=axis[validated]))
             folds.append(fold)
             r += 1
         masks = [
@@ -265,12 +304,12 @@ def read_arrays(folder: Path) -> CoreArrays:
         ]
         pooled = _block(fit, "pooled")
         if pooled is not None:
-            held = (np.stack(folds) >= 0).any(axis=0)
-            pooled = Predictions(pooled[held], kind=kinds_fit["oof"], index=axis[held])
+            validated = (np.stack(folds) >= 0).any(axis=0)
+            pooled = Predictions(pooled[validated], kind=fit_kinds["oof"], index=axis[validated])
         validation = Validation(
             oof=tuple(layers),
             fold_of=np.stack(folds),
-            kind=kinds_fit["val_kind"],
+            kind=fit_kinds["val_kind"],
             fit_mask=np.stack(masks) if masks else None,
             dropped=np.flatnonzero(fit["dropped"].to_numpy()) if "dropped" in fit.columns else None,
             pooled=pooled,
@@ -278,7 +317,23 @@ def read_arrays(folder: Path) -> CoreArrays:
     return CoreArrays(
         pred_test=raw,
         validation=validation,
-        pred_final=None if final is None else Predictions(final, kind=kinds["pred_final"], index=rows),
-        children=children,
+        pred_final=None if final is None else Predictions(final, kind=test_kinds["pred_final"], index=rows),
+        children=held,
         fit_rows=axis,
+    )
+
+
+def _frame_and_kinds(path: Path) -> tuple[Any, Any]:
+    return (read_table(path).to_pandas(), kinds_of(path)) if path.is_file() else (None, None)
+
+
+def read_arrays(folder: Path) -> CoreArrays:
+    """The arrays of the run in ``folder``."""
+    folder = Path(folder)
+    test = folder / TEST_FILE
+    return arrays_of(
+        read_table(test).to_pandas(),
+        kinds_of(test),
+        *_frame_and_kinds(folder / FIT_FILE),
+        *_frame_and_kinds(folder / CHILDREN_FILE),
     )

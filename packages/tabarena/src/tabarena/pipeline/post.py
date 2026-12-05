@@ -187,6 +187,49 @@ def fit_post(
     return FittedPost(tuple(steps), params, report, info)
 
 
+def validation_error(post: FittedPost, pooled: Predictions, train: TrainData) -> float:
+    """The validation error of what a run predicts with.
+
+    For a kept calibrator or decision rule this is its error on rows it was not fitted on, from the check that
+    kept it. Otherwise it is the error of the pooled validation predictions, as labels when the metric takes
+    labels.
+
+    Args:
+        post: Calibration and the decision rule as fitted on these predictions.
+        pooled: The pooled validation prediction (:func:`pooled_oof`).
+        train: The rows of the fit, with the scorer bound to them.
+    """
+    kept = [entry for entry in post.report.values() if entry.get("kept")]
+    if kept:
+        return float(kept[-1]["error_after"])
+    info = train.info
+    if pooled.kind == "proba" and info.metric.prediction == "label":
+        pooled = default_decision(pooled, info)
+    return float(train.scorer.on(np.asarray(pooled.index))(pooled))
+
+
+def stored_post(
+    calibration: Calibrator | None, decision: DecisionRule | None, params: dict[str, Any], info: TaskInfo
+) -> FittedPost:
+    """Calibration and the decision rule of a finished run, from the fitted states its record stores.
+
+    Args:
+        calibration: The calibrator of the run's pipeline.
+        decision: The decision rule of the run's pipeline.
+        params: Per kept element its fitted state (``FittedPost.params``), as read back from JSON.
+        info: The task's info.
+
+    Raises:
+        ValueError: The states name an element the pipeline does not have.
+    """
+    elements = {"calibration": calibration, "decision": decision}
+    unknown = sorted(name for name in params if elements.get(name) is None)
+    if unknown:
+        raise ValueError(f"a record stores a fitted {unknown}, and its pipeline has no such element.")
+    steps = tuple((step, params[name]) for name, step in elements.items() if name in params)
+    return FittedPost(steps, dict(params), {}, info)
+
+
 def pooled_oof(validation: Validation) -> Predictions:
     """One validation prediction per validated row: the stored pooled array, else the mean of the layers.
 

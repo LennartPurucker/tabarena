@@ -23,8 +23,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import psutil
 
-from tabarena.pipeline import FeatureCache, pooled_oof
-from tabarena.pipeline.post import default_decision
+from tabarena.pipeline import FeatureCache, pooled_oof, validation_error
 from tabarena.run import arrays
 from tabarena.run.budget import deadline
 from tabarena.run.machine import GB, Machine, RunEnv, peak_gpu_memory_gb
@@ -372,7 +371,7 @@ class Recorder:
             if validation is not None:
                 pooled = pooled_oof(validation)
                 val_rows = pooled.index
-                scores = dataclasses.replace(scores, val_error=_val_error(post, pooled, train))
+                scores = dataclasses.replace(scores, val_error=validation_error(post, pooled, train))
             dropped = None if validation is None else validation.dropped
             steps = self.steps
             data = DataRefs(
@@ -510,22 +509,6 @@ def _shape(train: TrainData | None, task: Task | None) -> dict:
         return {}
     classes = None if info.classes is None else len(info.classes)
     return {"rows": rows, "features": features, "classes": classes, "cells": rows * features}
-
-
-def _val_error(post: FittedPost, pooled: Predictions, train: TrainData) -> float:
-    """The validation error of what the run predicts with.
-
-    For a kept calibrator or decision rule this is its error on rows it was not fitted on, from the check
-    that kept it. Otherwise it is the error of the pooled validation predictions, as labels when the metric
-    takes labels.
-    """
-    kept = [entry for entry in post.report.values() if entry.get("kept")]
-    if kept:
-        return float(kept[-1]["error_after"])
-    info = train.info
-    if pooled.kind == "proba" and info.metric.prediction == "label":
-        pooled = default_decision(pooled, info)
-    return float(train.scorer.on(np.asarray(pooled.index))(pooled))
 
 
 def _same(a: Predictions, b: Predictions) -> bool:

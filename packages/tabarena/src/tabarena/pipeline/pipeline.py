@@ -9,14 +9,22 @@ from typing import TYPE_CHECKING, Any
 from tabarena.pipeline.element import ElementRef, from_ref, ref_of
 from tabarena.pipeline.features import DatetimeParts, FeatureSteps, GroupContext, TfidfText, Types
 from tabarena.pipeline.final import Auto, FinalModel
-from tabarena.pipeline.post import Calibrator, DecisionRule, FittedPost, Temperature, Threshold, fit_post
+from tabarena.pipeline.post import (
+    Calibrator,
+    DecisionRule,
+    FittedPost,
+    Temperature,
+    Threshold,
+    fit_post,
+    stored_post,
+)
 from tabarena.pipeline.sampler import ContainerSample, RowSampler
 from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
 from tabarena.pipeline.validation import DefaultValidation, ValidationSplitter
 from tabarena.pipeline.weighting import PassOrResample, Weighting
 
 if TYPE_CHECKING:
-    from data_foundry.task import TrainData
+    from data_foundry.task import TaskInfo, TrainData
 
     from tabarena.method import Validation
 
@@ -88,6 +96,10 @@ class Pipeline:
     def fit_post(self, validation: Validation | None, train: TrainData, *, seed: int = 0) -> FittedPost:
         """Fit calibration and the decision rule on the validated rows; each is kept only when it helps."""
         return fit_post(self.calibration, self.decision, validation, train, seed=seed)
+
+    def stored_post(self, params: dict[str, Any], info: TaskInfo) -> FittedPost:
+        """Calibration and the decision rule of a finished run, from the fitted states its record stores."""
+        return stored_post(self.calibration, self.decision, params, info)
 
 
 DEFAULT_PIPELINE = Pipeline()

@@ -1,0 +1,151 @@
+"""The command line of the result store: pack a run, upload it, and check what a store holds.
+
+```text
+python -m tabarena.store pack        --items RUN/items/LightGBM --out packed/
+python -m tabarena.store references  --release NAME@VERSION --out bucket-mirror/
+python -m tabarena.store upload      --run packed/ --arena TabArena-v0.2 --method LightGBM --bucket NAME
+python -m tabarena.store verify      --root bucket-mirror/ --arena TabArena-v0.2 --method LightGBM
+```
+
+``upload`` prints what it would write and stops; ``--no-dry-run`` writes. A key of an upload is written once
+and cannot be changed afterwards, so the dry run is the default. ``--references`` uploads the reference files
+of a release next to the results; a reference that the bucket holds with the same bytes is kept.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import TYPE_CHECKING
+
+from tabarena.store import layout
+from tabarena.store.pack import pack, read_manifest, write_references
+from tabarena.store.r2 import Bucket, upload, upload_references
+from tabarena.store.result_store import ResultStore, VerificationError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+
+def _pack(args: argparse.Namespace) -> int:
+    manifest = pack(args.items, args.out, method=args.method)
+    size = sum(file["bytes"] for file in manifest["files"].values())
+    print(
+        f"{manifest['method']}: {manifest['records']:,} records of {manifest['items']:,} items "
+        f"({manifest['ok']:,} ok) packed into {len(manifest['files']):,} files, {size:,} bytes, in {args.out}."
+    )
+    return 0
+
+
+def _references(args: argparse.Namespace) -> int:
+    written = write_references(args.release, args.out, datasets=args.dataset or None)
+    print(f"{written:,} reference files of {args.release} written below {args.out}/{layout.REFERENCE}/.")
+    return 0
+
+
+def _upload(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int:
+    manifest = read_manifest(args.run)
+    if manifest["method"] != args.method:
+        print(f"{args.run} holds results of {manifest['method']}, not of {args.method}.", file=sys.stderr)
+        return 1
+    resume = None if args.resume is None else layout.UploadRef(args.arena, args.method, args.resume)
+    if args.dry_run:
+        by_tier: dict[str, list[int]] = {}
+        for name, file in manifest["files"].items():
+            by_tier.setdefault(name.split("/")[0], []).append(file["bytes"])
+        where = f"{layout.ARTIFACTS}/{args.arena}/{args.method}/" + (
+            "<new upload id>" if resume is None else resume.upload
+        )
+        print(f"dry run: {len(manifest['files']) + 1:,} keys would be written once under {args.bucket}/{where}/")
+        for tier, sizes in sorted(by_tier.items()):
+            copy = " (second copy in the backup bucket)" if args.backup and tier in layout.SMALL_TIERS else ""
+            print(f"  {tier:<9} {len(sizes):>6,} files {sum(sizes):>15,} bytes{copy}")
+        if args.references:
+            print(f"the reference files below {args.references} would be written where the bucket has none.")
+        print(f"then {layout.current_key(args.arena, args.method)} would name the upload. Pass --no-dry-run to write.")
+        return 0
+    bucket = bucket_of(args.bucket)
+    backup = None if args.backup is None else bucket_of(args.backup)
+    if args.references:
+        count = upload_references(bucket, args.references, backup=backup)
+        print(f"{count:,} reference files are in {args.bucket}.")
+    ref = upload(args.run, arena=args.arena, method=args.method, bucket=bucket, backup=backup, resume=resume)
+    print(f"uploaded and checked: {args.bucket}/{ref.prefix}/ is the live upload of {args.method} (not verified).")
+    return 0
+
+
+def _verify(args: argparse.Namespace, bucket_of: Callable[[str], Bucket]) -> int:
+    root = bucket_of(args.bucket) if args.bucket else args.root
+    store = ResultStore(root, args.arena, cache=args.cache)
+    rows = store.records(args.method, upload=args.upload, governs=True, status="ok")
+    failed = 0
+    for row in rows.itertuples():
+        record = store.record(
+            method=args.method,
+            config=int(row.config),
+            dataset=row.dataset,
+            repeat=int(row.repeat),
+            fold=int(row.fold),
+            seed_replicate=int(row.seed_replicate),
+            upload=args.upload,
+        )
+        try:
+            store.verify(record, against=args.against)
+        except VerificationError as error:
+            failed += 1
+            print(error, file=sys.stderr)
+    print(f"{len(rows) - failed:,} of {len(rows):,} records of {args.method} hold against the {args.against}.")
+    return 1 if failed else 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m tabarena.store", description=__doc__.split("\n", 1)[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    cmd = commands.add_parser("pack", help="Merge the item folders of one method into the files of one upload.")
+    cmd.add_argument("--items", required=True, help="The folder that holds the item folders of the method.")
+    cmd.add_argument("--out", required=True, help="An empty folder for the upload's files.")
+    cmd.add_argument("--method", help="The method, when the folder holds several.")
+
+    cmd = commands.add_parser("references", help="Write the reference file of every outer split of a release.")
+    cmd.add_argument("--release", required=True, help="The release, as <line>@<version>.")
+    cmd.add_argument("--out", required=True, help="The folder that stands for the bucket.")
+    cmd.add_argument("--dataset", action="append", help="A dataset to write; every dataset by default.")
+
+    cmd = commands.add_parser("upload", help="Write a packed run under a new prefix of the results bucket.")
+    cmd.add_argument("--run", required=True, help="The folder pack wrote.")
+    cmd.add_argument("--arena", required=True)
+    cmd.add_argument("--method", required=True)
+    cmd.add_argument("--bucket", required=True, help="The results bucket.")
+    cmd.add_argument("--backup", help="The bucket of the second copy of the small tiers.")
+    cmd.add_argument("--resume", help="The id of an upload that broke off.")
+    cmd.add_argument("--references", help="The reference/ folder of the release, to upload next to the results.")
+    cmd.add_argument("--no-dry-run", dest="dry_run", action="store_false", help="Write; the default only prints.")
+
+    cmd = commands.add_parser("verify", help="Hold every record of a method against the rows of its split.")
+    where = cmd.add_mutually_exclusive_group(required=True)
+    where.add_argument("--root", help="A folder or a URL that mirrors the bucket.")
+    where.add_argument("--bucket", help="The results bucket, reached with the R2 variables of the environment.")
+    cmd.add_argument("--arena", required=True)
+    cmd.add_argument("--method", required=True)
+    cmd.add_argument("--upload", help="An upload id; the live upload by default.")
+    cmd.add_argument("--against", choices=("reference", "container"), default="reference")
+    cmd.add_argument("--cache", help="Where files of a remote store are kept.")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None, *, bucket_of: Callable[[str], Bucket] = Bucket.from_env) -> int:
+    """Run one command; returns the exit code.
+
+    Args:
+        argv: The arguments; the command line when ``None``.
+        bucket_of: How a bucket name becomes a bucket; the R2 variables of the environment by default.
+    """
+    args = _parser().parse_args(argv)
+    if args.command == "pack":
+        return _pack(args)
+    if args.command == "references":
+        return _references(args)
+    if args.command == "upload":
+        return _upload(args, bucket_of)
+    return _verify(args, bucket_of)

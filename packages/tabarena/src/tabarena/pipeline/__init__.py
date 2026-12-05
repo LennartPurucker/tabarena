@@ -24,6 +24,7 @@ from tabarena.pipeline.post import (
     Threshold,
     check_validation,
     pooled_oof,
+    validation_error,
 )
 from tabarena.pipeline.sampler import ContainerSample, RowSampler, StratifiedSubsample, stratified_positions
 from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
@@ -103,4 +104,5 @@ __all__ = [
     "stratified_kfold",
     "stratified_positions",
     "tiny_rule",
+    "validation_error",
 ]
