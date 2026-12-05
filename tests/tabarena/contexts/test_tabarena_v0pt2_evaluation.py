@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from data_foundry.release import RELEASE_STORE_ENV, build_release
 from data_foundry.task import TaskRef
 
 from tabarena.contexts import TabArenaV0pt2Context
@@ -14,7 +15,7 @@ from tabarena.contexts.tabarena_v0pt2.evaluation import impute, signed_off
 from tabarena.run import Budget, WorkItem, record_failure
 from tabarena.store import ResultStore, write_references
 from tests.tabarena.store.conftest import host
-from tests.tabarena.store.helpers import ARENA, RELEASE, register_toys, release, run
+from tests.tabarena.store.helpers import ARENA, RELEASE, _source, register_toys, release, run
 
 DATASETS = ("toy_binary", "toy_reg")
 TWO_SPLITS = Subset("two", tasks=lambda spec: spec.name in DATASETS, splits=lambda spec: [(0, 0), (0, 1)])
@@ -190,6 +191,94 @@ def test_the_eligible_view_holds_the_tasks_inside_the_declared_limits_of_a_metho
     assert set(evaluation.view("eligible", eligible_for=["ToySystem"]).base_method) == {"ToySystem"}
     with pytest.raises(ValueError, match="name them in eligible_for"):
         evaluation.view("eligible")
+
+
+NEW = "Toy-v1@2026.12.2"
+FIRST = Subset("first", tasks=lambda spec: True, splits=lambda spec: [(0, 0)])
+
+
+@pytest.fixture
+def grown(tmp_path, monkeypatch) -> ResultStore:
+    """A release with two datasets and a later one that built ``toy_reg`` again and added ``toy_multi``.
+
+    ToyCalibrated ran on the earlier release. ToySystem ran on the later one, and so did ToyTuned, which left
+    out the added dataset.
+    """
+    register_toys()
+    folder = tmp_path / "released"
+    binary = _source("toy_binary", "binary", "roc_auc", 240)
+    build_release(RELEASE, [binary, _source("toy_reg", "regression", "rmse", 180)], folder)
+    later = [binary, _source("toy_multi", "multiclass", "log_loss", 600), _source("toy_reg", "regression", "rmse", 183)]
+    build_release(NEW, later, folder)
+    monkeypatch.setenv(RELEASE_STORE_ENV, str(folder))
+    for config in (0, 1):
+        for dataset in ("toy_binary", "toy_reg"):
+            run(tmp_path, "ToyCalibrated", dataset, config=config)
+            run(tmp_path, "ToyTuned", dataset, config=config, release=NEW)
+        for dataset in ("toy_binary", "toy_multi", "toy_reg"):
+            run(tmp_path, "ToySystem", dataset, config=config, release=NEW)
+    write_references(RELEASE, tmp_path / "bucket")
+    write_references(NEW, tmp_path / "bucket")
+    for method in ("ToyCalibrated", "ToyTuned", "ToySystem"):
+        host(tmp_path, method, name=method)
+    return ResultStore(tmp_path / "bucket", ARENA)
+
+
+def test_a_method_is_partial_on_a_release_that_holds_datasets_its_own_release_does_not(grown):
+    context = TabArenaV0pt2Context(NEW, n_configs=2)
+    assert context.builds_of(RELEASE).keys() == {"toy_binary", "toy_reg"}
+    assert context.builds_of(RELEASE)["toy_reg"] != context.builds_of(NEW)["toy_reg"]
+
+    earlier = context.state(grown, "ToyCalibrated", subset=FIRST)
+    assert (earlier.state, earlier.partial, earlier.missing, earlier.stale) == ("complete", True, 0, 0)
+    assert earlier.lacks == ("toy_multi", "toy_reg"), "one was added and one was built again"
+    assert earlier.why == "every planned item finished, and 2 datasets are not in the release its upload ran on"
+    skipped = context.state(grown, "ToyTuned", subset=FIRST)
+    assert (skipped.state, skipped.partial, skipped.lacks, skipped.missing) == ("incomplete", False, (), 2), (
+        "a method that ran on the release and left a dataset out is incomplete"
+    )
+    whole = context.state(grown, "ToySystem", subset=FIRST)
+    assert (whole.state, whole.partial, whole.lacks) == ("complete", False, ())
+    before = TabArenaV0pt2Context(RELEASE, n_configs=2)
+    assert not before.state(grown, "ToyCalibrated", subset=FIRST).partial
+    later = before.state(grown, "ToySystem", subset=FIRST)
+    assert (later.state, later.lacks) == ("complete", ("toy_reg",)), "the build of the earlier release, seen from it"
+
+    settings = EvaluationSettings(reference=(REFERENCE,))
+    evaluation = context.evaluate(grown, ["ToySystem", "ToyCalibrated", "ToyTuned"], subset=FIRST, settings=settings)
+    assert set(evaluation.results.base_method) == {"ToySystem", "ToyCalibrated"}
+    own = evaluation.results[evaluation.results.base_method == "ToyCalibrated"]
+    assert set(own.dataset) == {"toy_binary"} and not own.imputed.any(), "no value is imputed on what it lacks"
+    entries = evaluation.entries.set_index("method")
+    assert entries.loc["ToyCalibrated (default)", ["partial", "headline", "cells"]].tolist() == [True, False, 1]
+    assert entries.loc[REFERENCE, ["partial", "headline", "cells"]].tolist() == [False, True, 3]
+    assert set(evaluation.view("headline").base_method) == {"ToySystem"}
+    common = evaluation.view("common_support")
+    assert set(common.dataset) == {"toy_binary"} and set(common.base_method) == {"ToySystem", "ToyCalibrated"}
+    assert set(evaluation.view("common_support", methods=["ToySystem"]).dataset) == {
+        "toy_binary",
+        "toy_multi",
+        "toy_reg",
+    }
+    eligible = evaluation.view("eligible", eligible_for=["ToyCalibrated"])
+    assert set(eligible.dataset) == {"toy_binary"} and set(eligible.base_method) == {"ToySystem", "ToyCalibrated"}
+
+    board = evaluation.leaderboard()
+    assert board.attrs["elo_anchor"] == REFERENCE and board.loc[REFERENCE, "elo"] == pytest.approx(1000)
+    marked = board[board.partial]
+    assert set(marked.index) == set(entries.index[entries.partial]) and set(marked.n_datasets) == {1}
+    assert set(board[~board.partial].index) == set(entries.index[entries.headline])
+    assert set(board[~board.partial].n_datasets) == {3}
+    headline = evaluation.leaderboard(partial=False)
+    assert list(headline.index) == list(board.index[~board.partial]) and not headline.partial.any()
+    assert headline["rank"].tolist() == board.loc[~board.partial, "rank"].tolist(), (
+        "a partial method changes no row of a headline entry"
+    )
+    alone = evaluation.leaderboard(methods=["ToyCalibrated"])
+    assert alone.partial.all() and alone.attrs["elo_anchor"] is None, "a board without the reference has no anchor"
+    shared = evaluation.leaderboard("common_support")
+    assert not shared.partial.any() and set(shared.n_datasets) == {1}
+    assert shared.loc[REFERENCE, "elo"] == pytest.approx(1000)
 
 
 def test_a_cell_no_reference_has_keeps_its_entry_out_of_the_views_that_hold_it():

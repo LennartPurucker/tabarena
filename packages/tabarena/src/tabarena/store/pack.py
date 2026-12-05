@@ -37,6 +37,7 @@ RECORD_COLUMNS = (
     "config",
     "dataset",
     "fit_key",
+    "release",
     "repeat",
     "fold",
     "seed_replicate",
@@ -182,6 +183,7 @@ def _row(item: _Item, *, governs: bool, files: dict[str, str]) -> dict[str, Any]
     return {
         **key.model_dump(),
         "fit_key": item.fit_key,
+        "release": None if record.data is None else record.data.release,
         "status": record.status,
         "governs": governs,
         "exit_cause": None if failure is None else failure.exit_cause,

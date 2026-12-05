@@ -55,6 +55,7 @@ class TabArenaV0pt2Context:
         self.subsets = dict(subsets)
         self.certificates, self.certify_tiers = certificates, tuple(certify_tiers)
         self._specs: dict[str, TaskSpec] | None = None
+        self._builds: dict[str, dict[str, str]] = {}
 
     def specs(self) -> dict[str, TaskSpec]:
         """The task spec of every dataset of the release, by name; read once, and no data file is fetched."""
@@ -63,6 +64,15 @@ class TabArenaV0pt2Context:
 
             self._specs = {spec.name: spec for spec in get_release(self.release, store=self.store).tasks()}
         return self._specs
+
+    def builds_of(self, release: str) -> dict[str, str]:
+        """The fit key of every dataset of a release, by name: this release or another one; read once."""
+        if release not in self._builds:
+            from data_foundry.release import get_release
+
+            manifest = get_release(release, store=self.store).manifest
+            self._builds[release] = {entry.name: entry.fit_key for entry in manifest.datasets}
+        return self._builds[release]
 
     def subset(self, subset: str | Subset = "full") -> Subset:
         """A subset by name.
@@ -131,7 +141,10 @@ class TabArenaV0pt2Context:
         from tabarena.store import RecordSource
 
         planned, specs, frames = self.configs_of(method), self.specs(), []
+        ran = set(store.records(method, upload=upload, governs=True).dataset)
         for spec in self.tasks(subset, datasets):
+            if spec.name not in ran:
+                continue
             source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
             tuner = Tuner(source, specs, planned=planned)
             by_count = tuner.entries(k=planned)
@@ -174,10 +187,15 @@ class TabArenaV0pt2Context:
     def state(
         self, store: ResultStore, method: str, *, subset: str | Subset = "full", upload: str | None = None
     ) -> MethodState:
-        """Where a method stands against its plan on a subset: complete, complete with exclusions, or incomplete."""
+        """Where a method stands against its plan on a subset: complete, complete with exclusions, or incomplete.
+
+        A method that ran on another release is partial when the plan holds datasets that its release does not:
+        :attr:`MethodState.lacks` names them, and they do not make it incomplete.
+        """
         from tabarena.contexts.tabarena_v0pt2.evaluation import method_state
 
-        return method_state(store, method, self.planned(method, subset), upload=upload, specs=self.specs())
+        planned = self.planned(method, subset)
+        return method_state(store, method, planned, upload=upload, specs=self.specs(), builds_of=self.builds_of)
 
     def evaluate(
         self,
@@ -192,7 +210,8 @@ class TabArenaV0pt2Context:
         A method with an untriaged failure, a fix that was not run again, or a planned item without a record is
         incomplete: it is in :attr:`Evaluation.states` and in no view. The entries of the other methods are
         imputed where they have no result, and :meth:`Evaluation.view` gives the headline, the common support
-        and the eligible tasks.
+        and the eligible tasks. A method whose release does not hold some datasets of this one is partial: it
+        is evaluated on the datasets it has, and :meth:`Evaluation.leaderboard` marks its rows.
 
         Args:
             store: The result store of the arena.

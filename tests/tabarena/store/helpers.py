@@ -205,12 +205,14 @@ def release(tmp: Path, monkeypatch, *, label_metric: bool = False) -> Path:
     return folder
 
 
-def run(tmp: Path, method: str, dataset: str, *, config: int = 0, fold: int = 0, attempt: int = 0):
+def run(
+    tmp: Path, method: str, dataset: str, *, config: int = 0, fold: int = 0, attempt: int = 0, release: str = RELEASE
+):
     """Run one item into ``<tmp>/items``, the layout of a run store's item folders."""
     item = WorkItem(
         method=method,
         config=config,
-        task=TaskRef(name=dataset, release=RELEASE),
+        task=TaskRef(name=dataset, release=release),
         repeat=0,
         fold=fold,
         budget=Budget(fit_s=60.0, predict_s=60.0, setup_s=60.0),

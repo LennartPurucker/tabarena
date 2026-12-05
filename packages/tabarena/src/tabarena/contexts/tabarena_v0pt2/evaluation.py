@@ -6,6 +6,10 @@ left was signed off as unfixable in its triage worklist, and ``incomplete`` othe
 no board and in nobody's Elo. A cell of an entry without a result, in a method that is not incomplete, takes the
 value of a reference entry. Imputation happens here and nowhere earlier, so the reference and the thresholds are
 settings of an evaluation and change without a rerun.
+
+A release can hold a dataset that the release a method ran on did not: an added one, or one that was built
+again. Such a dataset does not make the method incomplete. The method is partial: it keeps its place with the
+datasets it has, takes no imputed value on the others, and is in the Elo of no headline entry.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from data_foundry.task import TaskSpec
 
@@ -39,6 +43,8 @@ class EvaluationSettings:
     """An entry with a larger share of imputed cells is not in the headline."""
     max_failed_share_of_dataset: float = 1 / 3
     """An entry that failed on a larger share of a dataset's splits has the whole dataset imputed."""
+    anchor_elo: int = 1000
+    """The Elo of the first reference entry on every leaderboard that holds it."""
 
 
 def signed_off(entry: dict[str, Any]) -> bool:
@@ -54,12 +60,15 @@ class MethodState:
         method: The method.
         state: ``complete``, ``complete_with_exclusions`` or ``incomplete``.
         planned: The planned items: one per config and outer split.
-        missing: Planned items without a record.
+        missing: Planned items without a record, on the datasets that are not in ``lacks``.
         open: Failed items whose signature has no signed-off entry: untriaged, or fixed and not run again.
         excluded: The failed items that are signed off: ``dataset``, ``repeat``, ``fold``, ``config``,
             ``signature`` and the triage ``class``.
-        stale: Planned items whose record does not count for the release: it is of another dataset build, or
-            it was scored under another scorer and not rescored. They are among ``missing``.
+        stale: Planned items among ``missing`` whose record does not count for the release: it is of another
+            dataset build, or it was scored under another scorer and not rescored.
+        lacks: The datasets of the plan in a build that no release the upload ran on holds: the release of the
+            state added them or built them again. Their planned items are not among ``missing``, and their
+            cells take no imputed value.
     """
 
     method: str
@@ -69,6 +78,12 @@ class MethodState:
     open: int
     excluded: pd.DataFrame = field(repr=False)
     stale: int = 0
+    lacks: tuple[str, ...] = ()
+
+    @property
+    def partial(self) -> bool:
+        """Whether the method is evaluated without datasets that the release of its upload does not hold."""
+        return self.state != "incomplete" and bool(self.lacks)
 
     @property
     def why(self) -> str:
@@ -79,9 +94,13 @@ class MethodState:
                 parts[0] += f" for the release ({self.stale:,} have one of another dataset build or scorer)"
             parts += [f"{self.open:,} failures have no signed-off triage entry"] if self.open else []
             return " and ".join(parts)
+        done = "every planned item finished"
         if self.state == "complete_with_exclusions":
-            return f"{len(self.excluded):,} failures are signed off as unfixable"
-        return "every planned item finished"
+            done = f"{len(self.excluded):,} failures are signed off as unfixable"
+        if not self.lacks:
+            return done
+        datasets = "dataset is" if len(self.lacks) == 1 else "datasets are"
+        return f"{done}, and {len(self.lacks):,} {datasets} not in the release its upload ran on"
 
 
 def method_state(
@@ -91,6 +110,7 @@ def method_state(
     *,
     upload: str | None = None,
     specs: Mapping[str, TaskSpec] | None = None,
+    builds_of: Callable[[str], Mapping[str, str]] | None = None,
 ) -> MethodState:
     """The state of a method: its governing records against the planned items and its triage worklist.
 
@@ -102,33 +122,50 @@ def method_state(
         specs: The task spec of every dataset of the release the state is for, by name. With them a record of
             another dataset build, or one scored under another scorer and not rescored, is no record of its
             planned item (:func:`tabarena.store.for_release`).
+        builds_of: The fit key of every dataset of a release, by name, for a release by name. With it and
+            ``specs``, a planned dataset whose build none of the releases the upload ran on holds does not count
+            against the method (:attr:`MethodState.lacks`), as long as one planned item has a record. A method
+            that ran on the release of ``specs`` lacks nothing: every missing item counts.
     """
     key = ["dataset", "repeat", "fold", "config"]
-    stale = 0
+    stale, left, lacks = 0, None, ()
     try:
         records = store.records(method, upload=upload, governs=True, seed_replicate=0)
         decided = {entry["signature"]: entry for entry in store.triage(method, upload=upload) if signed_off(entry)}
     except FileNotFoundError:  # the arena has no upload of the method
         records, decided = pd.DataFrame(columns=[*key, "status", "signature"]), {}
+    ran_on = sorted(set(records.release.dropna())) if "release" in records else []
     if specs is not None and len(records):
         from tabarena.store import for_release
 
         current = for_release(store, method, records, specs)
         records = current.kept
         left = pd.MultiIndex.from_frame(current.stale[key])
-        stale = int(pd.MultiIndex.from_frame(planned[key]).isin(left).sum())
     held = planned[key].merge(records[[*key, "status", "signature"]], on=key, how="left")
+    absent = held.status.isna()
+    if specs is not None and builds_of is not None and ran_on and not absent.all():
+        known = [builds_of(release) for release in ran_on]
+        lacks = tuple(
+            sorted(
+                dataset
+                for dataset in held[absent].dataset.unique()
+                if dataset in specs and all(builds.get(dataset) != specs[dataset].fit_key for builds in known)
+            )
+        )
+    absent &= ~held.dataset.isin(lacks)
+    if left is not None:
+        stale = int((pd.MultiIndex.from_frame(held[key]).isin(left) & absent).sum())
     failed = held[held.status == "failed"]
     closed = failed.signature.isin(decided)
     excluded = failed[closed].assign(**{"class": [decided[s]["class"] for s in failed[closed].signature]})
-    missing, still_open = int(held.status.isna().sum()), int((~closed).sum())
+    missing, still_open = int(absent.sum()), int((~closed).sum())
     if missing or still_open:
         state = "incomplete"
     else:
         state = "complete_with_exclusions" if len(excluded) else "complete"
     columns = [*key, "signature", "class"]
     excluded = excluded[columns].reset_index(drop=True)
-    return MethodState(method, state, len(planned), missing, still_open, excluded, stale=stale)
+    return MethodState(method, state, len(planned), missing, still_open, excluded, stale=stale, lacks=lacks)
 
 
 def impute(entries: pd.DataFrame, cells: pd.DataFrame, settings: EvaluationSettings) -> pd.DataFrame:
@@ -182,9 +219,11 @@ class Evaluation:
     """The entries of some methods, imputed, with what decides the views.
 
     Attributes:
-        results: One row per entry and cell (:func:`impute`), of the methods that are not incomplete.
+        results: One row per entry and cell (:func:`impute`), of the methods that are not incomplete. A
+            partial method has no row on a dataset it lacks.
         entries: One row per entry: ``method``, ``base_method``, ``state``, ``cells``, ``imputed`` (cells),
-            ``imputed_share``, ``unimputable`` (cells no reference has) and ``headline``.
+            ``imputed_share``, ``unimputable`` (cells no reference has), ``partial`` (its method lacks datasets
+            of the release) and ``headline``.
         states: The state of every method, incomplete ones included.
         settings: The settings of the evaluation.
     """
@@ -207,6 +246,10 @@ class Evaluation:
         declared limits of ``eligible_for``. An entry with a cell that no reference could fill is in no view
         that holds the cell.
 
+        The entries of a partial method are not in the headline, which holds every cell. They are in the
+        common support, which leaves out the datasets one of its methods lacks, and :meth:`leaderboard` gives
+        them a row next to the headline. The ``eligible`` view of a partial method leaves out what it lacks.
+
         Args:
             name: ``headline``, ``common_support`` or ``eligible``.
             methods: The methods in view; every evaluated method when ``None``.
@@ -221,32 +264,86 @@ class Evaluation:
         if name == "headline":
             rows = results[results.method.isin(entries[entries.headline].method)]
         elif name == "common_support":
-            rows = results[~results.dataset.isin(set(results[results.imputed].dataset))]
+            without = set(results[results.imputed].dataset) | self._lacked(entries.base_method.unique())
+            rows = results[~results.dataset.isin(without)]
         elif name == "eligible":
             if not eligible_for:
                 raise ValueError("the eligible view is of some methods: name them in eligible_for.")
             limited = self.unsupported[self.unsupported.base_method.isin(eligible_for)]
             shown = entries[entries.headline | entries.base_method.isin(eligible_for)].method
-            rows = results[~results.dataset.isin(set(limited.dataset)) & results.method.isin(shown)]
+            outside = set(limited.dataset) | self._lacked(eligible_for)
+            rows = results[~results.dataset.isin(outside) & results.method.isin(shown)]
         else:
             raise ValueError(f"the views are {VIEWS}, not {name!r}.")
         unscored = set(rows[rows.metric_error.isna()].method)
         return rows[~rows.method.isin(unscored)].reset_index(drop=True)
 
-    def leaderboard(self, view: str = "headline", **options: Any) -> pd.DataFrame:
+    def _lacked(self, methods: Iterable[str]) -> set[str]:
+        """The datasets that one of ``methods`` is evaluated without."""
+        states = [self.states[name] for name in methods if name in self.states]
+        return {dataset for state in states if state.partial for dataset in state.lacks}
+
+    def _board(self, rows: pd.DataFrame, options: dict[str, Any]) -> pd.DataFrame:
+        """The leaderboard bencheval computes of some rows, with the Elo anchored to the first reference entry."""
+        from bencheval.evaluator import BenchmarkEvaluator
+
+        options = dict(options)
+        elo = dict(options.pop("elo_kwargs", None) or {})
+        anchor, first = elo.get("calibration_framework"), self.settings.reference[:1]
+        if anchor is None and first and first[0] in set(rows.method):
+            anchor = first[0]
+            elo.update(calibration_framework=anchor, calibration_elo=self.settings.anchor_elo)
+        evaluator = BenchmarkEvaluator(method_col="method", task_col="dataset", seed_column="fold")
+        columns = ["method", *CELL, "metric_error", "time_train_s", "time_infer_s"]
+        board = evaluator.leaderboard(rows[columns], elo_kwargs=elo, **options)
+        board = board.assign(partial=False, n_datasets=rows.dataset.nunique())
+        board.attrs["elo_anchor"] = anchor
+        return board
+
+    def leaderboard(self, view: str = "headline", *, partial: bool = True, **options: Any) -> pd.DataFrame:
         """The leaderboard of one view, computed by bencheval.
+
+        The Elo is anchored: the first reference entry of the settings has ``anchor_elo`` on every board that
+        holds it, so the Elo of two boards of one release are on one scale. ``attrs["elo_anchor"]`` names the
+        entry, and is ``None`` for a board without it.
+
+        The headline has the rows of partial methods next to its own. Such an entry lacks datasets, so the view
+        does not hold it. Its row comes from a second board: the headline entries and the partial entries with
+        the same datasets, on those datasets. The row has ``partial`` set and the ``n_datasets`` it was
+        computed on. The rows of the headline entries are the ones of the view, so a partial method is in the
+        Elo of no headline entry.
 
         Args:
             view: The view.
+            partial: Whether the headline has the rows of partial methods.
             **options: ``methods`` and ``eligible_for`` of :meth:`view`; every other one goes to bencheval's
                 ``leaderboard``.
-        """
-        from bencheval.evaluator import BenchmarkEvaluator
 
+        Returns:
+            bencheval's leaderboard with ``partial`` and ``n_datasets``.
+        """
         chosen = {name: options.pop(name) for name in ("methods", "eligible_for") if name in options}
         rows = self.view(view, **chosen)
-        evaluator = BenchmarkEvaluator(method_col="method", task_col="dataset", seed_column="fold")
-        return evaluator.leaderboard(rows[["method", *CELL, "metric_error", "time_train_s", "time_infer_s"]], **options)
+        if view != "headline" or not partial:
+            return self._board(rows, options)
+        entries = self.entries[
+            self.entries.partial
+            & (self.entries.imputed_share <= self.settings.max_imputed_share)
+            & (self.entries.unimputable == 0)
+        ]
+        if chosen.get("methods") is not None:
+            entries = entries[entries.base_method.isin(chosen["methods"])]
+        own = self.results[self.results.method.isin(entries.method)]
+        by_datasets: dict[frozenset[str], list[str]] = {}
+        for method, held in own.groupby("method", sort=False):
+            by_datasets.setdefault(frozenset(held.dataset), []).append(method)
+        boards = [self._board(rows, options)] if len(rows) or not by_datasets else []
+        for datasets, methods in by_datasets.items():
+            both = pd.concat([rows[rows.dataset.isin(datasets)], own[own.method.isin(methods)]], ignore_index=True)
+            boards.append(self._board(both, options).loc[methods].assign(partial=True))
+        out = pd.concat(boards) if len(boards) > 1 else boards[0]
+        out.attrs = dict(boards[0].attrs)
+        return out
 
 
 def evaluate(
@@ -257,6 +354,9 @@ def evaluate(
 ) -> Evaluation:
     """Impute the entries of the methods that are not incomplete and decide which are in the headline.
 
+    A partial method is evaluated on the datasets it has: its entries have no row on a dataset it lacks, and
+    they are not in the headline.
+
     Args:
         entries: The entries of every method (:meth:`TabArenaV0pt2Context.entries`).
         states: The state of every method by name (:func:`method_state`).
@@ -266,10 +366,15 @@ def evaluate(
     settings = settings or EvaluationSettings()
     done = [name for name, state in states.items() if state.state != "incomplete"]
     results = impute(entries[entries.base_method.isin(done)], cells, settings)
+    lacked = [(name, dataset) for name in done for dataset in states[name].lacks]
+    if lacked:  # a partial method has no value on a dataset it lacks, and none is imputed
+        at = pd.MultiIndex.from_frame(results[["base_method", "dataset"]])
+        results = results[~at.isin(lacked)].reset_index(drop=True)
     rows = []
     for (method, base), held in results.groupby(["method", "base_method"], sort=False):
         share = float(held.imputed.mean())
         unimputable = int(held.metric_error.isna().sum())
+        partial = states[base].partial
         rows.append(
             {
                 "method": method,
@@ -279,10 +384,21 @@ def evaluate(
                 "imputed": int(held.imputed.sum()),
                 "imputed_share": share,
                 "unimputable": unimputable,
-                "headline": share <= settings.max_imputed_share and unimputable == 0,
+                "partial": partial,
+                "headline": share <= settings.max_imputed_share and unimputable == 0 and not partial,
             }
         )
-    columns = ["method", "base_method", "state", "cells", "imputed", "imputed_share", "unimputable", "headline"]
+    columns = [
+        "method",
+        "base_method",
+        "state",
+        "cells",
+        "imputed",
+        "imputed_share",
+        "unimputable",
+        "partial",
+        "headline",
+    ]
     position = cells.set_index(["dataset", "repeat", "outer_fold"]).fold
     limited = []
     for name in done:

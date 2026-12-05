@@ -77,7 +77,7 @@ name that is gone.
 | R-FAIL-1 | Nothing falls back: the benchmark never substitutes a subsample, a cheaper config or another prediction. | `tabarena/run/item.py::run_item` |
 | R-FAIL-2 | Every failed item has a failure record with an exit cause. The item writes it for an exception, and the launcher writes it for an item it killed. | `tabarena/run/record.py::FailureRecord` |
 | R-FAIL-3 | A method is complete when every failure is fixed and rerun, or signed off as unfixable by a maintainer with a class and a written reason. Only infrastructure failures and preemptions are rerun automatically. | `tabflow/triage.py::triage` |
-| R-FAIL-4 | A method has one of three states: complete, complete with exclusions, incomplete. An incomplete method enters no leaderboard. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::method_state` |
+| R-FAIL-4 | A method has one of three states: complete, complete with exclusions, incomplete. An incomplete method enters no leaderboard. A dataset whose build the release a method ran on does not hold counts for no state: the method is partial, it is evaluated on the datasets it has, no value is imputed on the others, and its leaderboard row is marked. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::method_state` |
 | R-FAIL-5 | Imputation happens only in evaluation. Working values: the random forest default stands in, an entry with more than 5% imputed cells leaves the headline, and a dataset with more than a third of failed splits is imputed whole. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::EvaluationSettings` |
 | R-FAIL-6 | A size limit is data on the method's class, depends only on size and is known before the run. A task beyond it is unsupported input, checked against the largest single fit. | `tabarena/method/settings.py::largest_fit_rows` |
 | R-FAIL-7 | Not allowed: thresholds placed around the failing datasets, extra time or other hardware for some tasks. | planned |
@@ -168,7 +168,7 @@ name that is gone.
 |---|---|---|
 | R-ARENA-1 | The v0.2 run path and the code that only the legacy arenas need do not import each other. The converter of hosted legacy results is the one exception. | `tests/integration/test_import_contract.py::test_import_linter_keeps_both_contracts` |
 | R-ARENA-2 | Legacy results never enter a v0.2 aggregate, and the legacy arenas keep their seeds and their protocol. | planned |
-| R-ARENA-3 | An Elo is valid within one release. | planned |
+| R-ARENA-3 | An Elo is valid within one release. A leaderboard anchors it: the first reference entry has 1,000 on every board that holds it. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::Evaluation` |
 | R-ARENA-4 | The full set is the reference until an official default subset is chosen after the reference panel. Lite is no official protocol. | `tabarena/contexts/tabarena_v0pt2/subsets.py::SUBSETS` |
 
 ## Glossary

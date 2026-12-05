@@ -105,8 +105,10 @@ def test_a_record_counts_for_a_release_by_its_build_and_its_scorer(two_releases)
         RecordSource(store, METHOD, specs=new)
 
     assert TabArenaV0pt2Context(RELEASE, n_configs=2).state(store, METHOD, subset=FIRST).state == "complete"
+    newer = TabArenaV0pt2Context(NEW, n_configs=2).state(store, METHOD, subset=FIRST)
+    assert (newer.state, newer.missing, newer.stale) == ("incomplete", 2, 2), "toy_cost waits for a rescore"
+    assert newer.lacks == ("toy_reg",), "the release of the upload holds another build, so it is no missing item"
     newer = TabArenaV0pt2Context(NEW, n_configs=2)
-    assert newer.state(store, METHOD, subset=FIRST).stale == 4
     assert set(newer.entries(store, METHOD, subset=FIRST).dataset) == {"toy_multi"}
 
 
@@ -160,6 +162,8 @@ def test_a_rescore_makes_an_upload_count_for_a_release_with_another_scorer(two_r
     assert (state.state, state.missing, state.stale) == ("incomplete", 2, 2), "toy_reg needs a rerun"
     context = TabArenaV0pt2Context(NEW, n_configs=2)
     assert context.state(store, METHOD, subset=UNCHANGED_ROWS).state == "complete"
+    whole = context.state(store, METHOD, subset=FIRST)
+    assert (whole.state, whole.partial, whole.lacks, whole.missing) == ("complete", True, ("toy_reg",), 0)
     entries = context.entries(store, METHOD, subset=UNCHANGED_ROWS)
     default = entries[(entries.dataset == "toy_cost") & (entries.variant == "default")]
     assert default.metric_error.iloc[0] == rescored[0].scores.test_error
