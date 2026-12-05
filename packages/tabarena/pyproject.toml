@@ -319,7 +319,8 @@ Issues = "https://github.com/autogluon/tabarena/issues"
 # .pre-commit-config.yaml so local, pre-commit, and CI all agree.
 [dependency-groups]
 lint = ["ruff==0.14.0"]
-test = ["pytest>=7"]
+# import-linter checks `[tool.importlinter]` of the root pyproject.toml from inside pytest.
+test = ["pytest>=7", "import-linter>=2.0"]
 dev = [{ include-group = "lint" }, { include-group = "test" }]
 
 [tool.setuptools]

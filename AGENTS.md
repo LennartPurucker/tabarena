@@ -60,6 +60,17 @@ pip install pre-commit && pre-commit install   # one-time, per clone
 
 After that, `git commit` runs ruff on staged files; if a hook reformats or fixes anything the commit aborts — re-`git add` and commit again. The ruff version is pinned identically in `.pre-commit-config.yaml`, the CI workflow, and the `lint` dependency group in `packages/tabarena/pyproject.toml`; keep all three in sync.
 
+### Import contracts
+
+The v0.2 run path (`tabarena.pipeline`, `run`, `method`, `store`, `certify`, `contexts.tabarena_v0pt2` and the `tabflow` package) and the code that only TabArena-v0.1 and BeyondArena need (`tabarena.benchmark`, `end_to_end`, `nips2025_utils`, the two legacy contexts with their base class, and `tabflow_slurm`) do not import each other. Both sides are listed once, under `[tool.importlinter]` in the root `pyproject.toml`.
+
+```bash
+lint-imports                                             # import-linter; needs all three packages installed
+pytest tests/integration/test_import_contract.py         # the same check, plus what is loaded at import time
+```
+
+The one exception is `tabarena.store.convert`, which reads hosted legacy results. Both sides may import the shared modules (`models`, `systems`, `repository`, `simulation`, `utils`, `evaluation`, bencheval). A new module of `tabarena` has to join one of the three groups; the test names the module when it does not.
+
 ## Testing
 
 Tests live in a single top-level `tests/` dir, organized to mirror `src/`

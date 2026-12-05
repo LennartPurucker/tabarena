@@ -9,25 +9,27 @@ its own and shares no code with the other two.
 
 Re-exports are resolved lazily (PEP 562) so importing ``tabarena.contexts`` does not eagerly pull
 in the heavy context modules — preserving the lazy-import cycle avoidance the runners rely on.
+The validation protocol of the two legacy arenas is resolved the same way, so importing the
+TabArena-v0.2 context loads no module of the legacy run path (``[tool.importlinter]`` in the
+root ``pyproject.toml`` names both sides).
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-# The validation protocol module is stdlib-only, so re-exporting it here is equally cheap.
-from tabarena.benchmark.validation_protocol import (
-    BEYONDARENA_VALIDATION_PROTOCOL,
-    TABARENA_V0PT1_VALIDATION_PROTOCOL,
-    ValidationProtocol,
-    ValidationProtocolError,
-)
-
 # CacheConfig lives in the lightweight top-level `tabarena.caching` module (only `os` + deferred
 # imports), so re-exporting it here is cheap and does not pull in the heavy context modules.
 from tabarena.caching import CacheConfig
 
 if TYPE_CHECKING:
+    from tabarena.benchmark.validation_protocol import (
+        BEYONDARENA_VALIDATION_PROTOCOL,
+        TABARENA_V0PT1_VALIDATION_PROTOCOL,
+        ValidationProtocol,
+        ValidationProtocolError,
+    )
+
     from .abstract_arena_context import AbstractArenaContext
     from .beyondarena.context import BeyondArenaContext
     from .tabarena.context import TabArenaContext
@@ -46,10 +48,14 @@ __all__ = [
 ]
 
 _EXPORTS = {
-    "AbstractArenaContext": "abstract_arena_context",
-    "TabArenaContext": "tabarena.context",
-    "BeyondArenaContext": "beyondarena.context",
-    "TabArenaV0pt2Context": "tabarena_v0pt2.context",
+    "AbstractArenaContext": "tabarena.contexts.abstract_arena_context",
+    "TabArenaContext": "tabarena.contexts.tabarena.context",
+    "BeyondArenaContext": "tabarena.contexts.beyondarena.context",
+    "TabArenaV0pt2Context": "tabarena.contexts.tabarena_v0pt2.context",
+    "BEYONDARENA_VALIDATION_PROTOCOL": "tabarena.benchmark.validation_protocol",
+    "TABARENA_V0PT1_VALIDATION_PROTOCOL": "tabarena.benchmark.validation_protocol",
+    "ValidationProtocol": "tabarena.benchmark.validation_protocol",
+    "ValidationProtocolError": "tabarena.benchmark.validation_protocol",
 }
 
 
@@ -59,4 +65,4 @@ def __getattr__(name: str):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     import importlib
 
-    return getattr(importlib.import_module(f"{__name__}.{module}"), name)
+    return getattr(importlib.import_module(module), name)
