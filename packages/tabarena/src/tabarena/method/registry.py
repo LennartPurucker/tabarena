@@ -141,7 +141,8 @@ def explain_item(item: Any) -> str:
         for name, ref in settings.pipeline.refs().items()
     ]
     budget = item.budget
-    lines.append(f"  budget: fit {budget.fit_s:,.0f} s, predict {budget.predict_s}, setup {budget.setup_s:,.0f} s")
+    predict = "no limit" if budget.predict_s is None else f"{budget.predict_s:,.0f} s"
+    lines.append(f"  budget: fit {budget.fit_s:,.0f} s, predict {predict}, setup {budget.setup_s:,.0f} s")
     try:
         spec = Task.open(item.task).spec
     except Exception as error:

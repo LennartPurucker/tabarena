@@ -12,7 +12,7 @@ import pytest
 from data_foundry.task import Predictions
 
 import tabarena.run.item as item_module
-from tabarena.method import MethodEntry, register_method, settings_of
+from tabarena.method import MethodEntry, explain_item, register_method, settings_of
 from tabarena.pipeline import (
     SYSTEM_PIPELINE,
     FeatureCache,
@@ -327,6 +327,19 @@ def test_the_context_states_what_is_left_of_the_fit_budget(tmp_path, monkeypatch
     assert record.status == "ok"
     assert 49.0 < seen["budget_s"] <= 50.0 and seen["cpus"] >= 1 and seen["metric"] == "roc_auc" and seen["scratch"]
     assert seen["seeds"] == record.seeds
+
+
+def test_an_item_is_explained_in_words_before_it_runs(tmp_path):
+    task = toy_task(tmp_path, n=600)
+    text = explain_item(toy_item(task, fold=1, budget=Budget(fit_s=3600.0, predict_s=1800.0, setup_s=900.0)))
+    lines = text.splitlines()
+    assert lines[0] == "ToySystem c0 on toy r0 f1 (system)"
+    assert "  budget: fit 3,600 s, predict 1,800 s, setup 900 s" in lines
+    assert any(line.startswith("  validation: default_validation@1 {'folds': 8,") for line in lines)
+    # 400 train rows, of which seven of eight folds are one fit
+    assert lines[-1] == "  largest single fit: 350 rows x 3 features; limits broken: none"
+    unlimited = explain_item(toy_item(task, budget=Budget(fit_s=60.0, predict_s=None)))
+    assert "  budget: fit 60 s, predict no limit, setup 900 s" in unlimited.splitlines()
 
 
 def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
