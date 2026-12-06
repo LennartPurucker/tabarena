@@ -18,9 +18,8 @@ pytest.importorskip("lightgbm")
 pytest.importorskip("data_foundry.release")
 
 from autogluon.tabular.models import LGBModel, RFModel
-from data_foundry.collections import get_dev_collection
 from data_foundry.release import get_release
-from data_foundry.task import Predictions, Task, TaskRef
+from data_foundry.task import Predictions, TaskRef
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
 from tabarena.contexts.tabarena_v0pt2.tuning import Tuner, split_position
@@ -33,13 +32,8 @@ from tests.tabarena.store.conftest import host
 
 pytestmark = pytest.mark.network
 
-RELEASE = "TabArena-v0.2-dev-tiny-hub@2026.12.0-rc3"
-COLLECTION = "TabArena-v0.2-dev-tiny"
+RELEASE = "TabArena-v0.2-dev-tiny-hub@2026.12.0-rc4"
 METHODS = ("tiny_LightGBM", "tiny_RandomForest", "tiny_HistGB")
-NEEDS_REBUILD = {"predict_students_dropout_and_academic_success": {"time_unit": "years"}}
-"""Task metadata that the container of the release lacks: its gap is in years on a numeric year column without a
-calendar, so an inner split cannot repeat the gap. The dataset's definition states it now; the entry goes when the
-container is rebuilt."""
 
 
 class _Encoder:
@@ -113,15 +107,7 @@ def tiny(tmp_path_factory):
     register_method(MethodEntry("tiny_LightGBM", LGBModel, ({"num_boost_round": 200},)), replace=True)
     register_method(MethodEntry("tiny_RandomForest", RFModel, ({"n_estimators": 50},)), replace=True)
     register_method(MethodEntry("tiny_HistGB", HistGB, ({},)), replace=True)
-    refs = {}
-    for spec in specs:
-        if spec.name in NEEDS_REBUILD:
-            container = get_dev_collection(COLLECTION, hub_only=True).get_dataset(spec.name)
-            for name, value in NEEDS_REBUILD[spec.name].items():
-                setattr(container.task_metadata, name, value)
-            refs[spec.name] = Task.from_container(container, path=root / "local" / spec.name, seed=spec.seed).ref
-        else:
-            refs[spec.name] = TaskRef(name=spec.name, release=RELEASE)
+    refs = {spec.name: TaskRef(name=spec.name, release=RELEASE) for spec in specs}
     budget = Budget(fit_s=900.0, predict_s=900.0, setup_s=900.0)
     items = [
         WorkItem(method, 0, refs[spec.name], spec.split_facts[0].repeat, spec.split_facts[0].fold, budget)
@@ -173,7 +159,7 @@ def test_the_simulation_of_one_config_has_the_errors_of_its_record_on_every_rele
     """
     specs, _, env = tiny
     root = env.out.parent
-    by_name = {spec.name: spec for spec in specs if spec.name not in NEEDS_REBUILD}
+    by_name = {spec.name: spec for spec in specs}
     write_references(RELEASE, root / "bucket", datasets=list(by_name))
     records = {(item.method, item.task.name): record for item, record in ran}
     simulated = 0
@@ -195,4 +181,4 @@ def test_the_simulation_of_one_config_has_the_errors_of_its_record_on_every_rele
             assert alone["metric_error_raw"] == pytest.approx(record.scores.test_error_raw, rel=1e-6), (method, name)
             assert alone["metric_error_val"] == pytest.approx(record.scores.val_error, rel=1e-6), (method, name)
             simulated += 1
-    assert simulated == 2 * len(by_name) == 16, "the two models report validation on every released task"
+    assert simulated == 2 * len(by_name) == 18, "the two models report validation on every released task"
