@@ -422,18 +422,18 @@ def test_folds_fitted_in_ray_workers_report_the_same_as_in_process(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- the warm-up
-def test_only_a_bag_with_parallel_folds_on_cpus_has_ray_started_by_the_warmup(monkeypatch):
+def test_only_a_bag_with_parallel_folds_has_ray_started_by_the_warmup(monkeypatch):
     monkeypatch.setenv(ENV_CPUS, "6")
     monkeypatch.setenv(ENV_GPUS, "0")
     settings = settings_of(LGBModel)
-    assert AutoGluonMethod(LGBModel, settings=settings)._ray_cpus() == 6
-    assert AutoGluonMethod(LGBModel, settings=settings.replace(parallel_folds=False))._ray_cpus() is None
+    assert AutoGluonMethod(LGBModel, settings=settings)._ray_resources() == (6, 0)
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(parallel_folds=False))._ray_resources() is None
     for validation in (Holdout(0.2), NoValidation()):
         one_fit = settings.replace(pipeline=settings.pipeline.replace(validation=validation))
-        assert AutoGluonMethod(LGBModel, settings=one_fit)._ray_cpus() is None
-    monkeypatch.setenv(ENV_GPUS, "1")
-    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=1))._ray_cpus() is None
-    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=0))._ray_cpus() == 6
+        assert AutoGluonMethod(LGBModel, settings=one_fit)._ray_resources() is None
+    monkeypatch.setenv(ENV_GPUS, "1")  # AutoGluon runs the folds of a GPU bag as Ray tasks too
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=1))._ray_resources() == (6, 1)
+    assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=0))._ray_resources() == (6, 0)
 
 
 def test_the_warmup_runs_what_the_class_declares(tmp_path, monkeypatch):

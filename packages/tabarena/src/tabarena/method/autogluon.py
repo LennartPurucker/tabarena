@@ -279,17 +279,17 @@ class AutoGluonMethod:
         """Import what fit and predict need, start Ray for parallel folds and run the warm-up the class declares.
 
         It sees no data. AutoGluon starts Ray inside the fit when it is not running, so a bag whose folds run in
-        parallel on CPUs gets it started here, with the resources the fit passes.
+        parallel gets it started here, with the resources the fit passes.
         """
         for module in self.settings.warmup_modules:
             with contextlib.suppress(ImportError):
                 importlib.import_module(module)
-        cpus = self._ray_cpus()
-        if cpus is not None:
+        resources = self._ray_resources()
+        if resources is not None:
             from tabarena.utils.ray_utils import ensure_ray_initialized
 
             with contextlib.suppress(Exception):  # AutoGluon starts Ray inside the fit when this fails
-                ensure_ray_initialized(num_cpus=cpus, num_gpus=None)
+                ensure_ray_initialized(num_cpus=resources[0], num_gpus=resources[1] or None)
         from tabarena.models.warmup import warmup_model_cls
 
         # What the class declares by TabArena's convention: its ``warmup`` classmethod, torch with the CUDA context
@@ -301,18 +301,19 @@ class AutoGluonMethod:
             dummy_fit=False,
         )
 
-    def _ray_cpus(self) -> int | None:
-        """The CPUs Ray is started with when a fit of this method runs its fold models as Ray tasks.
+    def _ray_resources(self) -> tuple[int, int] | None:
+        """The CPUs and GPUs Ray is started with when a fit of this method runs its fold models as Ray tasks.
 
-        That is a fit with parallel folds, several of them, and no GPU. ``None`` for every other fit.
+        That is a fit with parallel folds and several of them, on CPUs or on a GPU: AutoGluon runs the folds of a
+        GPU bag as Ray tasks too. ``None`` for every other fit.
         """
         from tabarena.run.machine import Machine
 
         settings, machine = self.settings, Machine.detect()
         one_fit = type(settings.pipeline.validation).__name__ in ("NoValidation", "Holdout")
-        if not settings.parallel_folds or one_fit or min(settings.gpus, machine.gpus) > 0:
+        if not settings.parallel_folds or one_fit:
             return None
-        return machine.cpus
+        return machine.cpus, min(settings.gpus, machine.gpus)
 
     # ------------------------------------------------------------------------------------------------ fit
     def fit(self, train: TrainData, *, ctx: FitContext) -> AutoGluonFitted:
