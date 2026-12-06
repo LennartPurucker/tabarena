@@ -22,7 +22,7 @@ from tabarena.pipeline import FeatureSteps, Holdout, NoValidation, Refit, check_
 from tabarena.run import read_arrays, run_item
 from tabarena.run.machine import ENV_CPUS, ENV_GPUS
 from tabarena.utils.ray_utils import DISABLE_RAY_WARMUP_ENV
-from tests.tabarena.method.helpers import LimitedSpyModel, SpyModel, TargetMean, fit_method, logs
+from tests.tabarena.method.helpers import LimitedSpyModel, RefitsInItsBag, SpyModel, TargetMean, fit_method, logs
 from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
 
 
@@ -195,6 +195,20 @@ def test_a_refit_predicts_test_with_one_model_on_all_rows(tmp_path):
     assert raw.kind == "value"
     assert raw.values.shape == (300,)
     assert report.children_test == ()
+
+
+def test_a_class_that_refits_inside_its_bag_keeps_its_fold_models(tmp_path):
+    """AutoGluon's refit inside a bag drops the fold models; the adapter runs the refit itself, after them."""
+    task = toy_task(tmp_path, n=900)
+    _, train, seeds, method, fitted = fit_method(RefitsInItsBag, task, {"log": str(tmp_path / "log")})
+    fits, report = logs(tmp_path / "log"), fitted.report()
+
+    assert method.settings.refit_folds
+    assert len(fits) == 9
+    assert fits[-1]["rows"] == train.X.index.tolist()
+    assert fits[-1]["seed"] == seeds.refit
+    assert (len(report.child_fit_rows), len(report.child_val_errors), report.refit) == (8, 8, True)
+    assert len(fitted.validation.oof) == 1
 
 
 def test_a_model_that_cannot_refit_refuses_a_refit(tmp_path):
@@ -420,6 +434,27 @@ def test_only_a_bag_with_parallel_folds_on_cpus_has_ray_started_by_the_warmup(mo
     monkeypatch.setenv(ENV_GPUS, "1")
     assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=1))._ray_cpus() is None
     assert AutoGluonMethod(LGBModel, settings=settings.replace(gpus=0))._ray_cpus() == 6
+
+
+def test_the_warmup_runs_what_the_class_declares(tmp_path, monkeypatch):
+    """A model of TabArena's registry names its imports in ``warmup_modules`` and may state a ``warmup`` of its own."""
+    (tmp_path / "declared_for_warmup.py").write_text("LOADED = True\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "declared_for_warmup", raising=False)
+    calls = []
+
+    class Declares(SpyModel):
+        warmup_modules = ("declared_for_warmup",)
+
+        @classmethod
+        def warmup(cls, **context) -> None:
+            calls.append(context)
+
+    settings = settings_of(Declares).replace(parallel_folds=False, cheap_hyperparameters={"rounds": 1})
+    AutoGluonMethod(Declares, settings=settings).warmup()
+
+    assert "declared_for_warmup" in sys.modules
+    assert [call["hyperparameters"] for call in calls] == [{"rounds": 1}]
 
 
 def test_the_warmup_starts_ray_with_the_cpus_of_the_fit():

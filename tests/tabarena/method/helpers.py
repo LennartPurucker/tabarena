@@ -64,6 +64,14 @@ class SpyModel(AbstractModel):
         return {"can_refit_full": True}
 
 
+class RefitsInItsBag(SpyModel):
+    """A class that asks AutoGluon to fit it again on all rows inside its bag, as the pretrained models do."""
+
+    @classmethod
+    def _get_default_ag_args_ensemble(cls, **kwargs) -> dict:
+        return {**super()._get_default_ag_args_ensemble(**kwargs), "refit_folds": True}
+
+
 class LimitedSpyModel(SpyModel):
     """The spy with a row limit of its own, as a foundation model states one."""
 

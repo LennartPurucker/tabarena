@@ -122,3 +122,28 @@ def test_unknown_checks_and_tiers_are_refused(tmp_path):
         certify("CertifyToy", only=["ignores_labels"], work=tmp_path)
     with pytest.raises(ValueError, match="tiers are fast and large"):
         certify("CertifyToy", tier="slow", work=tmp_path)
+
+
+def test_the_command_starts_again_without_the_thread_variables_of_the_shell(monkeypatch, capsys):
+    """SkyPilot starts a job with ``OMP_NUM_THREADS=1``, and an item runs without it."""
+    import os
+    import sys
+
+    from tabarena.certify import cli
+
+    started = []
+    monkeypatch.setattr(os, "execve", lambda *args: started.append(args))
+    for name in cli.THREAD_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    cli.restart_without_thread_limits()
+    assert not started
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    monkeypatch.setenv("KEPT", "yes")
+    cli.restart_without_thread_limits()
+
+    ((executable, argv, env),) = started
+    assert (executable, argv) == (sys.executable, [sys.executable, *sys.orig_argv[1:]])
+    assert "OMP_NUM_THREADS" not in env and env["KEPT"] == "yes"
+    assert "OMP_NUM_THREADS" in capsys.readouterr().out

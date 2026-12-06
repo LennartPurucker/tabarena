@@ -25,6 +25,7 @@ import psutil
 
 from tabarena.run import deadline, read_heartbeat, record_failure
 from tabarena.run.budget import GRACE_S
+from tabarena.run.environment import THREAD_ENV
 from tabarena.run.item import RECORD_FILE
 from tabarena.run.machine import ENV_MACHINE
 from tabarena.run.recorder import CLOCKS, ENV_LOCK_HASH, HEARTBEAT_S
@@ -46,15 +47,6 @@ MEMORY_HEADROOM = 0.02
 """An item is killed for memory when less than this share of the limit is free, or less than a gigabyte."""
 GPU_FREE_S = 15.0
 """Seconds the GPU may take to be free after an item's processes are gone."""
-THREAD_ENV = (
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "NUMEXPR_MAX_THREADS",
-    "OMP_PROC_BIND",
-    "OMP_PLACES",
-)
-"""Thread-pool variables a login shell may carry; a method sizes its pools from the item's cores."""
 LOG_TAIL = 4_000
 COMMIT_TRIES, COMMIT_WAIT_S = 3, 5.0
 """How often the upload of a finished item is tried, and the seconds between two tries."""

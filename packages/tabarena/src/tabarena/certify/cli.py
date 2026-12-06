@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tabarena.certify.certificate import read_certificates
 from tabarena.certify.run import certify
+from tabarena.run.environment import THREAD_ENV
 
 if TYPE_CHECKING:
     from tabarena.certify.certificate import Certificate
@@ -45,6 +48,20 @@ def summary(certificate: Certificate) -> str:
     if properties:
         lines.append("  properties: " + ", ".join(f"{k}={json.dumps(v, default=str)}" for k, v in properties.items()))
     return "\n".join(lines)
+
+
+def restart_without_thread_limits() -> None:
+    """Start the command again without the thread-pool variables of the shell, when it carries any.
+
+    The launcher drops them for an item, and what certify measures has to be what an item does. The libraries read
+    the variables when they are loaded, so this process is replaced by one with the same command line.
+    """
+    held = {name: os.environ[name] for name in THREAD_ENV if name in os.environ}
+    if not held:
+        return
+    print(f"certify: started again without {held}, as an item runs.", flush=True)
+    env = {name: value for name, value in os.environ.items() if name not in THREAD_ENV}
+    os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], env)  # noqa: S606
 
 
 def _parser() -> argparse.ArgumentParser:

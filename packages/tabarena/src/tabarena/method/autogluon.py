@@ -276,7 +276,7 @@ class AutoGluonMethod:
             )
 
     def warmup(self) -> None:
-        """Import what fit and predict need, start Ray for parallel folds and run the model's declared warm-up.
+        """Import what fit and predict need, start Ray for parallel folds and run the warm-up the class declares.
 
         It sees no data. AutoGluon starts Ray inside the fit when it is not running, so a bag whose folds run in
         parallel on CPUs gets it started here, with the resources the fit passes.
@@ -290,9 +290,16 @@ class AutoGluonMethod:
 
             with contextlib.suppress(Exception):  # AutoGluon starts Ray inside the fit when this fails
                 ensure_ray_initialized(num_cpus=cpus, num_gpus=None)
-        warm = getattr(self.model_cls, "warmup", None)
-        if callable(warm):
-            warm(problem_type=None, num_cpus=None, num_gpus=None, hyperparameters=self.settings.cheap_hyperparameters)
+        from tabarena.models.warmup import warmup_model_cls
+
+        # What the class declares by TabArena's convention: its ``warmup`` classmethod, torch with the CUDA context
+        # for a torch model, and its ``warmup_modules``. A class that fits on CPUs gets no CUDA context.
+        warmup_model_cls(
+            self.model_cls,
+            num_gpus=None if self.settings.gpus else 0,
+            hyperparameters=self.settings.cheap_hyperparameters,
+            dummy_fit=False,
+        )
 
     def _ray_cpus(self) -> int | None:
         """The CPUs Ray is started with when a fit of this method runs its fold models as Ray tasks.
@@ -494,6 +501,9 @@ class _Work:
             "oof_per_fold": True,
             "model_random_seed": self.ctx.seeds.children(len(pairs), vary=vary)[r * k],
             "vary_seed_across_folds": vary,
+            # The final model of the pipeline decides the refit and `_refit` runs it. A class that asks AutoGluon
+            # for one inside the bag would lose its fold models, and with them the facts of the children.
+            "refit_folds": False,
         }
         if not settings.parallel_folds:
             ensemble["fold_fitting_strategy"] = "sequential_local"

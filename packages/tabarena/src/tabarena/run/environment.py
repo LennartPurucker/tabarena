@@ -16,6 +16,16 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+THREAD_ENV = (
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+    "OMP_PROC_BIND",
+    "OMP_PLACES",
+)
+"""Thread-pool variables a login shell or a scheduler's job may carry. An item runs without them, because a method
+sizes its pools from the item's cores; SkyPilot starts the commands of a job with ``OMP_NUM_THREADS=1``."""
 CODE_STAMP = ".code_sha"
 """The file in a shipped folder that holds the identity of its code."""
 
