@@ -222,7 +222,7 @@ Each row is a decision of the design board with the id it has there.
 | D35, D42 | A certificate is required for the gates, with a recorded override. The large tier and the GPU checks run as a scheduled job on the benchmark's machine types. |
 | D36 | R2: bucket lock, two tokens, conditional writes, a delete alert, and a second copy of the small tiers. |
 | D37, D38, D39 | A hash of labels and rows in every record and the arrays once per split. Each repeat's own out-of-fold predictions. A holdout view can be built from a bag's stored arrays later. |
-| D43, D48 | One root seed per dataset, stored by Data Foundry. The refit has its own seed. |
+| D43, D48 | One root seed per dataset, stored by Data Foundry. The refit has its own seed when the bag children vary theirs; a method that keeps one seed for its children keeps it for the refit (`Seeds.final`). |
 | D45, D47 | Rare classes: the data stays as it is, and by default the rows of a class with one row or one group are dropped. |
 | D46 | Ray starts in every item that fits folds in parallel, as today. |
 

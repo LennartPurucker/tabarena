@@ -35,6 +35,7 @@ def test_seeds_follow_the_rules_of_the_board():
     assert a.refit not in (a.model, a.data)
     assert a.children(3, vary=True) == (a.model, a.model + 1, a.model + 2)
     assert a.children(3, vary=False) == (a.model,) * 3
+    assert (a.final(vary=True), a.final(vary=False)) == (a.refit, a.model)  # one seed stays one seed
     assert Seeds.derive(7, 0, 0, 0) == a
     seeds = [Seeds.derive(root, 0, 0, c) for root in range(50) for c in range(50)]
     assert all(0 <= s.model < 2**30 and 0 <= s.data < 2**30 and 0 <= s.refit < 2**30 for s in seeds)

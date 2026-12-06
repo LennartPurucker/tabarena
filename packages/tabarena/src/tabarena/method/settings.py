@@ -42,6 +42,8 @@ except ImportError:  # an AutoGluon without ModelSpec: the same type, defined he
         def __post_init__(self) -> None:
             if self.problem_types is not None and not isinstance(self.problem_types, tuple):
                 object.__setattr__(self, "problem_types", tuple(self.problem_types))
+            if self.refit_folds:  # a refit that predicts test is a fit on all rows: stating it states both
+                object.__setattr__(self, "can_refit_full", True)
 
         def replace(self, **changes: Any) -> ModelSpec:
             """A copy with ``changes`` applied."""

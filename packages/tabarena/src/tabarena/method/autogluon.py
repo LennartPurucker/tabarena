@@ -436,6 +436,11 @@ class _Work:
             return autogluon_scorer(self.kept.scorer, self.info, present=self.present, folder=self.folder)
         return fit_metric
 
+    @property
+    def final_seed(self) -> int:
+        """The seed of the one fit on all sampled rows: its own when the children vary theirs, else the model seed."""
+        return self.ctx.seeds.final(vary=bool(self.settings.seed_per_child))
+
     def _hyperparameters(self, *, seed: int | None = None, refit: bool = False) -> dict:
         settings, pipe = self.settings, self.settings.pipeline
         hp = dict(self.method.hyperparameters)
@@ -454,7 +459,7 @@ class _Work:
             if seed is not None:
                 hp[settings.seed_param] = seed
             if refit:
-                hp["ag.refit_hyperparameters"] = {settings.seed_param: self.ctx.seeds.refit}
+                hp["ag.refit_hyperparameters"] = {settings.seed_param: self.final_seed}
         return {self.cls: hp}
 
     def init_args(self, tag: str) -> dict:
@@ -480,7 +485,7 @@ class _Work:
 
     def single_args(self) -> dict:
         """One fit on all rows, without validation."""
-        hp = self._hyperparameters(seed=self.ctx.seeds.refit)
+        hp = self._hyperparameters(seed=self.final_seed)
         return dict(train_data=self.frame, hyperparameters=hp, num_bag_folds=0, validation_mode="none")
 
     def holdout_args(self, splits: InnerSplits, refit: bool) -> dict:
@@ -545,7 +550,7 @@ class _Work:
         took = time.perf_counter() - start
         report = self.report
         report.refit, report.refit_s, report.fit_no_val_s = True, took, took
-        report.child_seeds = [self.ctx.seeds.refit] if self.settings.seed_param else []
+        report.child_seeds = [self.final_seed] if self.settings.seed_param else []
         model = predictor._trainer.load_model(name)
         report.trained = dict(getattr(model, "params_trained", None) or {})
         self.estimated(model)

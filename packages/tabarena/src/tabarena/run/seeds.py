@@ -30,7 +30,7 @@ class Seeds:
     model: int
     """Model randomness; changes with the config."""
     refit: int
-    """The one fit on all sampled rows: the refit, or a fit without validation."""
+    """The one fit on all sampled rows of a method whose bag children vary their seed (:meth:`final`)."""
     replicate: int = 0
     """0 on the board; other values are seed studies."""
 
@@ -48,3 +48,12 @@ class Seeds:
         ``vary`` follows AutoGluon's rule, which takes one seed and no list.
         """
         return tuple(self.model + k if vary else self.model for k in range(n))
+
+    def final(self, *, vary: bool) -> int:
+        """The seed of the one fit on all sampled rows: the refit, or a fit without validation.
+
+        A method that gives each bag child a seed of its own gets one more for this fit (:attr:`refit`). A method
+        that keeps one seed for its children keeps it here too, so the model that predicts test has the randomness
+        its folds validated.
+        """
+        return self.refit if vary else self.model

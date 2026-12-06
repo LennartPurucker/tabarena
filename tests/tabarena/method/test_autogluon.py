@@ -16,7 +16,7 @@ pytest.importorskip("lightgbm")
 
 from autogluon.tabular.models import LGBModel
 
-from tabarena.method import MethodEntry, register_method, settings_of
+from tabarena.method import MethodEntry, MethodSettings, register_method, settings_of
 from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class
 from tabarena.pipeline import FeatureSteps, Holdout, NoValidation, Refit, check_validation
 from tabarena.run import read_arrays, run_item
@@ -137,12 +137,12 @@ def test_a_holdout_with_a_refit_predicts_with_a_model_on_all_rows(tmp_path):
     # AutoGluon refits on the fit side followed by the held-out rows
     assert second["rows"] == first["rows"] + first["val_rows"]
     assert sorted(second["rows"]) == train.X.index.tolist()
-    assert (second["val_rows"], second["seed"]) == (None, seeds.refit)
+    assert (second["val_rows"], second["seed"]) == (None, seeds.model)  # the spy keeps one seed
     assert fitted.report().refit
     assert fitted.validation.kind == "holdout"
 
 
-def test_without_validation_one_model_is_fitted_on_all_rows_with_the_refit_seed(tmp_path):
+def test_without_validation_one_model_is_fitted_on_all_rows_with_the_seed_of_the_final_fit(tmp_path):
     task = toy_task(tmp_path, n=900)
     study = {"validation": NoValidation()}
     split, train, seeds, _, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
@@ -151,9 +151,29 @@ def test_without_validation_one_model_is_fitted_on_all_rows_with_the_refit_seed(
     assert fitted.validation is None
     assert fit["rows"] == train.X.index.tolist()
     assert fit["val_rows"] is None
-    assert fit["seed"] == seeds.refit
+    assert fit["seed"] == seeds.model
     assert fitted.report().refit
     assert fitted.predict(split.test()).values.shape == (300, 2)
+
+    varied = tmp_path / "varied"
+    fit_method(SpyModel, task, {"log": str(varied)}, study=study, seed_per_child=True)
+    assert logs(varied)[0]["seed"] == seeds.refit
+
+
+def test_the_refit_has_a_seed_of_its_own_only_when_the_children_vary_theirs(tmp_path):
+    """A method with one seed keeps it for the model that predicts test, so its folds validated that randomness."""
+    task = toy_task(tmp_path, n=900)
+    study = {"final": Refit()}
+    _, _, seeds, _, _ = fit_method(SpyModel, task, {"log": str(tmp_path / "one")}, study=study)
+    assert {fit["seed"] for fit in logs(tmp_path / "one")} == {seeds.model}
+
+    _, _, seeds, _, fitted = fit_method(
+        SpyModel, task, {"log": str(tmp_path / "own")}, study=study, seed_per_child=True
+    )
+    fits = logs(tmp_path / "own")
+    assert [fit["seed"] for fit in fits[:8]] == [seeds.model + k for k in range(8)]
+    assert fits[-1]["seed"] == seeds.refit
+    assert seeds.refit not in fitted.report().child_seeds
 
 
 def test_a_fit_without_validation_reports_the_rounds_it_trained(tmp_path):
@@ -187,7 +207,7 @@ def test_a_refit_predicts_test_with_one_model_on_all_rows(tmp_path):
     assert len(fits) == 9
     assert fits[-1]["rows"] == train.X.index.tolist()
     assert fits[-1]["val_rows"] is None
-    assert fits[-1]["seed"] == seeds.refit
+    assert fits[-1]["seed"] == seeds.model
     assert report.refit
     assert report.refit_s > 0
     assert len(fitted.validation.oof) == 1  # the fold models still validate
@@ -206,9 +226,17 @@ def test_a_class_that_refits_inside_its_bag_keeps_its_fold_models(tmp_path):
     assert method.settings.refit_folds
     assert len(fits) == 9
     assert fits[-1]["rows"] == train.X.index.tolist()
-    assert fits[-1]["seed"] == seeds.refit
+    assert fits[-1]["seed"] == seeds.model
     assert (len(report.child_fit_rows), len(report.child_val_errors), report.refit) == (8, 8, True)
     assert len(fitted.validation.oof) == 1
+
+
+def test_a_class_states_its_refit_once():
+    """``refit_folds`` says a refit predicts test, and with it that the class can be fitted on all rows."""
+    assert MethodSettings(refit_folds=True).can_refit_full
+    assert MethodSettings().replace(refit_folds=True).can_refit_full
+    assert not MethodSettings().can_refit_full
+    assert not MethodSettings(can_refit_full=True).refit_folds
 
 
 def test_a_model_that_cannot_refit_refuses_a_refit(tmp_path):
