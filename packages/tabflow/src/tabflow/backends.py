@@ -1,7 +1,8 @@
 """Where the workers of a run start: this machine, a SLURM array, or SkyPilot managed jobs.
 
 Every backend starts the same command, ``tabflow work``, once per worker. The workers share the run store
-and need no other coordination, so a launch can be repeated to add workers or to pick up what is left.
+and need no other coordination, so a launch can be repeated to add workers or to pick up what is left. A
+SkyPilot machine shares no disk with the launcher, so its launch is shipped first (:mod:`tabflow.ship`).
 """
 
 from __future__ import annotations
@@ -54,6 +55,9 @@ class Launch:
     """SkyPilot: the GPU, when ``gpus`` is not 0."""
     setup: str = ""
     """Shell lines that make the environment on a new machine (SkyPilot) or activate it (SLURM)."""
+    workdir: str | None = None
+    """SkyPilot: the folder a worker starts in, as the machine's shell reads it. A shipped run starts in the
+    folder it was built in, and names its interpreter and its mirror from there."""
     options: tuple[str, ...] = ()
     """SLURM: more ``#SBATCH`` lines, such as ``--partition=...``."""
     name: str = field(default_factory=lambda: time.strftime("tabflow-%Y%m%d-%H%M%S"))
@@ -128,7 +132,9 @@ def render_skypilot(launch: Launch) -> str:
         "name": launch.name,
         "resources": resources,
         "setup": launch.setup or "true",
-        "run": launch.worker_command("${SKYPILOT_JOB_RANK:-0}") + "\n",
+        "run": (f'cd "{launch.workdir}"\n' if launch.workdir else "")
+        + launch.worker_command("${SKYPILOT_JOB_RANK:-0}")
+        + "\n",
     }
     return yaml.safe_dump(task, sort_keys=False, width=1_000)
 

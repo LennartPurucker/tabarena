@@ -151,6 +151,22 @@ def _alive(pid: int) -> bool:
     return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
 
 
+def test_an_item_is_given_its_folders_from_the_root(flow, monkeypatch):
+    """An item's process starts in its scratch folder, where a relative mirror would name another place."""
+    seen = {}
+
+    def start(work, env):
+        seen.update(json.loads(work.spec.read_text()))
+        raise KeyboardInterrupt
+
+    monkeypatch.chdir(flow.tmp)
+    with pytest.raises(KeyboardInterrupt):
+        launch(flow.item(), "mirror", flow.store, local=flow.tmp / "local", stage_to="staged", start=start)
+
+    assert (seen["mirror"], seen["stage_to"]) == (str(flow.tmp / "mirror"), str(flow.tmp / "staged"))
+    assert seen["scratch"].startswith(str(flow.tmp / "local"))
+
+
 @pytest.mark.parametrize("method", ["ForkToy", "FlowToy"])
 def test_an_item_runs_in_its_own_process_and_its_folder_reaches_the_store(flow, method):
     item = flow.item(method=method)

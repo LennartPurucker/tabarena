@@ -100,6 +100,16 @@ def test_the_environment_hashes_change_with_a_checkout(tmp_path):
     assert changed and added and changed != added
 
 
+def test_a_shipped_folder_is_named_by_its_stamp(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    assert environment.checkout_sha(tmp_path / "pkg") is None
+
+    (tmp_path / "pkg" / environment.CODE_STAMP).write_text("0123abcd+89ef\n")
+
+    assert environment.checkout_sha(tmp_path / "pkg") == "0123abcd+89ef"
+    assert environment.checkout_sha(tmp_path) is None
+
+
 def test_the_status_of_an_item_is_read_from_a_folder_or_through_a_function(tmp_path):
     register_toy()
     task = toy_task(tmp_path)

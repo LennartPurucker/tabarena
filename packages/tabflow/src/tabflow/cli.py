@@ -94,6 +94,20 @@ def _explain(args: argparse.Namespace) -> int:
 def _launch(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
+    store = RunStore.open(args.store)
+    setup = Path(args.setup_file).read_text() if args.setup_file else ""
+    shipped: dict = {}
+    if args.ship:
+        from tabflow.ship import REMOTE_MIRROR, REMOTE_PYTHON, REMOTE_ROOT, ship
+        from tabflow.worker import check_environment
+
+        # A machine builds what is shipped for minutes; a worker there would only then find another environment.
+        check_environment(store.batch())
+        sent = ship(store.storage, mirror=args.mirror)
+        print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
+        shipped = {"python": REMOTE_PYTHON, "workdir": REMOTE_ROOT}
+        setup = sent.setup(args.store) + setup
+        args.mirror = REMOTE_MIRROR if sent.mirror else None
     launch = Launch(
         store=args.store,
         mirror=args.mirror,
@@ -107,11 +121,12 @@ def _launch(args: argparse.Namespace) -> int:
         methods=tuple(args.method or ()),
         stage_to=args.stage_to,
         instance_type=args.instance_type,
-        setup=Path(args.setup_file).read_text() if args.setup_file else "",
+        setup=setup,
         options=tuple(args.sbatch or ()),
+        **shipped,
     )
     folder = args.folder or f"tabflow_launches/{launch.name}"
-    for command in submit(launch, RunStore.open(args.store), folder, dry_run=args.dry_run):
+    for command in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(command))
     return 0
 
@@ -244,6 +259,12 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
+    sub.add_argument(
+        "--ship",
+        action="store_true",
+        help="SkyPilot: write this environment and the mirror into the run store, and build both on each machine. "
+        "The files are written with --dry-run too, because the task file names them",
+    )
     sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line, such as --partition=cpu")
     sub.add_argument("--folder", help="where the launch's files and logs go")
     sub.add_argument("--dry-run", action="store_true", help="write the files and print the commands")

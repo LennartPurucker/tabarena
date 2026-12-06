@@ -468,11 +468,13 @@ def launch(
         NodeNotCleanError: The GPU is not free after the item.
     """
     work = ItemWork.create(local or Path(tempfile.gettempdir()) / f"tabflow-{os.getpid()}", item)
+    # The item's process starts in its scratch folder, so a folder the worker was given relative to its own
+    # is named from the root.
     spec = {
         "item": item.to_dict(),
-        "mirror": None if mirror is None else str(mirror),
+        "mirror": None if mirror is None else str(Path(mirror).resolve()),
         "out": str(work.out),
-        "stage_to": None if stage_to is None else str(stage_to),
+        "stage_to": None if stage_to is None else str(Path(stage_to).resolve()),
         "scratch": str(work.scratch),
     }
     work.spec.write_text(json.dumps(spec))

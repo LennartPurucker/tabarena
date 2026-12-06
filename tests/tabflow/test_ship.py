@@ -1,0 +1,207 @@
+"""Shipping a run: the environment and the mirror go into the run store, and a new machine builds both from it."""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import os
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+import yaml
+from tabflow.cli import main
+from tabflow.ship import SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
+from tabflow.storage import FolderStorage
+from tabflow.worker import EnvironmentMismatchError
+
+from tabarena.run import WorkBatch, code_sha, lock_hash
+from tabarena.run.environment import CODE_STAMP, checkout_sha
+from tabflow import RunStore
+
+UV = """#!/bin/bash
+# Stands in for uv: writes down each call and makes the interpreter of a venv, which loads every library but one.
+echo "$*" >> "$UV_CALLS"
+if [ "$1" = venv ]; then
+    mkdir -p "${@: -1}/bin"
+    printf '#!/bin/bash\\ncase "$*" in *libnothere*) exit 1 ;; esac\\nexit 0\\n' > "${@: -1}/bin/python"
+    chmod +x "${@: -1}/bin/python"
+fi
+"""
+SUDO = '#!/bin/bash\necho "sudo $*" >> "$UV_CALLS"\n'
+LIBRARIES = {"libthere.so.1": "there1", "libnothere.so.9": "nothere9"}
+
+
+def _checkout(folder: Path) -> Path:
+    """A git checkout with a package folder, a new file and an ignored file."""
+
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.org"]
+        subprocess.run(["git", "-C", str(folder), *identity, *args], check=True, capture_output=True)  # noqa: S603, S607
+
+    (folder / "pkg").mkdir(parents=True)
+    (folder / "pkg" / "a.py").write_text("a = 1\n")
+    (folder / "tool.sh").write_text("#!/bin/bash\n")
+    (folder / "tool.sh").chmod(0o755)
+    (folder / ".gitignore").write_text("*.log\n")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    (folder / "pkg" / "new.py").write_text("b = 1\n")
+    (folder / "run.log").write_text("not shipped\n")
+    return folder
+
+
+def _frozen(checkout: Path) -> str:
+    return f"numpy==2.3.4\ntorch==2.15.0+cpu\n-e file://{checkout}/pkg\n"
+
+
+def test_the_lines_of_a_freeze_are_sorted_by_what_a_machine_does_with_them():
+    frozen = parse_freeze(
+        "# a comment\nnumpy==2.3.4\n-e file:///work/tabarena/packages/tabarena\n"
+        "data-foundry @ file:///work/data%20foundry\nsome @ https://example.org/some-1.0-py3-none-any.whl\n"
+    )
+
+    assert frozen.pins == ("numpy==2.3.4", "some @ https://example.org/some-1.0-py3-none-any.whl")
+    assert frozen.editable == (Path("/work/tabarena/packages/tabarena"),)
+    assert frozen.installs == (Path("/work/data foundry"),)
+    with pytest.raises(ShipError, match="only local folders"):
+        parse_freeze("-e git+https://example.org/repo.git#egg=repo\n")
+
+
+def test_a_checkout_is_packed_as_it_is_on_disk_and_keeps_its_identity(tmp_path):
+    checkout = _checkout(tmp_path / "repo")
+    sent = checkout_sha(checkout / "pkg")
+
+    data, shas = pack(checkout, ["pkg"])
+
+    assert "+" in sent  # the new file is a difference to the commit
+    assert shas == {"pkg": sent}
+    assert pack(checkout, ["pkg"])[0] == data
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data))) as archive:
+        members = {member.name: member for member in archive.getmembers()}
+        archive.extractall(tmp_path / "there", filter="data")
+    assert sorted(members) == [".gitignore", f"pkg/{CODE_STAMP}", "pkg/a.py", "pkg/new.py", "tool.sh"]
+    assert (members["tool.sh"].mode, members["pkg/a.py"].mode) == (0o755, 0o644)
+    assert checkout_sha(tmp_path / "there" / "pkg") == sent
+    assert checkout_sha(tmp_path / "there") is None
+
+    with pytest.raises(ShipError, match="itself a shipped checkout"):
+        pack(_checkout_from(tmp_path / "there"), ["pkg"])
+
+
+def _checkout_from(folder: Path) -> Path:
+    """Make an unpacked archive a git checkout of its own."""
+    subprocess.run(["git", "-C", str(folder), "init", "-q"], check=True, capture_output=True)  # noqa: S603, S607
+    return folder
+
+
+def test_a_new_machine_builds_what_was_shipped(tmp_path, monkeypatch):
+    checkout = _checkout(tmp_path / "repo")
+    mirror = tmp_path / "mirror"
+    (mirror / "tasks" / "small").mkdir(parents=True)
+    (mirror / "tasks" / "small" / "data.parquet").write_bytes(b"rows")
+    storage = FolderStorage(tmp_path / "store")
+
+    sent = ship(storage, frozen=_frozen(checkout), mirror=mirror, python_version="3.12", libraries=LIBRARIES)
+
+    manifest = json.loads(storage.read(sent.manifest))
+    assert sent.code == {"repo/pkg": checkout_sha(checkout / "pkg")} == manifest["code"]
+    assert [entry["index"] for entry in manifest["requirements"]] == [None, "https://download.pytorch.org/whl/cpu"]
+    assert storage.read(manifest["requirements"][1]["key"]) == b"torch==2.15.0+cpu\n"
+    assert storage.read(f"{SHIPPED}/mirror/tasks/small/data.parquet") == b"rows"
+    same = ship(storage, frozen=_frozen(checkout), python_version="3.12", libraries=LIBRARIES)
+    assert same.manifest == sent.manifest
+    assert ship(storage, frozen=_frozen(checkout), python_version="3.12").manifest != sent.manifest
+
+    home, tools, calls = tmp_path / "home", tmp_path / "tools", tmp_path / "uv_calls"
+    home.mkdir()
+    tools.mkdir()
+    for name, text in (("uv", UV), ("sudo", SUDO)):
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "UV_CALLS": str(calls), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    script = sent.setup(str(tmp_path / "store"))
+
+    built = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603, S607
+
+    root = home / "tabflow_run"
+    python = f"--python {root}/venv/bin/python"
+    assert built.returncode == 0, built.stderr[-2000:]
+    assert calls.read_text().splitlines() == [
+        f"venv --python 3.12 {root}/venv",
+        "sudo apt-get update -q",
+        "sudo apt-get install -y -q nothere9",
+        f"pip install {python} --no-deps -r {root}/requirements.txt",
+        f"pip install {python} --no-deps --index-url https://download.pytorch.org/whl/cpu -r {root}/requirements.txt",
+        f"pip install {python} --no-deps -e {root}/src/repo/pkg",
+    ]
+    assert checkout_sha(root / "src" / "repo" / "pkg") == sent.code["repo/pkg"]
+    assert (root / "src" / "repo" / "pkg" / "new.py").is_file() and not (root / "src" / "repo" / "run.log").exists()
+    assert (root / "mirror" / "tasks" / "small" / "data.parquet").read_bytes() == b"rows"
+
+    (root / "mirror" / "tasks" / "small" / "data.parquet").unlink()
+    again = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603, S607
+
+    assert again.returncode == 0, again.stderr[-2000:]
+    assert "is built" in again.stdout and len(calls.read_text().splitlines()) == 6  # a job that starts again
+    assert (root / "mirror" / "tasks" / "small" / "data.parquet").is_file()
+
+
+def test_the_setup_reads_a_bucket_or_a_folder_and_refuses_what_a_machine_cannot_read():
+    sent = Shipped(manifest=f"{SHIPPED}/env/abc/env.json", mirror=True, code={})
+
+    bucket = sent.setup("gs://bucket/run 1/")
+
+    assert "STORE='gs://bucket/run 1'" in bucket.splitlines()
+    assert 'fetch() { gcloud storage cp "$STORE/$1" "$2"; }' in bucket.splitlines()
+    assert subprocess.run(["bash", "-n"], input=bucket, text=True, check=False).returncode == 0  # noqa: S607
+    assert "mirror" not in Shipped(manifest=sent.manifest, mirror=False, code={}).setup("/data/run")
+    with pytest.raises(ShipError, match="neither"):
+        sent.setup("s3://bucket/run")
+
+
+def test_what_cannot_be_built_on_a_machine_is_refused(tmp_path):
+    one, two = _checkout(tmp_path / "a" / "repo"), _checkout(tmp_path / "b" / "repo")
+    storage = FolderStorage(tmp_path / "store")
+    (tmp_path / "plain").mkdir()
+
+    with pytest.raises(ShipError, match="one folder name"):
+        ship(storage, frozen=f"-e file://{one}/pkg\n-e file://{two}/pkg\n")
+    with pytest.raises(ShipError, match="no git checkout"):
+        ship(storage, frozen=f"-e file://{tmp_path}/plain\n")
+    with pytest.raises(ShipError, match="holds no file"):
+        ship(storage, frozen="numpy==2.3.4\n", mirror=tmp_path / "plain")
+
+
+def test_a_shipped_launch_starts_its_worker_in_the_folder_the_machine_built(tmp_path, monkeypatch, capsys):
+    checkout = _checkout(tmp_path / "repo")
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    (mirror / "file").write_text("x")
+    monkeypatch.setattr("tabflow.ship.freeze", lambda python: _frozen(checkout))
+    store = tmp_path / "run"
+    launch = [
+        *("launch", "--store", str(store), "--backend", "skypilot", "--workers", "2", "--mirror", str(mirror)),
+        *("--ship", "--dry-run", "--folder", str(tmp_path / "launch")),
+    ]
+
+    RunStore.open(store).save_batch(WorkBatch(items=(), release="none", lock_hash="other", code_sha="other"))
+    with pytest.raises(EnvironmentMismatchError):
+        main(launch)
+    assert not (store / SHIPPED).exists()
+
+    planned = tmp_path / "planned"
+    RunStore.open(planned).save_batch(WorkBatch(items=(), release="none", lock_hash=lock_hash(), code_sha=code_sha()))
+    launch[2] = str(planned)
+    assert main(launch) == 0
+
+    (task,) = (yaml.safe_load(path.read_text()) for path in (tmp_path / "launch").glob("*.yaml"))
+    (manifest,) = (planned / SHIPPED / "env").glob("*/env.json")
+    assert f"fetch {manifest.relative_to(planned).as_posix()}" in task["setup"]
+    assert task["run"].startswith('cd "$HOME/tabflow_run"\nvenv/bin/python -P -m tabflow work --store ')
+    assert " --mirror mirror " in task["run"]
+    assert (planned / SHIPPED / "mirror" / "file").read_text() == "x"
+    assert "shipped the environment" in capsys.readouterr().out

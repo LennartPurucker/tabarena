@@ -87,6 +87,11 @@ def test_a_skypilot_launch_is_one_task_file_for_every_job():
     assert spot["setup"] == "uv pip install tabarena"
     assert spot["run"].strip().endswith("--rank ${SKYPILOT_JOB_RANK:-0}")
     assert on_demand["resources"] == {"use_spot": False, "instance_type": "n2-standard-16"}
+    assert not spot["run"].startswith("cd ")
+    shipped = _launch(backend="skypilot", workdir="$HOME/tabflow_run", python="venv/bin/python", mirror="mirror")
+    assert yaml.safe_load(render_skypilot(shipped))["run"].startswith(
+        'cd "$HOME/tabflow_run"\nvenv/bin/python -P -m tabflow work --store '
+    )
 
 
 def test_commands_and_what_a_launch_leaves_in_the_store(flow, tmp_path):

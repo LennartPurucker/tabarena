@@ -1,6 +1,8 @@
 """The identity of the environment a run executes in: its installed packages and the code of its checkouts.
 
-A work batch carries both hashes, and a worker that computes other values refuses to run its items.
+A work batch carries both hashes, and a worker that computes other values refuses to run its items. A checkout
+that was shipped to a machine as an archive has no git history. Each folder of it that a distribution is installed
+from carries the identity its sender computed, in the file :data:`CODE_STAMP`.
 """
 
 from __future__ import annotations
@@ -13,6 +15,9 @@ import subprocess
 from functools import cache
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+CODE_STAMP = ".code_sha"
+"""The file in a shipped folder that holds the identity of its code."""
 
 
 def _installed() -> list[importlib.metadata.Distribution]:
@@ -54,13 +59,38 @@ def _difference(folder: Path) -> bytes:
     return b"\0".join(parts).strip(b"\0")
 
 
+def _stamp(folder: Path) -> str | None:
+    """The identity a shipped folder carries, or ``None`` for a folder without a stamp."""
+    try:
+        return (folder / CODE_STAMP).read_text().strip() or None
+    except OSError:
+        return None
+
+
+def checkout_sha(folder: str | Path) -> str | None:
+    """The identity of the code in a folder, or ``None`` for a folder that is neither in a checkout nor shipped.
+
+    A folder in a git checkout has the commit. When the checkout differs from its commit, in a tracked file or in a
+    new file below the folder, it gets the commit, a ``+`` and a hash of the difference, so two workers with other
+    uncommitted changes do not compare equal. A shipped folder has what its stamp says.
+    """
+    folder = Path(folder)
+    stamped = _stamp(folder)
+    if stamped is not None:
+        return stamped
+    head = _git(folder, "rev-parse", "HEAD")
+    if head is None:
+        return None
+    sha = head.strip()
+    difference = _difference(folder)
+    if difference:
+        sha += "+" + hashlib.sha256(difference).hexdigest()[:8]
+    return sha
+
+
 @cache
 def code_shas() -> dict[str, str]:
-    """The git commit of each distribution that is installed from a checkout.
-
-    A checkout that differs from its commit, in tracked or in new files, gets the commit, a ``+`` and a hash of the difference,
-    so two workers with other uncommitted changes do not compare equal.
-    """
+    """The identity (:func:`checkout_sha`) of each distribution that is installed from a checkout."""
     shas: dict[str, str] = {}
     for dist in _installed():
         try:
@@ -69,15 +99,9 @@ def code_shas() -> dict[str, str]:
             continue
         if not origin.get("dir_info", {}).get("editable"):
             continue
-        folder = Path(unquote(urlparse(origin.get("url", "")).path))
-        head = _git(folder, "rev-parse", "HEAD")
-        if head is None:
-            continue
-        sha = head.strip()
-        difference = _difference(folder)
-        if difference:
-            sha += "+" + hashlib.sha256(difference).hexdigest()[:8]
-        shas[dist.name.lower()] = sha
+        sha = checkout_sha(Path(unquote(urlparse(origin.get("url", "")).path)))
+        if sha is not None:
+            shas[dist.name.lower()] = sha
     return dict(sorted(shas.items()))
 
 
