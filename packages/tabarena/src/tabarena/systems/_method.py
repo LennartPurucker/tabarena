@@ -15,6 +15,9 @@ What the system is handed:
   frame.
 * An AutoGluon scorer with the name of the task metric (:func:`fit_scorer`). It scores rows without the task's
   weights and scoring units; the test score of the run is the task scorer's either way.
+* The task's own scorer, bound to the handed rows, as ``task_scorer`` on the system for the length of the fit. A
+  system may use it or leave it. One that optimises it sets ``fit_metric_used = "task"``, which the record of the
+  run then states in place of the AutoGluon scorer's name.
 * The CPUs, GPUs and memory of the run, what is left of the fit budget as ``time_limit``, and the model seed of the
   config as ``random_state``.
 """
@@ -166,23 +169,27 @@ class RegisteredSystem(SystemMethod):
             },
             **self.hyperparameters,
         )
-        system._fit_system(
-            _frame(train.X, train.roles, info),
-            train.y.copy(),
-            target_name=system.validation_metadata.get_target_name(),
-            problem_type=info.problem_type,
-            eval_metric=scorer,
-            validation_metadata=system.validation_metadata,
-            num_cpus=system.num_cpus,
-            num_gpus=system.num_gpus,
-            memory_limit=system.memory_limit,
-            time_limit=system.time_limit,
-            random_state=int(ctx.seeds.model),
-        )
+        system.task_scorer = train.scorer
+        try:
+            system._fit_system(
+                _frame(train.X, train.roles, info),
+                train.y.copy(),
+                target_name=system.validation_metadata.get_target_name(),
+                problem_type=info.problem_type,
+                eval_metric=scorer,
+                validation_metadata=system.validation_metadata,
+                num_cpus=system.num_cpus,
+                num_gpus=system.num_gpus,
+                memory_limit=system.memory_limit,
+                time_limit=system.time_limit,
+                random_state=int(ctx.seeds.model),
+            )
+        finally:
+            system.task_scorer = None  # the fitted system keeps no rows
         report = FitReport(
             model_type=self.settings.name or self.system_cls.__name__,
             hyperparameters=dict(self.hyperparameters),
-            fit_metric_used=scorer.name,
+            fit_metric_used=getattr(system, "fit_metric_used", None) or scorer.name,
         )
         return _FittedSystem(system, info, report)
 

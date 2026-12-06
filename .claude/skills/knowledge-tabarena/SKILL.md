@@ -132,6 +132,7 @@ name that is gone.
 | R-METHOD-6 | A registered system of the legacy interface runs on the v0.2 path through one bridge, with the inputs that module lists. | `tabarena/systems/_method.py::system_method` |
 | R-METHOD-7 | A method that does not take sample weights has the fit side of each inner fold resampled by them. | `tabarena/pipeline/weighting.py::PassOrResample` |
 | R-METHOD-8 | An entry with an element that is not the default carries a tag that names it. | planned |
+| R-METHOD-9 | A registered system is handed the task's own scorer as an option (`task_scorer`), next to the metric's name. Using it is the system's choice, and a system that optimises it reports `fit_metric_used = "task"`. | `tabarena/systems/_method.py::RegisteredSystem` |
 
 ### Tuning
 
@@ -225,6 +226,7 @@ Each row is a decision of the design board with the id it has there.
 | D43, D48 | One root seed per dataset, stored by Data Foundry. The refit has its own seed when the bag children vary theirs; a method that keeps one seed for its children keeps it for the refit (`Seeds.final`). |
 | D45, D47 | Rare classes: the data stays as it is, and by default the rows of a class with one row or one group are dropped. |
 | D46 | Ray starts in every item that fits folds in parallel, as today. |
+| Q3 | Every system gets the task scorer as an option. Whether and how it uses the scorer is the system's own matter, and results are not marked for it. |
 
 ## Open until the freeze
 

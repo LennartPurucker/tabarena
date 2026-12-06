@@ -73,6 +73,20 @@ class RecordedSystem(ExternalSystemModel):
         return {"api_version": "toy-1"}
 
 
+class ScoringSystem(RecordedSystem):
+    """A system that holds out every fourth row, scores it with the task scorer it was handed, and says so."""
+
+    def _fit_system(self, X, y, **given):
+        from data_foundry.task import Predictions
+
+        held = X.index[::4]
+        super()._fit_system(X.drop(index=held), y.drop(index=held), **given)
+        pred = Predictions(self._model.predict(X.loc[held]), kind="value", index=held)
+        type(self).seen.update(held=held.to_numpy(), pred=pred.values, error=self.task_scorer.on(held.to_numpy())(pred))
+        self.fit_metric_used = "task"
+        return self
+
+
 @pytest.fixture(autouse=True)
 def registered():
     RecordedSystem.seen = {}
@@ -164,6 +178,38 @@ def test_the_scorer_has_the_name_of_the_task_metric_or_the_default_of_the_proble
     other = toy_task(tmp_path / "other", problem="regression", metric="rmsle")
     assert fit_scorer(other.info).name == fit_scorer(toy_task(tmp_path / "rmse", problem="regression").info).name
     assert DEFAULT_FIT_METRIC["regression"] == "rmse"
+
+
+def test_a_system_may_score_with_the_task_scorer_it_is_handed(tmp_path):
+    """The option is the task's own metric on any of the handed rows; the name alone gives another number here."""
+    from data_foundry.task import Predictions
+
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame({"a": rng.normal(size=240), "b": rng.normal(size=240)})
+    frame["y"] = 20.0 + 3.0 * frame["a"] + frame["b"] + rng.normal(scale=0.3, size=240)
+    task = toy_task(tmp_path, frame=frame, problem="regression", metric="rmsle")
+    train = task.split(0, 0).train()
+    assert fit_scorer(task.info).name == "root_mean_squared_error", "AutoGluon has no scorer by the metric's name"
+
+    fitted = system_method(ScoringSystem)({}).fit(train, ctx=FitContext.local(Seeds.derive(task.seed, 0, 0, 0)))
+    seen = ScoringSystem.seen
+    held, pred = seen["held"], seen["pred"]
+    assert np.array_equal(held, train.X.index.to_numpy()[::4])
+    assert seen["error"] == train.scorer.on(held)(Predictions(pred, kind="value", index=pd.Index(held)))
+    truth = train.y.loc[held].to_numpy()
+    assert seen["error"] == pytest.approx(np.sqrt(np.mean((np.log1p(pred) - np.log1p(truth)) ** 2)))
+    assert seen["error"] != pytest.approx(np.sqrt(np.mean((pred - truth) ** 2)), rel=0.5)
+    assert fitted.report().fit_metric_used == "task"
+    assert fitted.system.task_scorer is None, "the fitted system keeps no rows"
+
+
+def test_a_system_that_leaves_the_task_scorer_reports_the_named_metric(tmp_path, registered):
+    task = toy_task(tmp_path)
+    assert RecordedSystem.task_scorer is None
+    assert RecordedSystem.fit_metric_used is None
+    fitted = registered({}).fit(task.split(0, 0).train(), ctx=FitContext.local(Seeds.derive(task.seed, 0, 0, 0)))
+    assert fitted.report().fit_metric_used == fit_scorer(task.info).name == "roc_auc"
+    assert fitted.system.task_scorer is None
 
 
 def test_every_registered_system_is_a_method_by_the_name_of_its_generator():
