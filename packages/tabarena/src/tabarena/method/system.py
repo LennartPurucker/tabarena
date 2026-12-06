@@ -31,8 +31,11 @@ class SystemMethod(ABC):
         if settings is not None:
             self.settings = settings  # the resolved settings of this config
 
-    def warmup(self) -> None:
-        """Imports, downloads and compilation that fit and predict need; sees no data. Not timed."""
+    def warmup(self, problem_type: str | None = None) -> None:
+        """Imports, downloads and compilation that fit and predict need; sees no data. Not timed.
+
+        ``problem_type`` is the task's when a task is known.
+        """
         return
 
     @abstractmethod

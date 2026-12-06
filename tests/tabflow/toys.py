@@ -62,7 +62,7 @@ class FlowToy(SystemMethod):
 
     settings: ClassVar[MethodSettings] = MethodSettings(name="FlowToy", pipeline=SYSTEM_PIPELINE, seed_param=None)
 
-    def warmup(self) -> None:
+    def warmup(self, problem_type: str | None = None) -> None:
         _act(self.hyperparameters, "warmup")
 
     def fit(self, train, *, ctx):

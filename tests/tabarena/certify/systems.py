@@ -173,7 +173,7 @@ class CertifyToy(SystemMethod):
         name="CertifyToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric=None, uses_sample_weight=True
     )
 
-    def warmup(self) -> None:
+    def warmup(self, problem_type: str | None = None) -> None:
         hub = self.hyperparameters.get("hub")
         if hub:
             root = Path(os.environ["HF_HUB_CACHE"]) / HUB_REPO

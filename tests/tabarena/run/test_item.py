@@ -51,6 +51,7 @@ from .helpers import ToySystem, register_toy, toy_env, toy_item, toy_task
 def _toy():
     register_toy()
     ToySystem.calls.clear()
+    ToySystem.warmed_for.clear()
 
 
 @pytest.mark.parametrize("problem", ["binary", "multiclass", "regression"])
@@ -155,6 +156,7 @@ def test_access_order(tmp_path, monkeypatch):
     monkeypatch.setattr(item_module, "open_split", spied)
     assert run_item(toy_item(task), env=toy_env(tmp_path)).status == "ok"
     assert calls == ["warmup", "train_index", "train", "fit", "test", "score"]
+    assert ToySystem.warmed_for == [task.info.problem_type]  # the warm-up is told which kind of task follows
 
 
 def test_a_method_that_raises_leaves_a_failure_record(tmp_path):

@@ -70,6 +70,7 @@ name that is gone.
 | R-TIME-8 | A bag that finishes its first repeat in time counts with the repeats it finished, and the record says how many. | `tabarena/method/report.py::FitReport` |
 | R-TIME-9 | Time per 1,000 rows is computed in evaluation from stored seconds and row counts, never while a run is timed. | planned |
 | R-TIME-10 | A feature step read from the cache counts on a clock with the seconds its entry stored, and the seconds its read took are on no clock. The record, the time left a method is told, the deadline of the clock and a cap on the feature steps all count this way. | `tabarena/run/recorder.py::Recorder` |
+| R-TIME-11 | The warm-up of an item knows the problem type of its task, and an AutoGluon model class is then fitted once on made-up rows of that kind, with the config and the method's cheap settings, as on the legacy arenas. The random state is the same after it. `prepare` warms without a problem type and runs no such fit. | `tabarena/method/autogluon.py::AutoGluonMethod` |
 
 ### Failures
 
@@ -227,6 +228,7 @@ Each row is a decision of the design board with the id it has there.
 | D45, D47 | Rare classes: the data stays as it is, and by default the rows of a class with one row or one group are dropped. |
 | D46 | Ray starts in every item that fits folds in parallel, as today. |
 | Q3 | Every system gets the task scorer as an option. Whether and how it uses the scorer is the system's own matter, and results are not marked for it. |
+| Q6 | The warm-up gets the problem type and runs the registry's dummy fit, so fit times compare with the legacy arenas. |
 
 ## Open until the freeze
 

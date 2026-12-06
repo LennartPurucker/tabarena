@@ -82,8 +82,12 @@ class Method(Protocol):
 
     settings: MethodSettings
 
-    def warmup(self) -> None:
-        """Imports, weights and compilation, for fit and predict; sees no data."""
+    def warmup(self, problem_type: str | None = None) -> None:
+        """Imports, weights and compilation, for fit and predict; sees no data.
+
+        ``problem_type`` is the task's when a task is known, so a warm-up can load what only one kind of task
+        needs (a regressor's checkpoint) or fit once on made-up rows of that kind.
+        """
         ...
 
     def fit(self, train: Any, *, ctx: Any) -> Any:

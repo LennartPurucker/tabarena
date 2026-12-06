@@ -275,11 +275,19 @@ class AutoGluonMethod:
                 "config would give every fold model the same seed."
             )
 
-    def warmup(self) -> None:
+    def warmup(self, problem_type: str | None = None) -> None:
         """Import what fit and predict need, start Ray for parallel folds and run the warm-up the class declares.
 
         It sees no data. AutoGluon starts Ray inside the fit when it is not running, so a bag whose folds run in
         parallel gets it started here, with the resources the fit passes.
+
+        With a ``problem_type`` the class is also fitted once on made-up rows of that kind, as the registry's
+        warm-up does on the legacy arenas (:func:`tabarena.models.warmup.warmup_dummy_fit`). That pays the costs
+        of a first fit that imports do not cover, and for a class with shared weights it loads the checkpoint of
+        the config, so fit times compare with the legacy arenas. The fit runs under the registry's guard of the
+        random state, which leaves the random state of the timed fit as it was, and it runs once per process for
+        a class, problem type and config. A class opts out with ``warmup_dummy_fit = False``. Without a
+        ``problem_type`` (``prepare``, which warms for a whole batch) there is no dummy fit.
         """
         for module in self.settings.warmup_modules:
             with contextlib.suppress(ImportError):
@@ -291,14 +299,18 @@ class AutoGluonMethod:
             with contextlib.suppress(Exception):  # AutoGluon starts Ray inside the fit when this fails
                 ensure_ray_initialized(num_cpus=resources[0], num_gpus=resources[1] or None)
         from tabarena.models.warmup import warmup_model_cls
+        from tabarena.run.machine import Machine
 
         # What the class declares by TabArena's convention: its ``warmup`` classmethod, torch with the CUDA context
-        # for a torch model, and its ``warmup_modules``. A class that fits on CPUs gets no CUDA context.
+        # for a torch model, and its ``warmup_modules``. A class that fits on CPUs gets no CUDA context. The dummy
+        # fit takes the config, so it loads the checkpoint the config names, with the method's cheap settings on top.
         warmup_model_cls(
             self.model_cls,
+            problem_type=problem_type,
+            num_cpus=Machine.detect().cpus,
             num_gpus=None if self.settings.gpus else 0,
-            hyperparameters=self.settings.cheap_hyperparameters,
-            dummy_fit=False,
+            hyperparameters={**self.hyperparameters, **(self.settings.cheap_hyperparameters or {})},
+            dummy_fit=problem_type is not None,
         )
 
     def _ray_resources(self) -> tuple[int, int] | None:

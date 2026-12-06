@@ -102,9 +102,11 @@ class ToySystem(SystemMethod):
 
     settings: ClassVar[MethodSettings] = MethodSettings(name="ToySystem", pipeline=SYSTEM_PIPELINE, seed_param=None)
     calls: ClassVar[list[str]] = []
+    warmed_for: ClassVar[list[str | None]] = []
 
-    def warmup(self) -> None:
+    def warmup(self, problem_type: str | None = None) -> None:
         self.calls.append("warmup")
+        self.warmed_for.append(problem_type)
 
     def fit(self, train: TrainData, *, ctx: FitContext) -> ToyFitted:
         self.calls.append("fit")

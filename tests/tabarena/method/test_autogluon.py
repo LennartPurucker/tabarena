@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import subprocess
 import sys
+import time
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -483,6 +486,47 @@ def test_the_warmup_runs_what_the_class_declares(tmp_path, monkeypatch):
 
     assert "declared_for_warmup" in sys.modules
     assert [call["hyperparameters"] for call in calls] == [{"rounds": 1}]
+
+
+def test_the_warmup_fits_once_on_made_up_rows_when_it_knows_the_problem_type(tmp_path):
+    """The dummy fit of the registry: with the config and the cheap settings, once per problem type, no task rows."""
+
+    class Fresh(SpyModel):  # a class of its own: the registry remembers which classes it has fitted in this process
+        warmup_dummy_fit_kwargs: ClassVar[dict] = {"n_categorical": 0}  # the spy fits a linear model on numbers
+
+    log = tmp_path / "fits"
+    log.mkdir()
+    settings = settings_of(Fresh).replace(parallel_folds=False, cheap_hyperparameters={"sleep": 0.0})
+    method = AutoGluonMethod(Fresh, {"log": str(log), "sleep": 5.0}, settings=settings)
+
+    def fits() -> list[dict]:
+        return [json.loads(path.read_text()) for path in sorted(log.iterdir())]
+
+    method.warmup()  # ``prepare`` warms for a whole batch and knows no task
+    assert fits() == []
+    np.random.seed(11)
+    before = np.random.get_state()[1].copy()
+    started = time.perf_counter()
+    method.warmup("binary")
+    assert time.perf_counter() - started < 5.0  # the cheap settings replaced the config's five seconds
+    assert (np.random.get_state()[1] == before).all()
+    (fit,) = fits()
+    assert len(fit["rows"]) == 96 and fit["val_rows"] is None
+    method.warmup("binary")
+    assert len(fits()) == 1
+    method.warmup("regression")
+    assert len(fits()) == 2
+
+
+def test_a_fit_after_the_dummy_fit_equals_a_fit_without_it(tmp_path):
+    class Fresh(LGBModel):
+        pass
+
+    task = toy_task(tmp_path, n=900)
+    _, _, _, method, cold = fit_method(Fresh, task, {"num_boost_round": 20})
+    method.warmup("binary")
+    _, _, _, _, warm = fit_method(Fresh, task, {"num_boost_round": 20})
+    assert np.array_equal(warm.validation.oof[0].values, cold.validation.oof[0].values)
 
 
 def test_the_warmup_starts_ray_with_the_cpus_of_the_fit():

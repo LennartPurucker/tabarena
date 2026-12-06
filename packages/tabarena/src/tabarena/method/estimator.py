@@ -178,7 +178,7 @@ class TabArenaEstimator:
         method = build(self.method, self.config, self.study)
         pipe = method.settings.pipeline
         seeds = self.seed if isinstance(self.seed, Seeds) else Seeds.derive(int(self.seed), 0, 0, self.config)
-        method.warmup()
+        method.warmup(frame.info.problem_type)
         ctx = FitContext.local(seeds, time_limit=self.time_limit, metric=frame.info.metric)
         rows = pipe.sampler(frame.train_index(), budget=frame.info.row_budget, seed=seeds.data, ctx=ctx)
         steps, train = pipe.features.fit_transform(frame.train(rows))

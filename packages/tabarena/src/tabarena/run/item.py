@@ -83,7 +83,7 @@ def run_item(
     try:
         ctx = FitContext.of(item, seeds, record)
         with record.timed("warmup", limit=budget.setup_s):
-            method.warmup()
+            method.warmup(task.info.problem_type)
         with record.timed("sampler", limit=budget.limit("sampler")):
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
         with record.timed("read"):
@@ -160,7 +160,7 @@ def prepare(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) 
     if released:
         get_release(batch.release).mirror(mirror / DATA_FOLDER, datasets=released)
     for name, config, study in sorted({(i.method, i.config, json.dumps(i.study, sort_keys=True)) for i in batch.items}):
-        build(name, config, json.loads(study)).warmup()
+        build(name, config, json.loads(study)).warmup()  # no task here, so no dummy fit: the item runs that
     return prefetch_features(batch, mirror, env=env)
 
 

@@ -149,7 +149,7 @@ class RegisteredSystem(SystemMethod):
     system_cls: ClassVar[type]
     """The ``ExternalSystemModel`` subclass that fits and predicts."""
 
-    def warmup(self) -> None:
+    def warmup(self, problem_type: str | None = None) -> None:
         for module in getattr(self.system_cls, "warmup_modules", ()):
             importlib.import_module(module)
 

@@ -314,7 +314,7 @@ class Probe:
         pipe = method.settings.pipeline
         drawn = Seeds.derive(task.seed, 0, fold, self.config)
         drawn = drawn if seeds is None else seeds(drawn)
-        method.warmup()
+        method.warmup(task.info.problem_type)
         ctx = FitContext.local(drawn, time_limit=self.budget.fit_s, metric=task.info.metric)
         picked = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=drawn.data, ctx=ctx)
         train = split.train(picked)
