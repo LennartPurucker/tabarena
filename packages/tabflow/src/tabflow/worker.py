@@ -163,6 +163,10 @@ class Queue:
     and SLURM for a requeued one. Or the attempt belongs to a SLURM job whose state in the accounting is
     ``PREEMPTED``.
 
+    A job that was started again does not wait for the heartbeat of the attempt it lost to age: a job runs one
+    item at a time, so an attempt with a fresh heartbeat of this job's id that this queue did not claim is the
+    one the machine was taken from, and it is recorded and run again at once.
+
     Args:
         store: The store of the run.
         batch: The planned items; read from the store when ``None``.
@@ -193,6 +197,7 @@ class Queue:
         self.owner, self.rank, self.max_attempts = owner or worker_id(), rank, max_attempts
         self.job_state = job_state
         self.restartable = has_scheduler_id() if restartable is None else restartable
+        self._claimed: set[str] = set()
         self.items = [
             item
             for item in self.batch.items
@@ -222,13 +227,19 @@ class Queue:
             return "preempted", SLURM_PREEMPTED_MESSAGE
         return "infra", STALE_MESSAGE
 
+    def left_behind(self, state: ItemState) -> bool:
+        """Whether a running attempt is one this worker's job held before its scheduler started it again."""
+        if state.status != "running" or not self.restartable or state.item.key in self._claimed:
+            return False
+        return self.store.owner(state.item) == self.owner
+
     def next_attempt(self, state: ItemState) -> WorkItem | None:
         """The attempt to run for a planned item in ``state``, or ``None`` when it has none to run."""
         item = state.item
         if state.status == "missing":
             return item
         cause = state.cause
-        if state.status == "stale":
+        if state.status == "stale" or self.left_behind(state):
             lost_cause, message = self.lost(item)
             self.store.fail_stale(item, message, cause=lost_cause)
             record = self.store.record(item)
@@ -246,6 +257,7 @@ class Queue:
         for state in self.store.scan(group):
             item = self.next_attempt(state)
             if item is not None and self.store.claim(item, self.owner):
+                self._claimed.add(item.key)
                 return item
         return None
 

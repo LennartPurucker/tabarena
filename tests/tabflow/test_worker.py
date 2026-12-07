@@ -117,6 +117,28 @@ def test_a_stale_item_is_preempted_when_its_job_was_restarted_or_slurm_says_so(f
     assert flow.store.record(flow.item(fold=5)).failure.exit_cause == "infra", "a process id can come back"
 
 
+def test_a_job_that_was_started_again_takes_back_the_item_it_lost_at_once(flow):
+    batch = flow.batch(*(flow.item(fold=fold) for fold in range(3)))
+    before = Queue(flow.store, batch, owner="sky-managed-7", restartable=True)
+    lost = next(iter(before))
+    other = Queue(flow.store, batch, owner="sky-managed-8", restartable=True)
+    held = next(iter(other))
+    assert (lost.fold, held.fold) == (0, 1)
+    assert not before.left_behind(flow.store.scan([lost])[0]), "the attempt this queue claimed is its running one"
+
+    again = Queue(flow.store, batch, owner="sky-managed-7", restartable=True)
+    claimed = next(iter(again))
+
+    assert flow.store.scan([lost])[0].status == "running", "the heartbeat of the lost attempt has not aged"
+    assert (claimed.fold, claimed.attempt) == (0, 1), "the item the machine was taken from runs again first"
+    record = flow.store.record(lost)
+    assert record.failure.exit_cause == "preempted" and "started again" in record.failure.exception["message"]
+    assert flow.store.record(held) is None, "the running attempt of another job is left alone"
+
+    local = Queue(flow.store, batch, owner="sky-managed-8", restartable=False)
+    assert not local.left_behind(flow.store.scan([held])[0]), "an id that is not a scheduler's proves nothing"
+
+
 def test_the_state_of_a_slurm_job_is_read_from_sacct():
     calls = []
 
