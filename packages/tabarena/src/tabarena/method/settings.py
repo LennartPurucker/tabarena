@@ -133,6 +133,22 @@ AUTOGLUON_MODELS: dict[str, dict[str, Any]] = {
         "warmup_modules": ("interpret.glassbox",),
         "cheap_hyperparameters": {"max_rounds": 20},
     },
+    # AutoGluon's Mitra reads ``main`` of its two repositories. These are the heads of 2026-12-07; the weights date
+    # from 2025-06-22 and the commits after them changed the model cards.
+    "MITRA": {
+        "weights": (
+            HubWeights(
+                "autogluon/mitra-classifier",
+                "c425e9fa0910a6be1c494321792e7ba2a1367b1a",
+                files=("config.json", "model.safetensors"),
+            ),
+            HubWeights(
+                "autogluon/mitra-regressor",
+                "5f277aa8f69042d39d6ac3612aed18bb9279bd95",
+                files=("config.json", "model.safetensors"),
+            ),
+        ),
+    },
 }
 """The benchmark-only settings of the model classes AutoGluon owns, by ``ag_key``. A TabArena wrapper states its own."""
 

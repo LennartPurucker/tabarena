@@ -7,6 +7,8 @@ from autogluon.core.constants import BINARY, MULTICLASS, REGRESSION
 from autogluon.core.models.abstract import SharedWeights
 from autogluon.tabular.models.abstract.abstract_torch_model import AbstractTorchModel
 
+from tabarena.models.kumo_tabular._pin import HF_REPO_ID, HF_REVISION
+
 if TYPE_CHECKING:
     import pandas as pd
 
@@ -86,6 +88,14 @@ class KumoTabularModel(AbstractTorchModel):
     turns the cache back on for the refit model through ``ag.refit_hyperparameters``.
     """
 
+    #: The Hub commit a TabArena-v0.2 run reads the weights from (``tabarena.method.weights``).
+    hub_weights = (
+        {
+            "repo": HF_REPO_ID,
+            "commit": HF_REVISION,
+            "files": ("config.json", "large/classifier.pt", "large/regressor.pt"),
+        },
+    )
     ag_key = "TA-KUMO-TABULAR"
     ag_name = "TA-Kumo-Tabular"
     ag_priority = 65
@@ -381,6 +391,14 @@ class KumoTabularModel(AbstractTorchModel):
 class KumoTabularMediumModel(KumoTabularModel):
     """Kumo Tabular with the medium checkpoint and 8 estimators."""
 
+    #: The Hub commit a TabArena-v0.2 run reads the weights from (``tabarena.method.weights``).
+    hub_weights = (
+        {
+            "repo": HF_REPO_ID,
+            "commit": HF_REVISION,
+            "files": ("config.json", "medium/classifier.pt", "medium/regressor.pt"),
+        },
+    )
     ag_key = "TA-KUMO-TABULAR-MEDIUM"
     ag_name = "TA-Kumo-Tabular-Medium"
     size = "medium"
@@ -390,6 +408,14 @@ class KumoTabularMediumModel(KumoTabularModel):
 class KumoTabularSmallModel(KumoTabularModel):
     """Kumo Tabular with the small checkpoint and 8 estimators."""
 
+    #: The Hub commit a TabArena-v0.2 run reads the weights from (``tabarena.method.weights``).
+    hub_weights = (
+        {
+            "repo": HF_REPO_ID,
+            "commit": HF_REVISION,
+            "files": ("config.json", "small/classifier.pt", "small/regressor.pt"),
+        },
+    )
     ag_key = "TA-KUMO-TABULAR-SMALL"
     ag_name = "TA-Kumo-Tabular-Small"
     size = "small"

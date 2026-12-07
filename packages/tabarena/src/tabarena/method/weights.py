@@ -49,7 +49,8 @@ class HubWeights:
         repo: The repository id, ``"jingang/TabICL"``.
         commit: The full commit hash. A branch or a tag moves and is refused.
         files: Glob patterns of the files the method reads; every file of the commit when empty.
-        refs: The branch names the method's library asks for. In the mirror they resolve to ``commit``.
+        refs: The branch names the method's library asks for. In the mirror they resolve to ``commit``. Empty
+            when the method's code names the commit in every read.
         repo_type: ``model``, ``dataset`` or ``space``.
     """
 
@@ -118,22 +119,25 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def one_commit_per_repo(weights: Iterable[HubWeights]) -> tuple[HubWeights, ...]:
+def one_commit_per_ref(weights: Iterable[HubWeights]) -> tuple[HubWeights, ...]:
     """The declarations without repeats.
 
     Raises:
-        ValueError: Two declarations name one repository at different commits. A cache resolves a branch name to
-            one commit, so one mirror holds one commit of a repository.
+        ValueError: Two declarations point one branch name of a repository at different commits. A cache resolves
+            a branch name to one commit. Two commits of a repository fit into one mirror when at most one of them
+            claims a branch name (``refs=()`` for a method whose code names the commit in every read).
     """
-    by_repo: dict[tuple[str, str], HubWeights] = {}
+    by_ref: dict[tuple[str, str, str], HubWeights] = {}
     out = []
     for w in weights:
-        seen = by_repo.setdefault((w.repo_type, w.repo), w)
-        if seen.commit != w.commit:
-            raise ValueError(
-                f"{w.repo} is declared at {seen.commit} and at {w.commit}. One run mirror holds one commit of a "
-                "repository; run the methods in separate runs or declare one commit."
-            )
+        for ref in w.refs:
+            seen = by_ref.setdefault((w.repo_type, w.repo, ref), w)
+            if seen.commit != w.commit:
+                raise ValueError(
+                    f"{w.repo}: `{ref}` is declared at {seen.commit} and at {w.commit}. One run mirror resolves a "
+                    "branch name to one commit; run the methods in separate runs, or declare `refs=()` for a "
+                    "method whose code names the commit in every read."
+                )
         if w not in out:
             out.append(w)
     return tuple(out)
@@ -148,10 +152,10 @@ def fetch_weights(weights: Iterable[HubWeights], cache: str | Path) -> dict[str,
     Raises:
         WeightsUnavailableError: The Hub has no such repository or commit (authors can rewrite the history of a
             repository), or the commit lacks a declared file.
-        ValueError: Two declarations name one repository at different commits.
+        ValueError: Two declarations point one branch name of a repository at different commits.
     """
     cache, out = Path(cache), {}
-    for w in one_commit_per_repo(weights):
+    for w in one_commit_per_ref(weights):
         files = w.fetched(cache)
         if files is None:
             from huggingface_hub import snapshot_download

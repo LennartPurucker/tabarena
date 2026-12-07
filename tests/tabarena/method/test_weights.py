@@ -1,4 +1,4 @@
-"""Declared Hub weights: one commit per repository, fetched once, and read with the Hub offline."""
+"""Declared Hub weights: one commit per branch name, fetched once, and read with the Hub offline."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from tabarena.method.weights import (
     WeightsUnavailableError,
     fetch_weights,
     hub_environment,
-    one_commit_per_repo,
+    one_commit_per_ref,
     pinned,
 )
 
@@ -45,13 +45,16 @@ def hub(monkeypatch):
     return fake
 
 
-def test_a_declaration_names_a_commit_and_one_commit_per_repository():
+def test_a_declaration_names_a_commit_and_one_commit_per_branch_name():
     with pytest.raises(ValueError, match="no full commit hash"):
         HubWeights("toy/net", "main")
     assert WEIGHTS.folder == "models--toy--net"
-    assert one_commit_per_repo([WEIGHTS, WEIGHTS]) == (WEIGHTS,)
-    with pytest.raises(ValueError, match="one commit of a repository"):
-        one_commit_per_repo([WEIGHTS, HubWeights("toy/net", OTHER)])
+    assert one_commit_per_ref([WEIGHTS, WEIGHTS]) == (WEIGHTS,)
+    with pytest.raises(ValueError, match="resolves a branch name to one commit"):
+        one_commit_per_ref([WEIGHTS, HubWeights("toy/net", OTHER)])
+    # A method whose code names the commit in every read claims no branch name, so a second commit fits.
+    by_commit = HubWeights("toy/net", OTHER, refs=())
+    assert one_commit_per_ref([WEIGHTS, by_commit]) == (WEIGHTS, by_commit)
 
 
 def test_a_model_class_states_its_weights_and_its_settings_hold_them():
