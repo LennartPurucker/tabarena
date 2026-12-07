@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from tabarena.models.chimeraboost.model import ChimeraBoostModel
     from tabarena.models.ctboost.model import CTBoostModel
     from tabarena.models.exaone_tabular.model import EXAONETabularModel
+    from tabarena.models.firepfn.model import FirePFNModel
     from tabarena.models.ftfm.model import FTFMModel
     from tabarena.models.iltm.model import ILTMModel
     from tabarena.models.inpriora.model import InprioraModel
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
         KumoTabularSmallModel,
     )
     from tabarena.models.lattice.model import LatticeModel, LatticeTinyModel
+    from tabarena.models.lgbm_prep_fte.model import LGBMPrepFTE25Model, LGBMPrepModel
     from tabarena.models.lightpfn.model import LightPFNModel
     from tabarena.models.limix.model import LimiXModel
     from tabarena.models.limix_2.model import LimiX2Model
@@ -73,6 +75,7 @@ _LAZY_CLASSES: dict[str, str] = {
     "ChimeraBoostModel": "tabarena.models.chimeraboost.model",
     "CTBoostModel": "tabarena.models.ctboost.model",
     "EXAONETabularModel": "tabarena.models.exaone_tabular.model",
+    "FirePFNModel": "tabarena.models.firepfn.model",
     "FTFMModel": "tabarena.models.ftfm.model",
     "ILTMModel": "tabarena.models.iltm.model",
     "InprioraModel": "tabarena.models.inpriora.model",
@@ -82,6 +85,8 @@ _LAZY_CLASSES: dict[str, str] = {
     "KumoTabularSmallModel": "tabarena.models.kumo_tabular.model",
     "LatticeModel": "tabarena.models.lattice.model",
     "LatticeTinyModel": "tabarena.models.lattice.model",
+    "LGBMPrepFTE25Model": "tabarena.models.lgbm_prep_fte.model",
+    "LGBMPrepModel": "tabarena.models.lgbm_prep_fte.model",
     "LightPFNModel": "tabarena.models.lightpfn.model",
     "LimiXModel": "tabarena.models.limix.model",
     "LimiX2Model": "tabarena.models.limix_2.model",

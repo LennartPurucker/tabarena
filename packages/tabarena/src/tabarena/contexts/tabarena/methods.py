@@ -67,6 +67,7 @@ from tabarena.models.exaone_tabular.info import (
 )
 from tabarena.models.extra_trees.info import extra_trees_new_method_metadata
 from tabarena.models.fastai.info import fastai_method_metadata
+from tabarena.models.firepfn.info import firepfn_method_metadata
 from tabarena.models.ftfm.info import ftfm_method_metadata
 from tabarena.models.iltm.info import iltm_method_metadata
 from tabarena.models.inpriora.info import inpriora_method_metadata
@@ -82,6 +83,7 @@ from tabarena.models.lattice.info import (
     lattice_tiny_1911_method_metadata,
     lattice_tiny_method_metadata,
 )
+from tabarena.models.lgbm_prep_fte.info import lgbm_prep_fte200_method_metadata
 from tabarena.models.lightgbm.info import lightgbm_method_metadata
 from tabarena.models.lightpfn.info import lightpfn_1p0_method_metadata, lightpfn_method_metadata
 from tabarena.models.limix.info import limix_method_metadata as limix_metadata
@@ -147,7 +149,7 @@ from tabarena.models.tabpfnv2_5.info import (
     realtabpfnv25_method_metadata as realtabpfn25_metadata,
     tabpfnv26_method_metadata as tabpfn26_metadata,
 )
-from tabarena.models.tabsil.info import tabsil_method_metadata
+from tabarena.models.tabsil.info import tabsil_1_5_method_metadata, tabsil_method_metadata
 from tabarena.models.tabstar_v1p1.info import tabstar_v1p1_method_metadata
 from tabarena.models.tabswift.info import (
     tabswift_2026_09_method_metadata,
@@ -228,6 +230,8 @@ tabarena_method_metadata_collection = MethodMetadataCollection(
         tabpfn_3_5_thinking_xhigh_metadata,
         tabpfn_4_thinking_xhigh_metadata,
         tabpfn_4_plus_method_metadata,
+        # Config-systems: hosted as configs, shown as their tuned + ensemble row
+        lgbm_prep_fte200_method_metadata,
         # Default tabular models (CPU)
         aplr_method_metadata,
         catboost_new_method_metadata,
@@ -293,7 +297,9 @@ tabarena_method_metadata_collection = MethodMetadataCollection(
         lattice_method_metadata,
         lattice_tiny_method_metadata,
         tabsil_method_metadata,
+        tabsil_1_5_method_metadata,
         causilo15_method_metadata,
+        firepfn_method_metadata,
     ],
 )
 

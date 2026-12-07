@@ -34,6 +34,280 @@ run against `main`. To reproduce an entry, check out its recorded **git SHA**.
 
 ---
 
+## 2026-12-06 — tabsil15_06122026
+
+- **Model(s):** TabSil-1.5 (0 configs: the default only, no search space; train context off for the fold models,
+  on for the refit)
+- **Git SHA:** `0ef88898`, the head of autogluon/tabarena#770 (`55c5ad87`) merged with main `34ca9907`, on the local
+  branch `pr-770-tabsil-1-5`; tabsil 0.2.2, weights `aiden-jeon/tabsil-1-5@dc1cdfaf`.
+- **Validation protocol:** `8x1`
+- **Purpose:** Maintainer run of TabSil 1.5 on all TabArena-v0.1 splits (#770), registered next to the hosted TabSil.
+- **Notes:** SkyPilot pool `tabsil15-0612`, 32 spot RTX PRO 6000 workers (`g4-standard-48`) pinned to us-east1 and
+  us-west1 ($1.23 per GPU hour at launch), `bundle_size=1`, `fake_memory_for_estimates=96`. Env manifest
+  `1317c83afbf2`, launch `tabsil15_06122026_gpu-20261206-065557-f0e6`, jobs 77339 to 77370. 816 of 816 items, none
+  failed, 06:59 to 08:00 UTC (the first 15 minutes on 4 workers while the others provisioned); the longest fit was
+  484 s (APSFailure). Venv `~/.venvs/tabarena_tabsil15_06122026` (new: torch 2.14.1 from PyPI, AutoGluon
+  1.6.4b20261205). Before the launch: three-lens agent review (no blocker), `audit_pickle` OK (160 B per row in
+  `model.pkl`), `audit_transduction` OK on the CPU, smoke fit OK, the model's own tests 21 passed / 4 GPU-only skipped.
+- **Result:** (models only, the eval default) all tasks #6/115, Elo 1893 (+118/-70); binary #7/113 (1846),
+  multiclass #4/113 (1999), regression #5/111 (2231); hosted TabSil #17 (1724). Split 0 of every dataset reproduces
+  the authors' Lite submission (`aiden-jeon/tabsil-tabarena-lite@4260244`, scanned with the restricted unpickler):
+  identical splits and labels, test errors within 1.23% (median 0.013%), Lite Elo 1921 against their 1921 (models)
+  and 1914 against their 1914 (with systems and API methods).
+- **Hosted:** suite `tabarena-2026-12-06`, `tabsil_1_5_method_metadata` (verified), registered in the TabArena
+  collection next to TabSil (`tabsil_method_metadata`), which stays on the leaderboard.
+
+```python
+def _scheduler_setup(kind: str) -> tuple[SchedulerSetup, int]:
+    if kind == "slurm":
+        return GCPSlurmSetup(gpu_partition="gpurtxpro6000flex", bundle_size=1), 96  # RTX PRO 6000
+    sky = SkyPilotSetup(
+        bundle_size=1,
+        workers=32,
+        use_pool=kind == "skypilot-pool",
+        pool_name=POOL_NAME if kind == "skypilot-pool" else None,  # "tabsil15-0612"
+        infra=CHEAP_SPOT_REGIONS,  # ("gcp/us-east1", "gcp/us-west1")
+    )
+    return sky, 96
+
+
+def setup(scheduler: str = DEFAULT_SCHEDULER) -> None:  # scheduler="skypilot-pool"
+    scheduler_setup, vram_gb = _scheduler_setup(scheduler)
+    plan = TabArenaV0pt1BenchmarkPlan(
+        benchmark_name="tabsil15_06122026",
+        model_jobs=[
+            ModelJob(
+                models=("TabSil-1.5", 0),
+                name="gpu",
+                resources={"num_gpus": 1, "fake_memory_for_estimates": vram_gb},
+            ),
+        ],
+        task_subset=TaskSubset(),
+        path_setup=PathSetup(workspace=WORKSPACE, python_path=PYTHON_PATH),
+        experiment_bundle=TabArenaV0pt1ExperimentBundle(model_verbosity=2),
+        resources_setup=TabArenaV0pt1ResourcesSetup(num_cpus=None, memory_limit=None),
+        scheduler_setup=scheduler_setup,
+    )
+    plan.setup_jobs()
+```
+
+---
+
+## 2026-12-05 — beyondarena_lgbmprepfte25_05122026
+
+- **Model(s):** LightGBM-Prep-FTE25 (config-system, `NUM_CONFIGS=0`: the LightGBM default plus the first 25 portfolio configs of PR #746, 8 of them with TabPrep) on BeyondArena `core2k`, 142 datasets
+- **Git SHA:** `8d62ddcd` for the first launches; the worker start cap `4231d15d` from 2026-12-05 21:06 UTC; the reruns of the out-of-memory items at `08feb98a` (memory estimate, PR commit `44c5783c`)
+- **Validation protocol:** BeyondArena default (`8x1`, 5x5 at or below 500 training groups)
+- **Purpose:** first run of PR #746 as a config-system (PR #772) on our standard CPU node, to see where it crashes.
+- **Notes:** SkyPilot pool `lgbmprep-by-0512`, spot n4-standard-16 (exactly 16 vCPU / 64 GB), us-east1 / us-west1, bundle size 2, 100 workers, model time limit 4 h. 52k items, launched 2026-12-05 13:07 UTC. TabPrep inside 8 parallel bag folds filled the 64 GB node on large tables; SkyPilot's memory monitor killed the whole job and the recovered job resumed the same item forever (one item restarted 39 times). Fixed in two steps: `sky_worker` fails an item as `fail:killed` after 3 starts (`4231d15d`, needs its own PR), and the wrapper estimates TabPrep's fit memory (`44c5783c`: 32 bytes per row and TabPrep column budget, measured peak 2.6 to 3.6 float64 copies) so AutoGluon fits fewer folds at once. Deploying new worker code needed the pool scaled to 0 first: a `pool apply` with a new env does not roll busy workers. 210 items ended `fail:killed`; their rerun (launch `-20261206-062932-9b16`, 207 items) gave 102 results and 105 clean `NotEnoughMemoryError` (one fold estimated above 58 GB): all 8 TabPrep configs on 11 tables of about 1M rows and on electric_motor_temperature_prediction, 16 items on rossmann_store_sales, c10 on ieee_fraud_detection. No time-limit failures. **Divergence (maintainer decision, 2026-12-06):** those 105 items ran on spot 32 vCPU / 256 GB nodes (pool `lgbmprep-bym-0612`, bundle size 1, launch `-20261206-120817-217b`, 12:15 to 17:01 UTC) with the fit still capped at 16 CPUs (`num_cpus=16`; AutoGluon fitted 2 folds at 8 CPUs each) and the same 4 h limit; all 105 got a result, each item started once, none hit the time limit. Every other item ran on the standard node. Result on core2k: #15/46, Elo 1230 (+26/-22), median train time 1,014 s per task; the PR reported 1232 (-23/+28). Without the 105 items (those configs missing on 13 tables) it was Elo 1227 (+27/-21). Tuned + ensembled LightGBM: Elo 1147.
+- **Upload:** processed and uploaded as suite `beyondarena-2026-12-05`, method `LightGBM-Prep-FTE25` (`lgbm_prep_fte25_method_metadata` in `models/lgbm_prep_fte/info.py`, 26 configs on 2000 splits, raw included), registered in the BeyondArena roster with the divergence noted, `verified=False`.
+
+```python
+sky = SkyPilotSetup(
+    bundle_size=2,
+    workers=100,
+    cpu_cpus="16",
+    cpu_memory="64",
+    use_pool=True,
+    pool_name="lgbmprep-by-0512",
+    infra=("gcp/us-east1", "gcp/us-west1"),
+)
+TabArenaBenchmarkPlan(
+    benchmark_name="beyondarena_lgbmprepfte25_05122026",
+    model_jobs=[ModelJob(models=("LightGBM-Prep-FTE25", 0), name="cpu", resources={"time_limit": 4 * 3600})],
+    task_subset=TaskSubset(subset=["core2k"]),
+    context=BeyondArenaContext(),
+    experiment_bundle=BeyondArenaExperimentBundle(model_verbosity=2),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_lgbmprepfte_05122026/bin/python",
+    ),
+    resources_setup=BeyondArenaResourcesSetup(),
+    scheduler_setup=sky,
+).setup_jobs()
+
+# Divergence: the 105 items one 64 GB node cannot fit (NotEnoughMemoryError), on 256 GB nodes, fit capped at 16 CPUs.
+# Setup enumerates only items without a result, so this launch covered exactly those.
+TabArenaBenchmarkPlan(
+    benchmark_name="beyondarena_lgbmprepfte25_05122026",
+    model_jobs=[
+        ModelJob(models=("LightGBM-Prep-FTE25", 0), name="cpu", resources={"time_limit": 4 * 3600, "num_cpus": 16})
+    ],
+    task_subset=TaskSubset(subset=["core2k"]),
+    context=BeyondArenaContext(),
+    experiment_bundle=BeyondArenaExperimentBundle(model_verbosity=2),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_lgbmprepfte_05122026/bin/python",
+    ),
+    resources_setup=BeyondArenaResourcesSetup(),
+    scheduler_setup=SkyPilotSetup(
+        bundle_size=1,
+        workers=100,
+        cpu_cpus="32",
+        cpu_memory="256",
+        use_pool=True,
+        pool_name="lgbmprep-bym-0612",
+        infra=("gcp/us-east1", "gcp/us-west1"),
+    ),
+).setup_jobs()
+```
+
+---
+
+## 2026-12-05 — lgbmprepfte200_05122026
+
+- **Model(s):** LightGBM-Prep-FTE200 (config-system, `NUM_CONFIGS=0`: the LightGBM default plus the 200 portfolio configs of PR #746)
+- **Git SHA:** `8d62ddcd` (run worktree `4231d15d` = `8d62ddcd` plus the `sky_worker` start cap, which TabArena's workers did not use)
+- **Validation protocol:** `8x1`
+- **Purpose:** first run of PR #746 as a config-system (PR #772) on our standard CPU node, to see where it crashes.
+- **Notes:** SkyPilot pool `lgbmprep-ta-0512`, spot n4-standard-16 (exactly 16 vCPU / 64 GB, `cpu_cpus="16"`, `cpu_memory="64"`), us-east1 / us-west1, bundle size 10. 164,020 items in 16,402 bundles, launched 2026-12-05 13:02 UTC on 100 workers. A second pool `lgbmprep-ta2-0512` (same YAML, renamed) added 100 workers on the same queue from 2026-12-06 00:20 UTC; a second pool, unlike a re-apply with more workers, restarts no running item. Done 2026-12-06 09:50 UTC with 0 failed items. One worker died on `gcloud: not found` after its bundle (012032) had fit every item, so only that bundle's done marker was missing; a re-run of `setup` enumerated 0 items. Result: #35/126, Elo 1544 (+48/-40), median train time 4,261 s per task; the PR reported 1548 (-39/+49). Tuned + ensembled LightGBM: Elo 1404.
+- **Upload:** processed and uploaded as suite `tabarena-2026-12-05`, method `LightGBM-Prep-FTE200` (`lgbm_prep_fte200_method_metadata` in `models/lgbm_prep_fte/info.py`, 201 configs on 816 splits, raw included), registered in the TabArena roster, `verified=False`. One `Not close TEST` warning: superconductivity fold 5, c167, 0.014% of samples.
+
+```python
+sky = SkyPilotSetup(
+    bundle_size=10,
+    workers=100,
+    cpu_cpus="16",
+    cpu_memory="64",
+    use_pool=True,
+    pool_name="lgbmprep-ta-0512",
+    infra=("gcp/us-east1", "gcp/us-west1"),
+)
+TabArenaV0pt1BenchmarkPlan(
+    benchmark_name="lgbmprepfte200_05122026",
+    model_jobs=[ModelJob(models=("LightGBM-Prep-FTE200", 0), name="cpu")],
+    task_subset=TaskSubset(),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_lgbmprepfte_05122026/bin/python",
+    ),
+    experiment_bundle=TabArenaV0pt1ExperimentBundle(model_verbosity=2),
+    resources_setup=TabArenaV0pt1ResourcesSetup(num_cpus=None, memory_limit=None),
+    scheduler_setup=sky,
+).setup_jobs()
+```
+
+---
+
+## 2026-12-04 — beyondarena_firepfn_04122026
+
+- **Model(s):** FirePFN (0 configs: the default config only)
+- **Git SHA:** `b7304ab9` (both launches); the rerun of the 16 `audiology_diagnosis` splits ran at `86464159`
+- **Validation protocol:** `8x1+tiny5x5<=500+task-specific+adapt-classes` (BeyondArena's official protocol)
+- **Purpose:** FirePFN 0.0.1a0 (autogluon/tabarena#771) on every core2k classification split. FirePFN is
+  classification only.
+- **Notes:** SkyPilot job pools on spot RTX PRO 6000 (96 GB) VMs, one item per bundle, 32 workers per pool. The medium
+  and large tables ran first with a 16 h time limit on the pool `firepfn-by-0412-l` (default spot placement), the
+  rest with the 4 h default on `firepfn-by-0412`, pinned to `gcp/us-east1` and `gcp/us-west1`. 1,446 items, about 1 h
+  20 min wall time. All 16 `audiology_diagnosis` splits first failed with an `IndexError` in firepfn's category
+  encoder on a column without categories (fixed upstream in LUH-AI/FirePFN#5). The wrapper now drops those columns,
+  chosen at fit (86464159), and the 16 splits were relaunched from that SHA on `firepfn-by-0412` (16 min); all
+  succeeded. Processed as suite `beyondarena-2026-12-04`, metadata `beyond_firepfn_metadata` in
+  `contexts/beyondarena/methods.py`, hosted unverified (the authors have not confirmed the run). Rank 16 of
+  46 on core2k classification (Elo 1179, models-only field).
+
+```python
+from tabarena.benchmark.experiment import BeyondArenaExperimentBundle
+from tabarena.benchmark.task.metadata import TaskSubset
+from tabarena.contexts import BeyondArenaContext
+from tabflow_slurm import (
+    BeyondArenaResourcesSetup,
+    ModelJob,
+    PathSetup,
+    SkyPilotSetup,
+    TabArenaBenchmarkPlan,
+)
+
+gpu = {"num_gpus": 1, "fake_memory_for_estimates": 96}
+plan = TabArenaBenchmarkPlan(
+    benchmark_name="beyondarena_firepfn_04122026",
+    model_jobs=[
+        ModelJob(
+            models=("FirePFN", 0),
+            name="gpu_16h",
+            resources={**gpu, "time_limit": 16 * 3600},
+            tasks=TaskSubset(subset=["core2k", "classification", "medium|large"]),
+            scheduler={"infra": None, "pool_name": "firepfn-by-0412-l"},
+        ),
+        ModelJob(
+            models=("FirePFN", 0),
+            name="gpu",
+            resources={**gpu, "time_limit": 4 * 3600},
+            tasks=TaskSubset(subset=["core2k", "classification", "!medium", "!large"]),
+        ),
+    ],
+    task_subset=TaskSubset(subset=["core2k"]),
+    context=BeyondArenaContext(),
+    experiment_bundle=BeyondArenaExperimentBundle(model_verbosity=2),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_firepfn_04122026/bin/python",
+    ),
+    resources_setup=BeyondArenaResourcesSetup(),
+    scheduler_setup=SkyPilotSetup(
+        bundle_size=1,
+        workers=32,
+        use_pool=True,
+        pool_name="firepfn-by-0412",
+        infra=("gcp/us-east1", "gcp/us-west1"),
+    ),
+)
+plan.setup_jobs()
+```
+
+## 2026-12-04 — firepfn_04122026
+
+- **Model(s):** FirePFN (0 configs: the default config only)
+- **Git SHA:** `b7304ab9`
+- **Validation protocol:** `8x1`
+- **Purpose:** FirePFN 0.0.1a0 (autogluon/tabarena#771) on every TabArena-v0.1 classification split. FirePFN is
+  classification only, so its regression tasks are imputed on the full leaderboard.
+- **Notes:** SkyPilot job pool `firepfn-0412` on spot RTX PRO 6000 (96 GB) VMs in `gcp/us-east1` and `gcp/us-west1`,
+  one item per bundle, 32 workers, the 1 h default time limit. 594 items, about 1 h 15 min wall time, no failures.
+  Processed as suite `tabarena-2026-12-04`, metadata `firepfn_method_metadata` in `models/firepfn/info.py`, hosted unverified. Rank 40
+  of 124 on classification (Elo 1506, a field that still included systems and API methods).
+
+```python
+from tabarena.benchmark.experiment import TabArenaV0pt1ExperimentBundle
+from tabarena.benchmark.task.metadata import TaskSubset
+from tabflow_slurm import (
+    ModelJob,
+    PathSetup,
+    SkyPilotSetup,
+    TabArenaV0pt1BenchmarkPlan,
+    TabArenaV0pt1ResourcesSetup,
+)
+
+plan = TabArenaV0pt1BenchmarkPlan(
+    benchmark_name="firepfn_04122026",
+    model_jobs=[
+        ModelJob(
+            models=("FirePFN", 0),
+            name="gpu",
+            resources={"num_gpus": 1, "fake_memory_for_estimates": 96},
+        ),
+    ],
+    task_subset=TaskSubset(subset="classification"),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_firepfn_04122026/bin/python",
+    ),
+    experiment_bundle=TabArenaV0pt1ExperimentBundle(model_verbosity=2),
+    resources_setup=TabArenaV0pt1ResourcesSetup(num_cpus=None, memory_limit=None),
+    scheduler_setup=SkyPilotSetup(
+        bundle_size=1,
+        workers=32,
+        use_pool=True,
+        pool_name="firepfn-0412",
+        infra=("gcp/us-east1", "gcp/us-west1"),
+    ),
+)
+plan.setup_jobs()
+```
+
+---
+
 ## 2026-12-01 — beyondarena_tabpfn4thinking_core2k_01122026
 
 - **Model(s):** TabPFN-4-Thinking (system, config `TabPFN-4-Thinking_c2`: `{"model_version": "v4", "effort": "max"}`)
@@ -130,6 +404,77 @@ TabArenaV0pt1BenchmarkPlan(
     prefetch_model_weights=False,
 ).setup_jobs()
 # Launched from the worktree root with TABPFN_TOKEN and TABPFN_CLIENT_DEDUP_DATASETS=false exported.
+```
+
+---
+
+## 2026-11-30 — beyondarena_iltm_full_30112026
+
+- **Model(s):** iLTM (the default config plus 25 random configs) on the 2,000 BeyondArena `core2k` splits, up to the
+  1M-row tables, 52,000 items
+- **Git SHA:** first launch `50e06f56` on `pr-687-iltm` (the head of autogluon/tabarena#687 then: iltm 0.1.8, halved
+  members on small tables, parallel folds, the patience cap 30 / 20 / 10 epochs and `rf_size` 8192, the last two agreed
+  with the authors in the PR). Relaunch of the failed and missing items at `8df1359a` (the same plus the CatBoost tree
+  embeddings on the CPU). AutoGluon nightly from PyPI, torch 2.14.1.
+- **Validation protocol:** BeyondArena `8x1+tiny5x5<=500+task-specific+adapt-classes`
+- **Purpose:** BeyondArena run of iLTM with its full random search, for PR #687.
+- **Notes:** SkyPilot pool `iltm-full-3011` (at most 32 spot RTX PRO 6000 workers pinned to us-east1 / us-west1, disk
+  256 GB, YAML patched by hand), no `fake_memory_for_estimates` (ILTMModel estimates its VRAM and RAM itself), three
+  launches per attempt: large (one item per bundle), medium (two) and tiny / small (ten).
+  - First launch 2026-11-30 ~21:20 UTC, stopped by the maintainer 2026-12-01 ~08:15 UTC: 19 of the 25 random configs
+    failed on nearly every split with GPU out-of-memory errors. Every config with CatBoost tree members
+    (`checkpoint="cbrconcat"` or `checkpoint_mix="default"`) trains CatBoost on the GPU with `gpu_ram_part=0.9`
+    (`iltm.utils.pick_gpu_ram_part` returns 0.9 whatever the free memory), so one fold reserved ~86 GB and the
+    parallel folds ran out. 6,206 items succeeded before the stop.
+  - Fix `8df1359a`: the wrapper trains the CatBoost tree embeddings on the CPU during the fit (a developer fix in
+    `models/iltm/model.py`). Tested before the relaunch on a CatBoost-heavy config, 500 to 1M rows, no OOM.
+  - Relaunch 2026-12-01 13:19 UTC (setup re-enumerated 45,794 items: 741 large, 3,281 medium, 41,772 small), finished
+    2026-12-05 before 11:52 UTC with 0 failed items. Many spot preemptions (up to ~40 worker jobs recovering at once);
+    the pool stayed at 32 workers. Estimated cost ~$2.7-2.8k for the relaunch plus ~$420 for the stopped launch.
+  - Eval (`BeyondArenaContext(only_valid_tasks=True)`, 46 methods, iLTM not imputed): on `core2k` tuned + ensemble
+    #14, Elo 1190 (+24/-20); tuned #20 (1165); default #32 (1066). #2 of 40 on `large` (1266), #4 on `temporal`, #6
+    on `grouped`.
+- **Upload:** processed and uploaded as suite `beyondarena-2026-11-30` (`beyond_iltm_metadata` in
+  `contexts/beyondarena/methods.py`, 26 configs x 2,000 splits, raw included), `verified=True` (maintainer).
+
+```python
+TabArenaBenchmarkPlan(
+    benchmark_name="beyondarena_iltm_full_30112026",
+    model_jobs=[
+        ModelJob(
+            models=("iLTM", 25),
+            name="gpu_large",
+            resources={"num_gpus": 1},
+            tasks=TaskSubset(subset=["core2k", "large"]),
+            scheduler={"bundle_size": 1},
+        ),
+        ModelJob(
+            models=("iLTM", 25),
+            name="gpu_medium",
+            resources={"num_gpus": 1},
+            tasks=TaskSubset(subset=["core2k", "medium"]),
+            scheduler={"bundle_size": 2},
+        ),
+        ModelJob(
+            models=("iLTM", 25),
+            name="gpu_small",
+            resources={"num_gpus": 1},
+            tasks=TaskSubset(subset=["core2k", "tiny|small"]),
+            scheduler={"bundle_size": 10},
+        ),
+    ],
+    task_subset=TaskSubset(subset=["core2k"]),
+    context=BeyondArenaContext(),
+    experiment_bundle=BeyondArenaExperimentBundle(model_verbosity=2),
+    path_setup=PathSetup(
+        workspace="/home/lennart_priorlabs_ai/workspace/benchmarking/tabarena_workspace",
+        python_path="/home/lennart_priorlabs_ai/.venvs/tabarena_iltm_22112026/bin/python",
+    ),
+    # BeyondArena's 4 h per config; CPUs and memory auto-detected on the worker.
+    resources_setup=BeyondArenaResourcesSetup(),
+    # 16 workers per launch at the first launch, 32 at the relaunch.
+    scheduler_setup=SkyPilotSetup(bundle_size=1, workers=32, use_pool=True, pool_name="iltm-full-3011"),
+).setup_jobs()
 ```
 
 ---

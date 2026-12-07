@@ -39,6 +39,14 @@ space, with `_fit` / `_predict_proba` calling the service. Follow "Models behind
 after Step 1 as well. Only an endpoint that selects, tunes, validates or ensembles inside its own
 budget is an API system (`add-system`, Step 1b).
 
+A **config-system** also takes this path. It is a submission whose only deviation from the model
+protocol is a fixed list of configs (a portfolio) instead of the shared random search, with every
+config bagged under the arena's protocol and combined by TabArena's own tuned + ensemble step. The
+configs go into `hpo.py` as `manual_configs` with `search_space={}`, default first. `info.py`
+declares `MethodMetadata.config_system(method=..., ag_key=..., name="<System name>")` instead of
+`MethodMetadata(...)`. It runs and is hosted like a model, and the leaderboard shows only its
+tuned + ensemble result, as a system (AGENTS.md "Systems").
+
 **Ask instead of assuming**: if what the user wants to add looks like a system — it ensembles or
 stacks multiple models, runs its own HPO or validation splits, or is described as a "framework",
 "AutoML tool", "pipeline", or "agent" — ask which integration they want before proceeding. When
@@ -380,10 +388,10 @@ found and removed later. The four shapes seen so far, with the in-tree reference
 
 | The library... | Developer fix | Reference |
 |---|---|---|
-| flips a global torch flag or the root logger when imported or fitted (TF32, cuDNN, `logging.basicConfig`) | pin the flag explicitly in `_fit` right after the import (one policy for every fit, whatever imported first) and save/restore the rest in a context manager around the fit | `iltm/model.py` (`_isolate_iltm_global_state`, `allow_tf32 = False`) |
+| flips a global torch flag or the root logger when imported or fitted (TF32, cuDNN, `logging.basicConfig`) | import the library inside a context manager that pins the flag right after the import (one policy for every fit, whatever imported first) and restores the caller's state on exit; run fit, predict and the warm-up's import inside it | none in tree at the moment (iLTM had one until iltm 0.1.7 scoped TF32 to its own fit and predict behind `allow_tf32`) |
 | builds its network only at the first predict | build it at the end of `_fit`, so the load is shared and the timed predict starts warm | `nori/model.py` (the eager `_get_predictor()` call) |
 | loads the checkpoint inside `__init__`, with no `_load_model` and no `network=` argument | a `load_network(...)` function in `<model>/_estimators.py` replicating the loading half of the constructor (declared as the `shared_weights` loader), plus a constructor replica when the constructor cannot take a prebuilt network, guarded against library bumps | `exaone_tabular/_estimators.py` (TabDPT had one until layer6ai-labs/TabDPT-inference#79 merged) |
-| declares no `logger` until `__init__` ran, breaks after an unpickle, or has another bug the fit path hits | the narrowest patch at the call site, idempotent, applied where the code path enters the library | `iltm/model.py` (`_ensure_iltm_logger_patched`) |
+| declares no `logger` until `__init__` ran, breaks after an unpickle, or has another bug the fit path hits | the narrowest patch at the call site, idempotent, applied where the code path enters the library | none in tree at the moment |
 
 The header is the contract: the module docstring, function docstring or comment opens with
 `Developer fix` (or `Developer fix:` inline), then says what the library does, what it should offer

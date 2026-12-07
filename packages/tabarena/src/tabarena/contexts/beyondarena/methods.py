@@ -23,11 +23,14 @@ from tabarena.models.catboost.info import catboost_descriptor
 from tabarena.models.causilo.info import causilo15_descriptor, causilo_descriptor
 from tabarena.models.exaone_tabular.info import exaone_tabular_descriptor
 from tabarena.models.extra_trees.info import extra_trees_descriptor
+from tabarena.models.firepfn.info import firepfn_descriptor
+from tabarena.models.iltm.info import iltm_descriptor
 from tabarena.models.kumo_tabular.info import (
     kumo_tabular_descriptor,
     kumo_tabular_medium_descriptor,
     kumo_tabular_small_descriptor,
 )
+from tabarena.models.lgbm_prep_fte.info import lgbm_prep_fte25_method_metadata
 from tabarena.models.lightgbm.info import lightgbm_descriptor
 from tabarena.models.limix_2.info import limix_2_1016_descriptor, limix_2_descriptor
 from tabarena.models.lr.info import lr_descriptor
@@ -306,6 +309,17 @@ beyond_limix2_1016_metadata = limix_2_1016_descriptor.method_metadata(
     **{**_common_fm_kwargs, "suite": "beyondarena-2026-11-12", "date": "2026-11-12", "verified": True},
 )
 
+# -- iLTM, run 2026-11-30 (`beyondarena_iltm_full_30112026` in BENCHMARK_LOG.md) -------------------------------
+# The official protocol on every core2k split, up to the 1M-row tables, with the 4 h default fit time limit: the
+# default config plus the 25 random configs of the search space (iltm 0.1.8, rf_size 8192 and the patience cap agreed
+# with the authors in autogluon/tabarena#687, CatBoost tree embeddings on the CPU).
+beyond_iltm_metadata = iltm_descriptor.method_metadata(
+    method="TA-iLTM",
+    ag_key="TA-ILTM",
+    config_default="TA-iLTM_c1_BAG_L1",
+    **{**_common_bag_kwargs, "suite": "beyondarena-2026-11-30", "date": "2026-11-30", "verified": True},
+)
+
 # -- TabAbax, run 2026-11-24 (`beyondarena_tababax_23112026` in BENCHMARK_LOG.md) -------------------------------
 # The official protocol on every core2k split, up to the 1M-row tables, with tababax 1de24dd9 (PR #744): fit time
 # limits of 16 h on the tables above 10k training rows and the 4 h default on the others. The datasets the new pin
@@ -328,6 +342,18 @@ beyond_causilo15_metadata = causilo15_descriptor.method_metadata(
     **{**_common_fm_kwargs, "suite": "beyondarena-2026-11-26", "date": "2026-11-26", "verified": True},
 )
 
+# -- FirePFN, run 2026-12-04 (`beyondarena_firepfn_04122026` in BENCHMARK_LOG.md) -----------------------------------
+# The official protocol on every core2k classification split (FirePFN is classification only), up to the 1M-row
+# tables, with FirePFN 0.0.1a0 (autogluon/tabarena#771): fit time limits of 16 h on the medium and large tables and the
+# 4 h default on the others. The 16 audiology_diagnosis splits were rerun after the wrapper fix for category columns
+# without categories (86464159).
+beyond_firepfn_metadata = firepfn_descriptor.method_metadata(
+    method="TA-FirePFN",
+    ag_key="TA-FIREPFN",
+    config_default="TA-FirePFN_c1_BAG_L1",
+    **{**_common_fm_kwargs, "suite": "beyondarena-2026-12-04", "date": "2026-12-04", "verified": False},
+)
+
 beyond_method_metadata_lst: list[MethodMetadata] = [
     # Systems: TabPFN-3.5-Thinking at effort max, run 2026-11-19 with the 8 h time limit for systems
     # (`beyondarena_tabpfn35thinking_core2k_19112026` in BENCHMARK_LOG.md)
@@ -337,6 +363,10 @@ beyond_method_metadata_lst: list[MethodMetadata] = [
     # TabPFN-4-Thinking at effort max, run 2026-12-01 with the 8 h time limit for systems
     # (`beyondarena_tabpfn4thinking_core2k_01122026` in BENCHMARK_LOG.md)
     tabpfn_4_thinking_max_metadata,
+    # LightGBM-Prep-FTE25, a config-system run 2026-12-05 (`beyondarena_lgbmprepfte25_05122026` in BENCHMARK_LOG.md):
+    # the official protocol on every core2k split with the 4 h default fit time limit. A recorded divergence: the 105
+    # items that do not fit on the standard 64 GB node ran on 32 vCPU / 256 GB nodes, the fit still capped at 16 CPUs.
+    lgbm_prep_fte25_method_metadata,
     # Models
     beyond_linear_2026_09_metadata,
     beyond_random_forest_metadata,
@@ -346,6 +376,7 @@ beyond_method_metadata_lst: list[MethodMetadata] = [
     beyond_xgboost_metadata,
     beyond_realmlp_metadata,
     beyond_tabm_2026_10_metadata,
+    beyond_iltm_metadata,
     beyond_tabpack_metadata,
     beyond_tabdpt_metadata,
     beyond_tabpfnv26_metadata,
@@ -367,6 +398,7 @@ beyond_method_metadata_lst: list[MethodMetadata] = [
     beyond_seldon_mini_metadata,
     beyond_tababax_metadata,
     beyond_causilo15_metadata,
+    beyond_firepfn_metadata,
 ]
 
 beyond_method_metadata_collection = MethodMetadataCollection(
