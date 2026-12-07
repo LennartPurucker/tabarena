@@ -134,6 +134,7 @@ name that is gone.
 | R-METHOD-7 | A method that does not take sample weights has the fit side of each inner fold resampled by them. | `tabarena/pipeline/weighting.py::PassOrResample` |
 | R-METHOD-8 | An entry with an element that is not the default carries a tag that names it. | planned |
 | R-METHOD-9 | A registered system is handed the task's own scorer as an option (`task_scorer`), next to the metric's name. Using it is the system's choice, and a system that optimises it reports `fit_metric_used = "task"`. | `tabarena/systems/_method.py::RegisteredSystem` |
+| R-METHOD-10 | A method declares each Hub repository it reads with a commit (`weights` in its settings, `hub_weights` on a model class). `prepare` fetches the declared commits into the run mirror, and an item of a run with a mirror reads that cache with the Hub offline, so a library that asks for a file by name gets the declared commit. One mirror holds one commit of a repository. | `tabarena/method/weights.py::HubWeights` |
 
 ### Tuning
 
@@ -153,6 +154,7 @@ name that is gone.
 | R-CERT-3 | The key of a certificate changes when anything it covers changes: the method's code and settings, the pinned files it fetches, the version of certify. | `tabarena/certify/certificate.py::key_of` |
 | R-CERT-4 | Gates fail a certificate. Properties are recorded and never block. | `tabarena/certify/checks.py::CHECKS` |
 | R-CERT-5 | Comparisons are held against the method's own run-to-run noise, never against a hash of a fitted model. | `tabarena/certify/probe.py::moved` |
+| R-CERT-6 | The `pinned_files` gate fails a method that reads a Hub file of a repository or commit it does not declare, or through a branch name of a repository it does not declare. The note names the declaration that is missing. | `tabarena/certify/checks.py::pinned_files` |
 
 ### Storage
 
@@ -228,6 +230,8 @@ Each row is a decision of the design board with the id it has there.
 | D45, D47 | Rare classes: the data stays as it is, and by default the rows of a class with one row or one group are dropped. |
 | D46 | Ray starts in every item that fits folds in parallel, as today. |
 | Q3 | Every system gets the task scorer as an option. Whether and how it uses the scorer is the system's own matter, and results are not marked for it. |
+| Q4 | Certify runs on no schedule. It runs when a certificate is missing or stale (a plan refuses a method without one) and before a release. |
+| Q5 | Weights are pinned by declaration: the method names repository and commit, `prepare` fetches them, items run with the Hub offline, and certify fails an undeclared read. |
 | Q6 | The warm-up gets the problem type and runs the registry's dummy fit, so fit times compare with the legacy arenas. |
 
 ## Open until the freeze

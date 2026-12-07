@@ -25,11 +25,13 @@ from tabarena.method.settings import (
     split_config,
 )
 from tabarena.method.system import SystemMethod
+from tabarena.method.weights import HubWeights
 
 __all__ = [
     "FitContext",
     "FitReport",
     "Fitted",
+    "HubWeights",
     "Method",
     "MethodEntry",
     "MethodSettings",

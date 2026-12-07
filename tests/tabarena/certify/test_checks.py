@@ -10,7 +10,7 @@ from tabarena.certify import CHECKS, Probe, Session, run_check
 from tabarena.certify.checks import called_hosts
 from tabarena.certify.child import stays_local
 
-from .systems import CALLED, COMMIT, HUB_REPO, LATE_MODULE, config
+from .systems import CALLED, COMMIT, HUB_REPO, LATE_MODULE, PinnedToy, config
 
 BY_NAME = {check.name: check for check in CHECKS}
 
@@ -97,13 +97,34 @@ def test_a_fresh_process_shows_cold_imports_and_files_read_through_a_branch(tmp_
     assert pinned.detail["files"] == {f"{HUB_REPO}@{COMMIT}/weights.bin": weights}
 
 
-def test_a_file_read_at_its_commit_is_pinned_and_its_hash_is_recorded(tmp_path, hub):
+def test_a_file_read_at_a_commit_the_method_does_not_declare_fails(tmp_path, hub):
     made = Session(Probe("CertifyToy", tmp_path / "work", config=config("hub_pinned")))
     assert run_check(BY_NAME["warmup"], made).status == "pass"
     pinned = run_check(BY_NAME["pinned_files"], made)
-    assert pinned.status == "pass"
-    assert list(pinned.detail["files"]) == [f"{HUB_REPO}@{COMMIT}/weights.bin"]
-    assert pinned.detail["moving_references"] == []
+    assert pinned.status == "fail"
+    assert pinned.detail["undeclared"] == [f"{HUB_REPO}@{COMMIT}"]
+    assert f'HubWeights("toy/weights", "{COMMIT}")' in pinned.note  # the line the method has to state
+
+
+@pytest.mark.parametrize("read", ["late", "hub_pinned"])
+def test_declared_weights_are_read_from_the_cache_of_the_run_with_the_hub_offline(tmp_path, monkeypatch, read):
+    """A method with declared weights reads its own cache, where the branch name resolves to the declared commit."""
+    weights = PinnedToy.settings.weights[0]
+    cache = tmp_path / "work" / "hub"  # what ``fetch_weights`` leaves behind, without a call to the Hub
+    weights.snapshot(cache).mkdir(parents=True)
+    (weights.snapshot(cache) / "weights.bin").write_bytes(b"toy weights")
+    weights.mark_fetched(cache)
+    elsewhere = tmp_path / "elsewhere"  # the cache of the machine holds another commit under the branch name
+    (elsewhere / HUB_REPO / "refs").mkdir(parents=True)
+    (elsewhere / HUB_REPO / "refs" / "main").write_text("f" * 40)
+    monkeypatch.setenv("HF_HUB_CACHE", str(elsewhere))
+
+    made = Session(Probe("PinnedToy", tmp_path / "work", config=config(read)))
+    pinned = run_check(BY_NAME["pinned_files"], made)
+    assert pinned.status == "pass", pinned.note
+    assert pinned.detail["files"] == {f"{HUB_REPO}@{COMMIT}/weights.bin": hashlib.sha256(b"toy weights").hexdigest()}
+    assert pinned.detail["declared"] == [f"toy/weights@{COMMIT}"]
+    assert pinned.detail["moving_references"] == pinned.detail["undeclared"] == []
 
 
 def test_a_call_to_a_host_inside_fit_or_predict_needs_its_declaration(tmp_path):

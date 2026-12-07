@@ -414,14 +414,42 @@ def fetched_files(child: dict[str, Any]) -> tuple[dict[str, str], list[str], lis
 
 
 def pinned_files(s: Session) -> Verdict:
-    """Every file fetched at run time is read at a pinned revision."""
+    """Every Hub file read at run time is at a commit the method declares as its weights.
+
+    The runs of a method with declared weights read a Hub cache that holds the declared commits and nothing else
+    (:mod:`tabarena.method.weights`), where a branch name of a declared repository resolves to its declared
+    commit. A branch name of any other repository moves, and a file of a repository or commit the method does
+    not declare is one a run could not rely on.
+    """
     child = _fresh(s).child
     if child is None:
         return Verdict("error", note="the observed process wrote no report.")
     files, moving, unknown = fetched_files(child)
-    detail = {"files": files, "moving_references": moving, "without_revision": unknown}
+    declared = {w.folder: w.commit for w in s.settings.weights}
+    moving = [ref for ref in moving if ref.split("@")[0] not in declared]
+    heads = {name.split("/")[0] for name in files if name.startswith(HUB_PREFIXES)}
+    read = sorted(tuple(head.split("@", 1)) for head in heads if "@" in head)
+    undeclared = [f"{repo}@{commit}" for repo, commit in read if declared.get(repo) != commit]
+    detail = {
+        "files": files,
+        "moving_references": moving,
+        "without_revision": unknown,
+        "declared": [f"{w.repo}@{w.commit}" for w in s.settings.weights],
+        "undeclared": undeclared,
+    }
     if moving:
-        note = f"files are read through a reference that moves ({moving}); name the commit instead."
+        note = (
+            f"files are read through a reference that moves ({moving}). Declare the repository with a commit as "
+            "the method's weights."
+        )
+        return Verdict("fail", detail=detail, note=note)
+    if undeclared:
+        lines = [
+            f'HubWeights("{repo.split("--", 1)[1].replace("--", "/", 1)}", "{commit}")'
+            for repo, commit in read
+            if declared.get(repo) != commit
+        ]
+        note = f"the method reads Hub files it does not declare. Its weights lack: {', '.join(lines)}."
         return Verdict("fail", detail=detail, note=note)
     if not files:
         return Verdict("skip", detail=detail, note="the method reads no file below a download cache.")

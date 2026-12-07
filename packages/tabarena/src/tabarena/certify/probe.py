@@ -222,7 +222,17 @@ class Probe:
         )
 
     def _env(self, tag: str) -> RunEnv:
-        return RunEnv(out=self.folder / "runs" / tag, scratch=self.folder / "scratch")
+        return RunEnv(out=self.folder / "runs" / tag, scratch=self.folder / "scratch", hub=self._hub())
+
+    def _hub(self) -> Path | None:
+        """The Hub cache of the runs: the commits the method declares, fetched once, as ``prepare`` does for a run."""
+        weights = self.own_settings.weights
+        if not weights:
+            return None
+        from tabarena.method.weights import HUB_FOLDER, fetch_weights
+
+        fetch_weights(weights, self.folder / HUB_FOLDER)
+        return self.folder / HUB_FOLDER
 
     def _outcome(self, item: WorkItem, env: RunEnv, record: RunRecord | None, started: float, **more: Any) -> Outcome:
         folder = env.item_dir(item.method, item.key)
@@ -264,6 +274,7 @@ class Probe:
                     "item": work.to_dict(),
                     "out": str(env.out),
                     "scratch": str(env.scratch),
+                    "hub": None if env.hub is None else str(env.hub),
                     "fork": fork,
                     "observe": observe,
                     "timeout_s": self.timeout_s,

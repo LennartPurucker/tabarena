@@ -20,6 +20,7 @@ from data_foundry.task import (
 )
 
 from tabarena.method import FitContext, build, build_method
+from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
 from tabarena.pipeline import FeatureCache, check_validation
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import RunEnv
@@ -81,32 +82,33 @@ def run_item(
     record.manifest_sha256 = _manifest_sha256(item, env)
     budget, train = item.budget, None
     try:
-        ctx = FitContext.of(item, seeds, record)
-        with record.timed("warmup", limit=budget.setup_s):
-            method.warmup(task.info.problem_type)
-        with record.timed("sampler", limit=budget.limit("sampler")):
-            rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
-        with record.timed("read"):
-            train = split.train(rows)
-        with record.timed("fit", limit=record.left("fit")):
-            with record.timed("features", limit=budget.limit("features")):
-                steps, train = pipe.features.fit_transform(train, cache=record.cache)
-                record.features(steps)
-            with record.timed("model"):
-                fitted = method.fit(train, ctx=ctx)
-            with record.timed("post", limit=budget.limit("post")):
-                _checked(fitted.validation, train)
-                post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
-        with record.timed("read_test"):
-            test = split.test()
-        with record.timed("prepare_predict", limit=budget.setup_s):
-            fitted.prepare_predict()
-        with record.timed("predict", limit=budget.predict_s):
-            raw = fitted.predict(steps.transform(test))
-            final = post.transform(raw)
-        with record.timed("score"):
-            scores = _scored(split, final, raw)
-        return record.finish(scores, train=train, fitted=fitted, post=post, raw=raw, final=final)
+        with pinned(method.settings.weights, env.hub_cache):
+            ctx = FitContext.of(item, seeds, record)
+            with record.timed("warmup", limit=budget.setup_s):
+                method.warmup(task.info.problem_type)
+            with record.timed("sampler", limit=budget.limit("sampler")):
+                rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+            with record.timed("read"):
+                train = split.train(rows)
+            with record.timed("fit", limit=record.left("fit")):
+                with record.timed("features", limit=budget.limit("features")):
+                    steps, train = pipe.features.fit_transform(train, cache=record.cache)
+                    record.features(steps)
+                with record.timed("model"):
+                    fitted = method.fit(train, ctx=ctx)
+                with record.timed("post", limit=budget.limit("post")):
+                    _checked(fitted.validation, train)
+                    post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
+            with record.timed("read_test"):
+                test = split.test()
+            with record.timed("prepare_predict", limit=budget.setup_s):
+                fitted.prepare_predict()
+            with record.timed("predict", limit=budget.predict_s):
+                raw = fitted.predict(steps.transform(test))
+                final = post.transform(raw)
+            with record.timed("score"):
+                scores = _scored(split, final, raw)
+            return record.finish(scores, train=train, fitted=fitted, post=post, raw=raw, final=final)
     except BaseException as error:
         failed = record.fail(error, train=train)
         if on_error == "raise" or not isinstance(error, Exception):
@@ -142,8 +144,11 @@ def _manifest_sha256(item: WorkItem, env: RunEnv) -> str | None:
 def prepare(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:
     """Fill the run mirror once per run.
 
-    The mirror gets the tasks of the batch, what each method fetches in its warm-up, and the feature cache
-    entries the items can read (:func:`prefetch_features`).
+    The mirror gets the tasks of the batch, the Hub commits the methods declare as their weights
+    (``<mirror>/hub``, :func:`tabarena.method.weights.fetch_weights`), and the feature cache entries the items
+    can read (:func:`prefetch_features`). Each method's warm-up runs once: against the fetched commits with the
+    Hub offline when the method declares weights, so a declaration that lacks a file fails here, and against the
+    cache of this machine otherwise.
 
     Args:
         batch: The planned items.
@@ -159,8 +164,16 @@ def prepare(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) 
     released = sorted({item.task.name for item in batch.items if item.task.path is None})
     if released:
         get_release(batch.release).mirror(mirror / DATA_FOLDER, datasets=released)
-    for name, config, study in sorted({(i.method, i.config, json.dumps(i.study, sort_keys=True)) for i in batch.items}):
-        build(name, config, json.loads(study)).warmup()  # no task here, so no dummy fit: the item runs that
+    methods = [
+        build(name, config, json.loads(study))
+        for name, config, study in sorted(
+            {(i.method, i.config, json.dumps(i.study, sort_keys=True)) for i in batch.items}
+        )
+    ]
+    fetch_weights([w for method in methods for w in method.settings.weights], mirror / HUB_FOLDER)
+    for method in methods:
+        with pinned(method.settings.weights, mirror / HUB_FOLDER):
+            method.warmup()  # no task here, so no dummy fit: the item runs that
     return prefetch_features(batch, mirror, env=env)
 
 
@@ -227,7 +240,13 @@ def stage(
 
     local = Path(local)
     get_release(item.task.release, store=mirror / DATA_FOLDER).mirror(local / DATA_FOLDER, datasets=[item.task.name])
-    return RunEnv(out=out, mirror=local, scratch=local / "scratch", feature_cache=str(mirror / "features"))
+    return RunEnv(
+        out=out,
+        mirror=local,
+        scratch=local / "scratch",
+        feature_cache=str(mirror / "features"),
+        hub=mirror / HUB_FOLDER,
+    )
 
 
 ItemStatus = Literal["done", "running", "stale", "failed", "missing"]

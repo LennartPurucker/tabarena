@@ -13,6 +13,7 @@ import psutil
 
 ENV_OUT, ENV_MIRROR, ENV_SCRATCH = "TABARENA_RUN_OUT", "TABARENA_RUN_MIRROR", "TABARENA_RUN_SCRATCH"
 ENV_FEATURES, ENV_FEATURES_MODE = "TABARENA_FEATURE_CACHE", "TABARENA_FEATURE_CACHE_MODE"
+ENV_HUB = "TABARENA_RUN_HUB"
 ENV_CPUS, ENV_MEMORY, ENV_GPUS, ENV_GPU_MEMORY = (
     "TABARENA_CPUS",
     "TABARENA_MEMORY_GB",
@@ -107,6 +108,15 @@ class RunEnv:
     feature_cache: str | None = None
     """The feature cache behind the local one: a Hub repository or a folder; ``None`` reads only the mirror."""
     feature_cache_mode: str = "use"
+    hub: Path | None = None
+    """The Hub cache with the weights methods declare; ``<mirror>/hub`` when ``None`` and a mirror is named."""
+
+    @property
+    def hub_cache(self) -> Path | None:
+        """The Hub cache an item with declared weights reads, or ``None`` for a run that reads the Hub itself."""
+        if self.hub is not None:
+            return self.hub
+        return None if self.mirror is None else self.mirror / "hub"
 
     @classmethod
     def from_environment(cls) -> RunEnv:
@@ -122,6 +132,7 @@ class RunEnv:
             scratch=path(ENV_SCRATCH),
             feature_cache=env.get(ENV_FEATURES) or None,
             feature_cache_mode=env.get(ENV_FEATURES_MODE, "use"),
+            hub=path(ENV_HUB),
         )
 
     def item_dir(self, method: str, key: str) -> Path:

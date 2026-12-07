@@ -24,6 +24,7 @@ from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from tabarena.method import (
     FitContext,
     FitReport,
+    HubWeights,
     MethodEntry,
     MethodSettings,
     SystemMethod,
@@ -269,6 +270,18 @@ class GrowingToy(CertifyToy):
     )
 
 
+class PinnedToy(CertifyToy):
+    """Declares the toy repository at its commit, so its runs read the fetched copy and nothing else."""
+
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="PinnedToy",
+        pipeline=SYSTEM_PIPELINE,
+        seed_param=None,
+        fit_metric=None,
+        weights=(HubWeights("toy/weights", COMMIT),),
+    )
+
+
 class RemoteToy(CertifyToy):
     settings: ClassVar[MethodSettings] = MethodSettings(
         name="RemoteToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric=None, remote=True
@@ -326,6 +339,7 @@ class NoValidationToy(SystemMethod):
 
 TOYS = (
     CertifyToy,
+    PinnedToy,
     WeightlessToy,
     MetricToy,
     GrowingToy,

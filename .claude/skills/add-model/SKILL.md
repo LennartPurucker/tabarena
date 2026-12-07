@@ -283,6 +283,7 @@ The AutoGluon wrapper class. Use the template in `references/model_patterns.md` 
 - Keep optional third-party imports (the wrapped library itself) inside `_fit` / per-method scope so importing this module never requires the optional dep at top-level
 - Decide the model's untimed **warm-up** (Step 3g) while you have the library docs in hand
 - **Foundation model with Hugging Face weights: always pin `revision=`** on every `hf_hub_download` / `snapshot_download` call the wrapper or its `prefetch_weights` makes, and pass the pinned file to the library where it takes a path; never resolve against the repo's moving default branch. See "Foundation-model weights: always pin the HF checkpoint revision" in `references/model_patterns.md` for how to resolve the commit.
+- **Declare the same repository and commit for TabArena-v0.2**: `hub_weights = ({"repo": ..., "commit": ..., "files": (...)},)` on the model class, from the wrapper's own constants. A v0.2 run fetches the declared commit in `prepare` and runs its items with the Hub offline, and certify's `pinned_files` gate fails a Hub file the class does not declare (`tabarena/method/weights.py`; TabICL is the reference).
 
 ### 3c. `packages/tabarena/src/tabarena/models/{ModelKey}/hpo.py`
 

@@ -12,6 +12,7 @@ import dataclasses
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from tabarena.method.weights import HubWeights
 from tabarena.pipeline import DEFAULT_PIPELINE, Pipeline
 
 try:
@@ -84,6 +85,10 @@ class MethodSettings(ModelSpec):
     """The method version the settings are frozen with."""
     fork_certified: bool = False
     """Whether a worker may fork the item's process after its imports, with no fresh interpreter per item."""
+    weights: tuple[HubWeights, ...] = ()
+    """The Hub repositories the method reads, each at a commit. A run with a mirror reads these and nothing else
+    from the Hub (:mod:`tabarena.method.weights`). A model class states them as ``hub_weights``: a tuple of
+    :class:`HubWeights` or of dicts with their fields."""
     state_growth: Literal["none", "rows"] = "none"
     """Whether the fitted state grows with the train rows: ``rows`` for a model that keeps them or grows a node
     per row (a forest, nearest neighbours, a model that predicts from its train rows in context)."""
@@ -167,7 +172,10 @@ def class_settings(method_cls: type) -> MethodSettings:
             return stated
     facts = _autogluon_facts(method_cls)
     known = {f.name for f in dataclasses.fields(MethodSettings)}
-    extra = AUTOGLUON_MODELS.get(facts.get("key") or "", {})
+    extra = dict(AUTOGLUON_MODELS.get(facts.get("key") or "", {}))
+    declared = getattr(method_cls, "hub_weights", ()) or ()
+    if declared:  # a wrapper states them as plain data, so its module imports nothing of the benchmark
+        extra["weights"] = tuple(w if isinstance(w, HubWeights) else HubWeights(**w) for w in declared)
     return MethodSettings(**{k: v for k, v in {**facts, **extra}.items() if k in known})
 
 

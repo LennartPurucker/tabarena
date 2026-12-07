@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 import numpy as np
@@ -44,7 +46,7 @@ from tabarena.run import (
     run_item,
 )
 
-from .helpers import ToySystem, register_toy, toy_env, toy_item, toy_task
+from .helpers import TOY_WEIGHTS, ToySystem, WeightsToy, register_toy, toy_env, toy_item, toy_task
 
 
 @pytest.fixture(autouse=True)
@@ -454,3 +456,46 @@ def test_record_json_is_plain_and_complete(tmp_path):
     assert record.scores.val_error is not None and 0.0 <= record.scores.val_error <= 1.0
     arrays = read_arrays(env.item_dir(item.method, item.key))
     assert arrays.pred_test.kind == "proba"  # the raw output; the labels the metric takes follow from it
+
+
+def _fake_hub(monkeypatch, content: bytes = b"weights"):
+    """Stand in for the Hub: a fetch writes one checkpoint into the cache it is given."""
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+    calls = []
+
+    def download(repo_id, *, repo_type, revision, allow_patterns, cache_dir):
+        calls.append(revision)
+        snapshot = Path(cache_dir) / f"{repo_type}s--{repo_id.replace('/', '--')}" / "snapshots" / revision
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (snapshot / "net.ckpt").write_bytes(content)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    return calls
+
+
+def test_prepare_fetches_declared_weights_and_an_item_reads_them_with_the_hub_offline(tmp_path, monkeypatch):
+    calls = _fake_hub(monkeypatch)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "cache_of_the_machine"))
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    WeightsToy.read.clear()
+    task = toy_task(tmp_path)
+    item = toy_item(task, method="WeightsToy")
+    batch = WorkBatch(items=(item,), release="none", lock_hash="", code_sha="")
+    mirror = tmp_path / "mirror"
+
+    without = run_item(item, env=RunEnv(out=tmp_path / "early", mirror=mirror))  # a mirror nobody prepared
+    assert without.status == "failed" and "prepare" in without.failure.exception["message"]
+
+    prepare(batch, mirror, env=RunEnv(out=tmp_path / "out"))
+    assert calls == [TOY_WEIGHTS.commit]
+    assert TOY_WEIGHTS.fetched(mirror / "hub") is not None
+    assert WeightsToy.read == [("1", TOY_WEIGHTS.commit, b"weights")]  # its warm-up ran against the fetch
+    WeightsToy.read.clear()
+
+    record = run_item(item, env=RunEnv(out=tmp_path / "out", mirror=mirror))
+    assert record.status == "ok", record.failure
+    assert WeightsToy.read == [("1", TOY_WEIGHTS.commit, b"weights")]
+    assert record.method.settings["weights"] == [
+        {"repo": "toy/net", "commit": TOY_WEIGHTS.commit, "files": [], "refs": ["main"], "repo_type": "model"}
+    ]
+    assert os.environ["HF_HUB_CACHE"] == str(tmp_path / "cache_of_the_machine") and "HF_HUB_OFFLINE" not in os.environ

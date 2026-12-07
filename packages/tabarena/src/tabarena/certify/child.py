@@ -196,10 +196,11 @@ def _run(spec: dict[str, Any]) -> int:
     from tabarena.run import RunEnv, WorkItem, recorder, run_item
 
     item = WorkItem.from_dict(spec["item"])
-    env = RunEnv(out=Path(spec["out"]), scratch=Path(spec["scratch"]))
+    hub = Path(spec["hub"]) if spec.get("hub") else None
+    env = RunEnv(out=Path(spec["out"]), scratch=Path(spec["scratch"]), hub=hub)
     watch = None
     if spec.get("observe"):
-        watch = Watch(cache_roots(), item.method)
+        watch = Watch(sorted({*cache_roots(), *([str(hub.resolve())] if hub else [])}), item.method)
         sys.addaudithook(watch.audit)
         recorder.OBSERVERS.append(watch.observe)
     record = run_item(item, env=env)

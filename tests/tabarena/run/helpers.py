@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from sklearn.linear_model import LogisticRegression, Ridge
 from tabarena.method import (
     FitContext,
     FitReport,
+    HubWeights,
     MethodEntry,
     MethodSettings,
     SystemMethod,
@@ -144,9 +146,30 @@ class ToySystem(SystemMethod):
         )
 
 
+TOY_WEIGHTS = HubWeights("toy/net", "c" * 40)
+
+
+class WeightsToy(ToySystem):
+    """Declares weights and reads them in its warm-up, by name through the cache the environment names."""
+
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="WeightsToy", pipeline=SYSTEM_PIPELINE, seed_param=None, weights=(TOY_WEIGHTS,)
+    )
+    read: ClassVar[list[tuple[str, str, bytes]]] = []
+
+    def warmup(self, problem_type: str | None = None) -> None:
+        super().warmup(problem_type)
+        root = Path(os.environ["HF_HUB_CACHE"]) / TOY_WEIGHTS.folder
+        commit = (root / "refs" / "main").read_text()
+        self.read.append(
+            (os.environ["HF_HUB_OFFLINE"], commit, (root / "snapshots" / commit / "net.ckpt").read_bytes())
+        )
+
+
 def register_toy() -> None:
     configs = ({}, {"folds": 3}, {"raise": True}, {"sleep": 0.2}, {"leak": True})
     register_method(MethodEntry(name="ToySystem", cls=ToySystem, configs=configs), replace=True)
+    register_method(MethodEntry(name="WeightsToy", cls=WeightsToy, configs=({},)), replace=True)
 
 
 def toy_item(task: Task, *, config: int = 0, fold: int = 0, budget: Budget | None = None, **changes) -> WorkItem:
