@@ -279,6 +279,27 @@ def test_a_worker_that_is_told_to_stop_records_its_item_as_preempted(flow):
     assert (failure.exit_cause, failure.stage) == ("preempted", "model")
 
 
+def test_an_item_that_fails_while_its_worker_is_told_to_stop_is_preempted_and_a_finished_one_is_kept(flow, monkeypatch):
+    stop = threading.Event()
+
+    def ends_first(proc, folder, budget, **options):
+        """The item ends by itself, as when the stop took Ray away from it, and the worker then sees the stop."""
+        while proc.poll() is None:
+            time.sleep(0.02)
+        stop.set()
+
+    monkeypatch.setattr(launcher_module, "watch", ends_first)
+    raises, finishes = flow.item(5), flow.item(fold=1)
+
+    assert _launch(flow, raises, stop=stop) == "failed"
+    failure = flow.store.record(raises).failure
+    assert (failure.exit_cause, failure.exception["raised_by"]) == ("preempted", "launcher")
+    assert "told to end" in failure.exception["message"], "the error the item saw ends the message"
+
+    assert _launch(flow, finishes, stop=stop) == "ok"
+    assert flow.store.status(finishes) == "done"
+
+
 def test_the_upload_of_a_finished_item_is_tried_again_and_a_store_that_stays_away_ends_the_worker(flow, monkeypatch):
     monkeypatch.setattr(launcher_module, "COMMIT_WAIT_S", 0.01)
     item, lost = flow.item(), flow.item(fold=1)

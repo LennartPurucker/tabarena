@@ -438,6 +438,11 @@ def launch(
 ) -> str:
     """Run one claimed item in its own process and commit its folder to the store.
 
+    An item that failed by the time its worker was told to end is recorded as preempted, whatever its own
+    record says. What ends a worker often ends what the item runs on first, such as the processes of Ray, and
+    the item then reports the error it saw, which says nothing about the method. That error ends the message of
+    the record.
+
     Args:
         item: The claimed attempt.
         mirror: The run mirror; ``None`` when the item's task is read by its path.
@@ -485,14 +490,21 @@ def launch(
         )
         if cause is not None:
             kill_group(proc, tree)
-        if not (work.folder / RECORD_FILE).is_file():
+        record, said = work.folder / RECORD_FILE, ""
+        if stop is not None and stop.is_set() and record.is_file():
+            own = json.loads(record.read_text())
+            if own["status"] != "ok":
+                seen = (own.get("failure") or {}).get("exception") or {}
+                said = f"\nThe item failed as its worker was told to end: {seen.get('type')}: {seen.get('message')}"
+                record.unlink()
+                cause = "preempted"
+        if not record.is_file():
             if cause is None:
                 kills = oom_kills()
                 by_kernel = kills is not None and kills_before is not None and kills > kills_before
                 cause = cause_of_exit(proc.returncode or 0, killed_for_memory=by_kernel)
-            record_failure(
-                item, cause, proc.returncode if proc.returncode is not None else -1, tail(work.log), store=work.out
-            )
+            code = proc.returncode if proc.returncode is not None else -1
+            record_failure(item, cause, code, tail(work.log) + said[:1_000], store=work.out)
         return _commit(store, item, work, owner)
     finally:
         clean_up(work, proc, tree, gpu=gpu)
