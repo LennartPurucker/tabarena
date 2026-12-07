@@ -11,6 +11,7 @@ SkyPilot. It knows nothing about what a run computes. Everything about the bench
 tabflow plan     --store gs://bucket/runs/lightgbm --release TabArena-v0.2@2026.12.1 \
                  --method LightGBM --configs 25 --budget-a 0.5 --budget-b 0.6
 tabflow prepare  --store gs://bucket/runs/lightgbm --mirror /mnt/mirror
+tabflow estimate --store gs://bucket/runs/lightgbm --price-preemptible 0.25 --workers 50
 tabflow launch   --store gs://bucket/runs/lightgbm --mirror /mnt/mirror --backend slurm --workers 50
 tabflow status   --store gs://bucket/runs/lightgbm
 tabflow triage   --store gs://bucket/runs/lightgbm --worklists triage/
@@ -19,6 +20,12 @@ tabflow triage   --store gs://bucket/runs/lightgbm --worklists triage/
 `plan` writes `batch.json` with the lock hash and the code sha of the environment it ran in. A worker in
 another environment refuses to run. `launch` can be repeated: it adds workers, and they pick up whatever is
 left.
+
+`estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run
+it is a bound: every item at its deadlines. With `--measured STORE` an item is expected to take the mean time
+of the finished items of its method on its task in that store, which is what a pilot on the first split of
+every task provides for the full run. The time a machine needs to start and the work a preemption throws away
+are not counted.
 
 ## The run store
 

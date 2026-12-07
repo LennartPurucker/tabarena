@@ -4,6 +4,7 @@
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --arena tabarena-v0.2
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --budget-a 0.5 --budget-b 0.6
 tabflow prepare  --store RUN --mirror MIRROR
+tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
 tabflow triage   --store RUN --worklists triage/
@@ -92,6 +93,30 @@ def _prepare(args: argparse.Namespace) -> int:
 
 def _explain(args: argparse.Namespace) -> int:
     print(RunStore.open(args.store).batch().explain())
+    return 0
+
+
+def _estimate(args: argparse.Namespace) -> int:
+    from tabflow.estimate import estimate, measured_seconds
+
+    batch = RunStore.open(args.store).batch()
+    seconds = None if args.measured is None else measured_seconds(RunStore.open(args.measured))
+    found = estimate(batch, seconds=seconds, methods=args.method or ())
+    print(found)
+    prices = {True: args.price_preemptible, False: args.price_on_demand}
+    # A price is needed for the kinds of machine the batch uses.
+    priced = all(prices[kind] is not None for kind in (True, False) if found.hours(preemptible=kind))
+    for expected in (False, True) if seconds is not None else (False,):
+        hours = sum(found.hours(preemptible=kind, expected=expected) for kind in (True, False))
+        line = f"{'expected' if expected else 'at most'} {hours:,.1f} machine hours"
+        if priced:
+            line += f", ${found.cost({kind: prices[kind] or 0.0 for kind in prices}, expected=expected):,.0f}"
+        if args.workers:
+            line += f", {hours / args.workers:,.1f} hours with {args.workers:,} workers"
+        print(line)
+    if seconds is not None:
+        measured, items = sum(line.measured for line in found.lines), sum(line.items for line in found.lines)
+        print(f"{measured:,} of {items:,} items are measured; the others count with their limit.")
     return 0
 
 
@@ -366,6 +391,22 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--mirror", required=True)
 
     command("explain", _explain, "Print the resolved pipeline, the largest fit and the limits of every item.")
+
+    sub = command(
+        "estimate",
+        _estimate,
+        "Print the machine hours of the planned items: the bound from their limits, and the hours a finished run "
+        "measured.",
+    )
+    sub.add_argument("--method", action="append", help="a method of the batch; every method when absent")
+    sub.add_argument(
+        "--measured",
+        help="a run store with finished items of the same methods and tasks, such as the pilot's: an item is "
+        "expected to take the mean time of the finished items of its method on its task",
+    )
+    sub.add_argument("--price-preemptible", type=float, help="dollars per hour of a machine that may be preempted")
+    sub.add_argument("--price-on-demand", type=float, help="dollars per hour of a machine that is not preempted")
+    sub.add_argument("--workers", type=int, help="print the hours the run takes with this many workers")
 
     sub = command("launch", _launch, "Start workers on a backend.")
     sub.add_argument("--mirror")
