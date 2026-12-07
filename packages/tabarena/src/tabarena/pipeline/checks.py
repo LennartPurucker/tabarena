@@ -19,7 +19,13 @@ import pandas as pd
 
 from tabarena.pipeline.features import TIME_KEY, UNIT_KEY, FeatureStep, FeatureSteps, _view
 from tabarena.pipeline.post import fit_post, pooled_oof
-from tabarena.pipeline.validation import DefaultValidation, _shift_time, check_inner_splits, rare_class_rows
+from tabarena.pipeline.validation import (
+    GAP_DROPPED,
+    DefaultValidation,
+    _shift_time,
+    check_inner_splits,
+    rare_class_rows,
+)
 
 if TYPE_CHECKING:
     from data_foundry.schema import RowBudget
@@ -76,7 +82,7 @@ def check_validation_splitter(splitter: ValidationSplitter, cases: Iterable[Trai
         again = splitter(_relabelled(train), seed=1)
         assert _same(_positions(folds), _positions(again)), "other class or group names give the same folds"
         roles = train.info.column_roles
-        if train.time is not None and getattr(splitter, "gap", False) and roles.gap:
+        if train.time is not None and getattr(splitter, "gap", False) and roles.gap and GAP_DROPPED not in folds.rules:
             for fold in folds.folds:
                 assert not _in_gap(train, fold.fit, fold.validate).any(), "a fit row lies within the gap of its fold"
         if train.entities is not None and train.time is not None and getattr(splitter, "keep_entities_apart", False):

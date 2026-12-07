@@ -359,9 +359,11 @@ class RecordSource:
             ``exit_cause``, ``val_error``, ``test_error``, ``val_rows_hash``, ``charged_s``
             (:func:`charged_seconds`), ``predict_s`` (the predict clock of a run that finished) and ``tags``:
             the elements of the run that are not the ones of ``default``
-            (:func:`tabarena.pipeline.departures`), and ``refit`` when one refit predicted the test rows.
+            (:func:`tabarena.pipeline.departures`), ``refit`` when one refit predicted the test rows, and
+            ``gap dropped`` when the inner folds were cut without the gap of the task
+            (:data:`tabarena.pipeline.GAP_DROPPED`).
         """
-        from tabarena.pipeline import DEFAULT_PIPELINE, departures
+        from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, departures
 
         default = DEFAULT_PIPELINE if default is None else default
         rows = []
@@ -383,7 +385,11 @@ class RecordSource:
                     "val_rows_hash": None if record.data is None else record.data.val_rows_hash,
                     "charged_s": charged_seconds(record),
                     "predict_s": None if timing is None else timing.predict_s + timing.cached_predict_s,
-                    "tags": (*departures(record.pipeline, default), *(("refit",) if record.method.refit else ())),
+                    "tags": (
+                        *departures(record.pipeline, default),
+                        *(("refit",) if record.method.refit else ()),
+                        *(("gap dropped",) if GAP_DROPPED in record.method.size_rules_fired else ()),
+                    ),
                 }
             )
         columns = [

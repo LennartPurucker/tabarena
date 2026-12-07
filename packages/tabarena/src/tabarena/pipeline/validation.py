@@ -6,6 +6,7 @@ positions. Every function here returns positions into the rows of ``train``, in 
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import warnings
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from tabarena.pipeline.element import element
 from tabarena.pipeline.sampler import stratified_positions
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from data_foundry.task import TrainData
 
     from tabarena.method import FitContext
@@ -26,6 +29,15 @@ TINY_MAX_INSTANCES = 500
 """At or below this many rows (groups, when labels are per group) a task gets 5 folds and 5 repeats."""
 
 SplitKind = Literal["kfold", "blocked", "forward", "holdout", "model_oof"]
+
+TINY = "tiny"
+"""The rule of a small train side: 5 folds and 5 repeats (:func:`tiny_rule`)."""
+GAP_DROPPED = "gap_dropped"
+"""The rule of a temporal train side whose gap leaves a fold no row to fit on: the folds are cut without the gap."""
+
+
+class NoFitRowsError(ValueError):
+    """The rules of a split leave a fold without a row to fit on."""
 
 
 @dataclass(frozen=True)
@@ -53,6 +65,8 @@ class InnerSplits:
     kind: SplitKind = "kfold"
     dropped: np.ndarray | None = None
     """Rows in no fit and no validation side: a rare class under the default rule."""
+    rules: tuple[str, ...] = ()
+    """The rules that read the size of the train side and changed these folds: :data:`TINY`, :data:`GAP_DROPPED`."""
 
     def sides(self) -> list[tuple[np.ndarray, ...]]:
         """``(fit, validate)`` per fold, with the stop rows as a third array for a fold that has them.
@@ -109,10 +123,18 @@ class DefaultValidation:
 
     def __call__(self, train: TrainData, *, seed: int) -> InnerSplits:
         k, repeats = tiny_rule(train, self.folds)
-        return self.split(train, k=k, repeats=repeats, seed=seed)
+        splits = self.split(train, k=k, repeats=repeats, seed=seed)
+        if (k, repeats) == (self.folds, 1):
+            return splits
+        return dataclasses.replace(splits, rules=(TINY, *splits.rules))
 
     def split(self, train: TrainData, *, k: int, repeats: int, seed: int) -> InnerSplits:
-        """The folds of the task's regime with ``k`` folds and ``repeats`` repeats (one repeat on temporal tasks)."""
+        """The folds of the task's regime with ``k`` folds and ``repeats`` repeats (one repeat on temporal tasks).
+
+        On a temporal task whose gap leaves a fold no row to fit on, the folds are cut without the gap, and
+        they name the rule :data:`GAP_DROPPED`. A gap as long as the train side is such a case: every method
+        with these folds would fail on the task otherwise.
+        """
         cols, outer = train.info.column_roles, train.info.outer
         entity = cols.entity if self.keep_entities_apart else None
         lone = rare_class_rows(train, min_rows=self.rare_min_rows)
@@ -125,16 +147,14 @@ class DefaultValidation:
                         "Forward windows repeat the test windows of the outer split, and these rows have none: "
                         "state the outer split (its repeats and test fraction), or use blocked folds."
                     )
-                splits = forward_windows(
-                    train,
-                    n=min(4, outer.n_repeats),
-                    test_fraction=outer.test_fraction,
-                    gap=gap,
-                    keep_apart=entity,
-                    **rare,
+                windows = {"n": min(4, outer.n_repeats), "test_fraction": outer.test_fraction}
+                splits = _gap_where_it_fits(
+                    lambda gap: forward_windows(train, **windows, gap=gap, keep_apart=entity, **rare), gap
                 )
             else:
-                splits = blocked_folds(train, k=k, gap=gap, keep_apart=entity, **rare)
+                splits = _gap_where_it_fits(
+                    lambda gap: blocked_folds(train, k=k, gap=gap, keep_apart=entity, **rare), gap
+                )
         elif _whole_keys(train) is not None:
             splits = group_kfold(train, k=k, repeats=repeats, stratified=outer.stratified, seed=seed, **rare)
         else:
@@ -160,7 +180,8 @@ class KFold:
 @dataclass(frozen=True)
 class Holdout:
     """One validation side of about ``fraction`` of the rows: the newest rows on temporal tasks, whole
-    groups on grouped ones, stratified rows otherwise. Rare classes follow the default rule.
+    groups on grouped ones, stratified rows otherwise. Rare classes and a gap that leaves no row to fit on
+    follow the default rules.
     """
 
     fraction: float
@@ -171,10 +192,13 @@ class Holdout:
         cols, n = train.info.column_roles, len(train.y)
         lone = rare_class_rows(train)
         if cols.time is not None:
-            windows = forward_windows(
-                train, n=1, test_fraction=self.fraction, gap=cols.gap, keep_apart=cols.entity, drop=lone
+            windows = _gap_where_it_fits(
+                lambda gap: forward_windows(
+                    train, n=1, test_fraction=self.fraction, gap=gap, keep_apart=cols.entity, drop=lone
+                ),
+                cols.gap,
             )
-            return InnerSplits(windows.folds, n_folds=1, n_rows=n, kind="holdout", dropped=windows.dropped)
+            return dataclasses.replace(windows, n_folds=1, kind="holdout")
         usable, rows = _split_rows(n, None, lone)
         keys = _whole_keys(train)
         picked = stratified_positions(
@@ -341,7 +365,7 @@ def blocked_folds(
             fit &= (axis.code < older) | (axis.code >= newer)
         folds.append(Fold(_entities_apart(fit, validate, train, keep_apart), validate))
         if len(folds[-1].fit) == 0:
-            raise ValueError(
+            raise NoFitRowsError(
                 f"Block {b} of {int(block.max()) + 1} leaves no row to fit on: the gap and the entity rule take "
                 "every row outside it. Use fewer folds, forward windows, or switch one of the two rules off."
             )
@@ -383,7 +407,7 @@ def forward_windows(
         if len(fit):
             folds.append(Fold(fit, validate))
     if not folds:
-        raise ValueError("The rows give no forward window: too few distinct times, or a gap as long as the rows.")
+        raise NoFitRowsError("The rows give no forward window: too few distinct times, or a gap as long as the rows.")
     return InnerSplits(
         tuple(folds), n_folds=len(folds), n_rows=len(train.y), kind="forward", dropped=_none_if_empty(drop)
     )
@@ -570,7 +594,22 @@ def _with_stop_rows(splits: InnerSplits, train: TrainData, *, fraction: float, s
             )
         stop = fold.fit[picked]
         folds.append(Fold(np.setdiff1d(fold.fit, stop), fold.validate, stop))
-    return InnerSplits(tuple(folds), splits.n_folds, splits.n_rows, splits.repeats, splits.kind, splits.dropped)
+    return dataclasses.replace(splits, folds=tuple(folds))
+
+
+def _gap_where_it_fits(cut: Callable[[float | None], InnerSplits], gap: float | None) -> InnerSplits:
+    """The folds ``cut`` gives with ``gap``, or the ones it gives without when the gap leaves a fold no row to
+    fit on. The second ones name the rule :data:`GAP_DROPPED`.
+
+    Raises:
+        NoFitRowsError: A fold has no row to fit on without the gap either.
+    """
+    try:
+        return cut(gap)
+    except NoFitRowsError:
+        if gap is None:
+            raise
+    return dataclasses.replace(cut(None), rules=(GAP_DROPPED,))
 
 
 def _whole_keys(train: TrainData) -> pd.Series | None:

@@ -11,7 +11,7 @@ import pytest
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, split_tags, tried, tune
 from tabarena.method import MethodEntry, method_entry, register_method
-from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
+from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, SYSTEM_PIPELINE
 from tabarena.store import RecordSource
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 from tests.tabarena.store.helpers import RELEASE, TUNED_CONFIGS
@@ -159,7 +159,7 @@ def test_the_context_gives_the_five_entries_of_a_method(hosted, context):
     pd.testing.assert_frame_equal(context.entries(hosted.store(), "ToyTuned", workers=4), entries)
 
 
-def test_an_entry_names_its_kind_and_the_elements_that_are_not_the_default_ones(hosted, context):
+def test_an_entry_names_its_kind_and_the_elements_that_are_not_the_default_ones(hosted, context, monkeypatch):
     source, entry = RecordSource(hosted.store(), "ToyTuned"), method_entry("ToyTuned")
     assert (entry.kind, entry.board_kind, entry.default_pipeline) == ("system", "system", SYSTEM_PIPELINE)
 
@@ -175,6 +175,18 @@ def test_an_entry_names_its_kind_and_the_elements_that_are_not_the_default_ones(
     assert {"decision: none", "features.types: none"} <= set(tags) and tags == sorted(tags)
     of_context = context.entries(hosted.store(), "ToyTuned")
     assert set(of_context.kind) == {"system"} and set(of_context.tags) == {"calibration: temperature"}
+
+    record_of = source._record
+
+    def without_gap(row):
+        record = record_of(row)
+        method = record.method.model_copy(update={"size_rules_fired": [GAP_DROPPED]})
+        return record.model_copy(update={"method": method})
+
+    monkeypatch.setattr(source, "_record", without_gap)
+    assert set(source.attempts(SYSTEM_PIPELINE).tags) == {("calibration: temperature", "gap dropped")}, (
+        "folds that were cut without the gap of the task are named on the board"
+    )
 
 
 def test_a_config_system_has_one_entry_the_ensemble_of_its_first_configs_as_a_system(hosted, context):

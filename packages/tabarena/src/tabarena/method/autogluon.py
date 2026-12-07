@@ -387,7 +387,9 @@ class AutoGluonMethod:
 
         kept = train.without(None if splits is None else splits.dropped)
         frame, present = _frame(kept)
-        return _Work(self, kept, frame, present, ctx), splits, refit
+        work = _Work(self, kept, frame, present, ctx)
+        work.report.size_rules_fired = [] if splits is None else list(splits.rules)
+        return work, splits, refit
 
     def _check_limits(self, train: TrainData, splits: InnerSplits | None, refit: bool) -> None:
         rows = len(train) if splits is None or refit else max(len(fold.fit) for fold in splits.folds)

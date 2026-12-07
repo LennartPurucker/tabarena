@@ -18,10 +18,20 @@ pytest.importorskip("autogluon.tabular")
 pytest.importorskip("lightgbm")
 
 from autogluon.tabular.models import LGBModel
+from data_foundry.task import Task
 
 from tabarena.method import MethodEntry, MethodSettings, register_method, settings_of
 from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class, takes_stop_rows
-from tabarena.pipeline import DefaultValidation, FeatureSteps, Holdout, NoValidation, Refit, check_validation
+from tabarena.pipeline import (
+    GAP_DROPPED,
+    TINY,
+    DefaultValidation,
+    FeatureSteps,
+    Holdout,
+    NoValidation,
+    Refit,
+    check_validation,
+)
 from tabarena.run import read_arrays, run_item
 from tabarena.run.machine import ENV_CPUS, ENV_GPUS
 from tabarena.utils.ray_utils import DISABLE_RAY_WARMUP_ENV
@@ -208,6 +218,31 @@ def test_folds_with_stop_rows_of_their_own_need_an_autogluon_that_takes_them(tmp
     assert np.array_equal(validation.fold_of, splits.fold_of())
     assert [mask.sum() for mask in validation.fit_mask] == [len(fold.fit) for fold in splits.folds]
     assert fitted.report().child_fit_rows == [len(fold.fit) for fold in splits.folds]
+
+
+def test_a_fit_reports_the_rules_that_changed_its_folds(tmp_path):
+    rows = np.arange(900)
+    frame = toy_frame(900, problem="regression").assign(when=rows.astype(float))
+    task = Task.from_frame(
+        frame,
+        target="y",
+        metric="rmse",
+        splits=[(rows[:420], rows[720:])],  # 420 times of train rows, then the gap of 300
+        name="toy_long_gap",
+        path=tmp_path / "task",
+        problem_type="regression",
+        time="when",
+        gap=300,
+        gap_unit="steps",
+    )
+    _, train, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    assert splits.kind == "blocked" and splits.rules == (TINY, GAP_DROPPED)
+    assert fitted.report().size_rules_fired == [TINY, GAP_DROPPED]
+    check_validation(fitted.validation, train)
+    plain = fit_method(SpyModel, toy_task(tmp_path / "plain", n=900), {"log": str(tmp_path / "log")})[-1]
+    assert plain.report().size_rules_fired == []
 
 
 def test_a_fit_reports_the_most_memory_one_of_its_models_estimated(tmp_path):

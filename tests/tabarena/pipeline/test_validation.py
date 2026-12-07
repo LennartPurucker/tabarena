@@ -7,12 +7,15 @@ import pandas as pd
 import pytest
 
 from tabarena.pipeline import (
+    GAP_DROPPED,
+    TINY,
     DefaultValidation,
     Fold,
     Holdout,
     InnerSplits,
     KFold,
     ModelOOF,
+    NoFitRowsError,
     NoValidation,
     blocked_folds,
     check_inner_splits,
@@ -270,6 +273,35 @@ def test_stop_rows_come_from_the_fit_side():
             assert 0 < len(fold.stop) <= round(0.1 * len(before.fit))
     time = train.time.to_numpy()
     assert all(time[f.stop].min() >= np.sort(time[np.concatenate([f.fit, f.stop])])[-len(f.stop)] for f in splits.folds)
+
+
+def test_a_gap_that_leaves_no_row_to_fit_on_is_dropped_and_the_folds_say_so():
+    # 600 hourly rows and a gap of 600 hours: every row outside a block lies within the gap of the block.
+    train = toy_train(600, time="datetime", gap=600, gap_unit="hours", outer={"n_repeats": 3, "test_fraction": 0.1})
+    with pytest.raises(NoFitRowsError, match="leaves no row to fit on"):
+        blocked_folds(train, k=8, gap=600, keep_apart=None)
+
+    for splitter in (DefaultValidation(), DefaultValidation(temporal="forward"), Holdout(0.2), KFold(4)):
+        splits = splitter(train, seed=1)
+        check_inner_splits(splits, train)
+        assert splits.rules == (GAP_DROPPED,), type(splitter).__name__
+    blocked = DefaultValidation()(train, seed=1)
+    without = DefaultValidation(gap=False)(train, seed=1)
+    assert without.rules == (), "a splitter that was told to leave the gap out dropped nothing"
+    assert all(np.array_equal(a.fit, b.fit) for a, b in zip(blocked.folds, without.folds, strict=True))
+    assert DefaultValidation(stop_fraction=0.1)(train, seed=1).rules == (GAP_DROPPED,)
+
+    fits = toy_train(900, time="datetime", gap=2, gap_unit="hours", outer={"n_repeats": 3, "test_fraction": 0.1})
+    assert DefaultValidation()(fits, seed=1).rules == (), "a gap that leaves rows to fit on is kept"
+    tiny = toy_train(300, time="datetime", gap=300, gap_unit="hours")
+    assert DefaultValidation()(tiny, seed=1).rules == (TINY, GAP_DROPPED)
+    assert DefaultValidation()(toy_train(300), seed=1).rules == (TINY,)
+    assert KFold(5, 5)(toy_train(300), seed=1).rules == (), "folds that were asked for are no rule"
+
+    stuck = toy_train(800, time="numeric", entities=40)
+    stuck = dataclasses.replace(stuck, entities=pd.Series(np.arange(800) % 5))  # each entity in every block
+    with pytest.raises(NoFitRowsError):
+        DefaultValidation()(stuck, seed=1)
 
 
 def test_the_sides_of_a_fold_name_its_stop_rows_as_positions_among_the_kept_rows():

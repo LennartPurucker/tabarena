@@ -36,12 +36,15 @@ from tabarena.pipeline.post import (
 from tabarena.pipeline.sampler import ContainerSample, RowSampler, StratifiedSubsample, stratified_positions
 from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
 from tabarena.pipeline.validation import (
+    GAP_DROPPED,
+    TINY,
     DefaultValidation,
     Fold,
     Holdout,
     InnerSplits,
     KFold,
     ModelOOF,
+    NoFitRowsError,
     NoValidation,
     ValidationSplitter,
     blocked_folds,
@@ -58,8 +61,10 @@ from tabarena.pipeline.weighting import PassOrResample, Weighting
 __all__ = [
     "DEFAULT_FEATURES",
     "DEFAULT_PIPELINE",
+    "GAP_DROPPED",
     "NO_FEATURES",
     "SYSTEM_PIPELINE",
+    "TINY",
     "Auto",
     "Calibrator",
     "ContainerSample",
@@ -80,6 +85,7 @@ __all__ = [
     "InnerSplits",
     "KFold",
     "ModelOOF",
+    "NoFitRowsError",
     "NoValidation",
     "PassOrResample",
     "Pipeline",
