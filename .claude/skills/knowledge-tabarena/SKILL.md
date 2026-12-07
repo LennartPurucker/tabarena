@@ -188,6 +188,7 @@ name that is gone.
 | R-ARENA-5 | The website output of v0.2 is one table per entrant pool and dataset filter in the folder layout of the BeyondArena tab, with the pages the Space embeds packed into `pages.sqlite`. A table is of one tuning view: the default, the tuned and the ensembled entry of every method. | `tabarena/contexts/tabarena_v0pt2/website.py::write_website_grid` |
 | R-ARENA-6 | A website row computed on a part of the datasets of its table says so in its name, and the table page marks it. | `tabarena/website/website_format.py::partial_tag` |
 | R-ARENA-7 | A tuning trajectory is the ensembled entry of a method over config counts, from its default to the count it runs. Its Elo is on one board of every point. | `tabarena/contexts/tabarena_v0pt2/website_pages.py::trajectory_points` |
+| R-ARENA-8 | The overview figures of an entrant pool have one column for its unfiltered table and one per table with a single filter on the split, the size or the features. A model is in the family its registry entry states, and a system is drawn once, as its strongest entry. | `tabarena/contexts/tabarena_v0pt2/website_pages.py::overview_frame` |
 
 ## Glossary
 

@@ -28,12 +28,15 @@ from tabarena.contexts.tabarena_v0pt2.website import (
     write_website_leaderboard,
 )
 from tabarena.contexts.tabarena_v0pt2.website_pages import (
+    OVERVIEW_FOLDER,
     PAGES,
     PARETO_PAGE,
     PER_DATASET_PAGE,
     TABLE_PAGE,
     TRAJECTORY_PAGE,
     WINRATE_PAGE,
+    overview_frame,
+    overview_label,
     pareto_points,
     per_dataset_page,
     per_dataset_trajectories,
@@ -325,6 +328,9 @@ def test_a_table_that_cannot_be_computed_does_not_cost_the_other_tables(evaluati
 
     _, evaluated = evaluation
     catalog = TabArenaV0pt2Context(RELEASE, n_configs=2).catalog()
+    counted = TabArenaV0pt2Context(RELEASE, n_configs=2).catalog(count_categories=True)
+    pd.testing.assert_frame_equal(counted, catalog)  # the specs of a release of today state their category counts
+    assert catalog.n_high_cardinality.notna().all()
     build = pages_module.website_pages
 
     def broken(rows, table, results, *, label=None, **options):
@@ -451,6 +457,7 @@ def test_the_trajectory_pages_are_of_the_evaluation_over_config_counts(evaluatio
     }, "a trajectory is the ensembled entry, from the default"
 
     points = trajectory_points(trajectories)
+    assert points.attrs["n_datasets"] == len(DATASETS), "the datasets of the board of the points"
     assert list(zip(points.method, points.n_configs, strict=True)) == sorted(
         zip(held.base_method, held.n_configs, strict=True)
     )
@@ -495,6 +502,28 @@ def test_the_trajectory_pages_are_of_the_evaluation_over_config_counts(evaluatio
     of_models = pages[f"entrants_models/{regression.as_posix()}/{TRAJECTORY_PAGE}"].decode()
     assert "tuning trajectories — regression" in of_models
     assert '"ToyTuned"' in of_models and '"ToySystem"' not in of_models, "the methods of the pool"
+
+    # the static figures across the filters, per pool
+    figures = sorted(path.relative_to(tmp_path / "site").as_posix() for path in (tmp_path / "site").rglob("*.zip"))
+    pools = sorted({path.parts[0] for path in counts})
+    assert figures == [
+        f"{pool}/{OVERVIEW_FOLDER}/{kind}_{metric}.png.zip"
+        for pool in pools
+        for kind in ("per_family", "per_model")
+        for metric in ("elo", "improvability")
+    ]
+    assert not list((tmp_path / "site").rglob("*.png")) and not list((tmp_path / "site").rglob("*.pdf"))
+    assert overview_label(everything.parts, GRID_AXES) is None, "a folder name is no key"
+    assert overview_label(("all", "all", "all", "all"), GRID_AXES) == "full"
+    assert overview_label(("temporal", "all", "all", "all"), GRID_AXES) == "temporal"
+    assert overview_label(("all", "all", "all", "regression"), GRID_AXES) is None, "the tasks are no overview axis"
+    assert overview_label(("temporal", "tiny", "all", "all"), GRID_AXES) is None, "two filters are no column"
+    column = overview_frame(rows, 2).set_index("method")
+    assert sorted(column.index) == ["ToySystem", "ToyTuned", "ToyTuned", "ToyTuned"], "a system is drawn once"
+    assert column.loc["ToySystem", "method_subtype"] is None
+    strongest = rows.set_index("entry").loc["ToySystem (tuned@2 + ensemble)"]
+    assert column.loc["ToySystem", "elo"] == strongest.elo and set(column.n_datasets_total) == {2}
+    assert sorted(column.loc["ToyTuned", "method_subtype"]) == ["default", "tuned", "tuned_ensemble"]
     with_curves = pages[f"entrants_open/{everything.as_posix()}/{PER_DATASET_PAGE}"]
     without = per_dataset_page(rows, table, results, context.catalog(), label="all")
     assert len(with_curves) > len(without), "the browser of the grid has the trajectory of a method on a dataset"

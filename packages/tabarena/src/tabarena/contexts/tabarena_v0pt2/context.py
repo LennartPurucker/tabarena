@@ -74,13 +74,18 @@ class TabArenaV0pt2Context:
             self._builds[release] = {entry.name: entry.fit_key for entry in manifest.datasets}
         return self._builds[release]
 
-    def catalog(self) -> pd.DataFrame:
+    def catalog(self, *, count_categories: bool = False) -> pd.DataFrame:
         """The datasets table of the release: one row per dataset with what a run sees of it, such as its problem
         type, the regime of its splits, the most rows a fit gets and the kinds of its features.
+
+        Args:
+            count_categories: Count the categories of a dataset whose task spec states none, which reads its
+                data. A release built before the specs held the counts needs it for the ``high-cardinality``
+                filter of the website.
         """
         from data_foundry.release import datasets_table, get_release
 
-        return datasets_table(get_release(self.release, store=self.store))
+        return datasets_table(get_release(self.release, store=self.store), count_categories=count_categories)
 
     def subset(self, subset: str | Subset = "full") -> Subset:
         """A subset by name.
@@ -362,7 +367,14 @@ class TabArenaV0pt2Context:
         return website_leaderboard(evaluation, view, verified=verified, **options)
 
     def write_website_grid(
-        self, store: ResultStore, evaluation: Evaluation, folder: str | Path, view: str = "headline", **options: Any
+        self,
+        store: ResultStore,
+        evaluation: Evaluation,
+        folder: str | Path,
+        view: str = "headline",
+        *,
+        count_categories: bool = False,
+        **options: Any,
     ) -> dict[Path, int]:
         """Write the leaderboard of every entrant pool and every dataset filter of the website into ``folder``.
 
@@ -377,6 +389,7 @@ class TabArenaV0pt2Context:
             evaluation: The evaluation (:meth:`evaluate`).
             folder: The folder to write into.
             view: The view of every table.
+            count_categories: Count the categories of a dataset whose task spec states none (:meth:`catalog`).
             **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.write_website_grid`.
 
         Returns:
@@ -387,7 +400,8 @@ class TabArenaV0pt2Context:
         evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
         verified = {name: store.verified(name) for name in evaluated}
         options.setdefault("tuning", "configs")
-        return write_website_grid(evaluation, self.catalog(), folder, view, verified=verified, **options)
+        catalog = self.catalog(count_categories=count_categories)
+        return write_website_grid(evaluation, catalog, folder, view, verified=verified, **options)
 
     def certificate(self, method: str) -> Certificate | None:
         """The certificate a plan schedules ``method`` under: the newest one that holds for the installed code

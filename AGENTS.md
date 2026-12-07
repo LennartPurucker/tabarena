@@ -185,7 +185,7 @@ curves = context.evaluate(store, methods, ks=TRAJECTORY_KS)  # optional: the tun
 context.write_website_grid(store, evaluation, folder, trajectories=curves)
 ```
 
-`folder` then holds `entrants_<pool>/split_*/size_*/features_*/tasks_*/website_leaderboard.csv` for every entrant pool and dataset filter, `n_datasets.json` and `pages.sqlite` with the pages the Space embeds (table, overview, Pareto front, win rates, tuning trajectories, and the per-dataset browser of the unfiltered cell). The layout is the one of the BeyondArena tab. `TRAJECTORY_KS` is in `tabarena.contexts.tabarena_v0pt2.tuning`.
+`folder` then holds `entrants_<pool>/split_*/size_*/features_*/tasks_*/website_leaderboard.csv` for every entrant pool and dataset filter, `n_datasets.json` and `pages.sqlite` with the pages the Space embeds (table, overview, Pareto front, win rates, tuning trajectories, and the per-dataset browser of the unfiltered cell), and `entrants_<pool>/result_plots/*.png.zip`, the static overview figures of a pool across the filters. The layout is the one of the BeyondArena tab. On a release whose task specs state no category counts, `count_categories=True` counts them in the data, which the `high-cardinality` filter needs. `TRAJECTORY_KS` is in `tabarena.contexts.tabarena_v0pt2.tuning`.
 
 ### Systems
 

@@ -23,6 +23,7 @@ read from the catalog of the release (``data_foundry.release.datasets_table``), 
 from __future__ import annotations
 
 import itertools
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -415,6 +416,7 @@ def write_website_grid(
     tuning: str | None = None,
     pages: bool | None = None,
     trajectories: Evaluation | None = None,
+    figures: bool | None = None,
     **options: Any,
 ) -> dict[Path, int]:
     """Write the leaderboard of every entrant pool and every cell of a grid, as the leaderboard Space reads them.
@@ -431,7 +433,9 @@ def write_website_grid(
     and titled with its cell, packed into one file (:mod:`tabarena.website.page_pack`). The unfiltered cell of a
     pool also gets the per-dataset browser, which filters the datasets itself. With ``trajectories`` every table
     gets the page of the tuning trajectories of its methods, and the browser the trajectory of a method on each
-    dataset.
+    dataset. With ``figures`` every pool gets ``result_plots/``, its static overview figures across the filters
+    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.overview_figures`): one column for the unfiltered
+    table and one for every table with a single filter on the split, the size or the features.
 
     A table that cannot be computed does not stop the others. The folder is written without it, and the error
     is raised after the last table.
@@ -452,7 +456,8 @@ def write_website_grid(
             view: ``None`` writes them when ``tuning`` is given.
         trajectories: The evaluation of the tuning trajectories of the same methods
             (:meth:`TabArenaV0pt2Context.evaluate` with ``ks``). One board over every point is computed per
-            table, without a bootstrap.
+            table, without a bootstrap. A trajectory page on fewer datasets than its table says so in its title.
+        figures: Whether the overview figures of every pool are written; ``None`` writes them with the pages.
         **options: Passed to :meth:`Evaluation.leaderboard`. ``entries`` keeps the named entries of every pool.
 
     Returns:
@@ -467,7 +472,8 @@ def write_website_grid(
     from tabarena.website.process_artifacts_to_website import write_n_datasets_index
 
     pages = tuning is not None if pages is None else pages
-    if pages and tuning is None:
+    figures = pages if figures is None else figures
+    if (pages or figures) and tuning is None:
         raise ValueError("the pages of a table know three variants of a method: name the tuning view they show.")
     folder = Path(folder)
     facts = method_facts(evaluation.entries.base_method.unique()) if facts is None else facts
@@ -487,6 +493,7 @@ def write_website_grid(
     layout: dict[str, list[bytes]] = {}
     pieces: dict[bytes, bytes] = {}
     failed: dict[str, Exception] = {}
+    overviews: dict[tuple[str, ...], dict[str, pd.DataFrame]] = {}
     for datasets, cells in by_datasets.items():
         on_cell = evaluation.on(datasets)
         for names, pools in by_entries.items():
@@ -515,9 +522,17 @@ def write_website_grid(
                     )
                 for cell in cells:
                     label = " · ".join(name for name in cell if name != "all") or "all"
+                    column = built.overview_label(cell, axes) if figures else None
+                    if column is not None:
+                        frame = built.overview_frame(rows, table.attrs["n_datasets"])
+                        overviews.setdefault(names, {})[column] = frame
                     of_table = built.website_pages(rows, table, results, label=label) if pages else {}
                     if points is not None:
-                        of_table[built.TRAJECTORY_PAGE] = built.trajectory_page(points, table, label=label)
+                        on = points.attrs.get("n_datasets", table.attrs["n_datasets"])
+                        fewer = (
+                            f" · {on} of {table.attrs['n_datasets']} datasets" if on < table.attrs["n_datasets"] else ""
+                        )
+                        of_table[built.TRAJECTORY_PAGE] = built.trajectory_page(points, table, label=label + fewer)
                     if pages and cell in whole:
                         lacking = on_cell.results[on_cell.results.method.isin(set(rows.entry[rows.partial]))]
                         of_table[built.PER_DATASET_PAGE] = built.per_dataset_page(
@@ -542,6 +557,14 @@ def write_website_grid(
             except Exception as error:
                 failed[f"entrants_{pools[0]}/{cell_path(cells[0], axes).as_posix()}"] = error
     folder.mkdir(parents=True, exist_ok=True)
+    for names, frames in overviews.items():
+        first, *others = (folder / f"entrants_{pool}" / built.OVERVIEW_FOLDER for pool in by_entries[names])
+        try:
+            built.overview_figures(frames, first)
+            for other in others:  # the pools that admit the same entries have the same figures
+                shutil.copytree(first, other, dirs_exist_ok=True)
+        except Exception as error:
+            failed[first.relative_to(folder).as_posix()] = error
     write_n_datasets_index(folder, counts)
     if pages:
         write_page_pack(folder / PAGES_FILE, layout, pieces)
