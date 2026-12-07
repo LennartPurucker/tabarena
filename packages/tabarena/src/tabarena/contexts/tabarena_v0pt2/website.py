@@ -82,10 +82,17 @@ GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
 }
 """The filters of the leaderboard: per axis, the keys a reader chooses from and the datasets of the catalog a key
 keeps (every dataset for ``None``). The size is the largest number of rows a fit gets on a split of the dataset.
-The axes, their keys and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout."""
+The axes and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout. Two keys differ:
+the features have no ``high-cardinality`` key, because the catalog states no cardinality, and ``tiny`` has no
+lower bound."""
 N_DATASETS_FILE = "n_datasets.json"
+TUNING_VIEWS = ("configs", "time")
+"""The tuning views a website table can be of: a method's tuned entries over its config count (``tuned@25``), or
+those within the time budget (``tuned@T``)."""
 VARIANTS = {"default": "default", "tuned": "tuned", "tuned_ensemble": "tuned + ensemble"}
-"""Per variant of an entry, how a website table of one tuning view names it after the name of the method."""
+"""Per variant of an entry, how a website row of one tuning view names it after the name of the method. The table
+spells the last one ``tuned + ensembled``, as the tables of TabArena-v0.1 do
+(:func:`tabarena.website.website_format.format_columns`)."""
 WEBSITE_TIMES = {"time_train_s": "median_time_train_s_per_1K", "time_infer_s": "median_time_infer_s_per_1K"}
 """Per time column of a result, the column of a website table that holds its median seconds per 1,000 rows."""
 
@@ -111,13 +118,14 @@ def method_facts(methods: Iterable[str]) -> pd.DataFrame:
 
     ``display_name`` is the name a reader sees and ``family`` the name the method's type is read from (the
     config type of a model). A method that no registry holds has its own name, the hardware ``Missing`` and no
-    other fact, so a table of a method under development can still be written.
+    other fact, so a table of a method under development can still be written. Nothing states that such a
+    method may be used commercially, so its row says it may not.
     """
     rows = {}
     for name in dict.fromkeys(methods):
         metadata = _metadata(name)
         if metadata is None:
-            rows[name] = [name, name, "Missing", "model", "", True, "", False, "", "", ""]
+            rows[name] = [name, name, "Missing", "model", "", False, "", False, "", "", ""]
             continue
         rows[name] = [
             metadata.display_name or name,
@@ -136,18 +144,42 @@ def method_facts(methods: Iterable[str]) -> pd.DataFrame:
 
 
 def view_entries(evaluation: Evaluation, tuning: str) -> list[str]:
-    """The entries on a website of one tuning view: every default entry and the entries of that view.
+    """The entries on a website of one tuning view: every default entry and the tuned entries of that view.
+
+    A method tunes over its own number of configs, the arena's or the fewer it has, so the view ``configs``
+    holds for every method the entries of its own count. A method without an entry under the time budget, such
+    as a config-system with its one ensembled entry, is in the view ``time`` with the entries of its count.
 
     Args:
         evaluation: The evaluation.
-        tuning: The name of the tuning view (:func:`tabarena.contexts.tabarena_v0pt2.tuning.view_name`), such
-            as ``"25"`` or ``"T"``.
-    """
-    from tabarena.contexts.tabarena_v0pt2.tuning import entry_parts
+        tuning: A name of :data:`TUNING_VIEWS`.
 
+    Raises:
+        ValueError: An unknown view, or a method with tuned entries of two config counts, which one table
+            cannot name apart.
+    """
+    from tabarena.contexts.tabarena_v0pt2.tuning import entry_parts, view_name
+
+    if tuning not in TUNING_VIEWS:
+        raise ValueError(f"the tuning views of a website are {', '.join(TUNING_VIEWS)}, not {tuning!r}.")
     entries = evaluation.entries
     views = [entry_parts(entry, base)[1] for entry, base in zip(entries.method, entries.base_method, strict=True)]
-    return [entry for entry, view in zip(entries.method, views, strict=True) if view in ("", tuning)]
+    by_time = view_name(None)
+    counts: dict[str, set[str]] = {}
+    timed = set()
+    for base, view in zip(entries.base_method, views, strict=True):
+        if view == by_time:
+            timed.add(base)
+        elif view:
+            counts.setdefault(base, set()).add(view)
+    twice = sorted(base for base, held in counts.items() if len(held) > 1)
+    if twice:
+        raise ValueError(f"{twice} have tuned entries of two config counts; a website table holds one.")
+    return [
+        entry
+        for entry, base, view in zip(entries.method, entries.base_method, views, strict=True)
+        if not view or (view == by_time if tuning == "time" and base in timed else view != by_time)
+    ]
 
 
 def website_rows(
@@ -249,7 +281,7 @@ def website_leaderboard(
     """The leaderboard of one view as a table of the website.
 
     The name of a row is the name of its entry with the display name of its method, such as
-    ``RealMLP (tuned@25 + ensemble)``, or ``RealMLP (tuned + ensemble)`` in a table of one tuning view. A row is
+    ``RealMLP (tuned@25 + ensemble)``, or ``RealMLP (tuned + ensembled)`` in a table of one tuning view. A row is
     a system when the board says so, which holds for a config-system too. The row of a partial method has the
     numbers of the board it was computed on (:meth:`Evaluation.leaderboard`).
 
@@ -260,7 +292,7 @@ def website_leaderboard(
             ``Unknown``.
         facts: The descriptor facts by method (:func:`method_facts`); read from the registries when ``None``.
         include_type: Whether the table has the descriptor columns the Space filters and labels by.
-        tuning: The tuning view of the table, such as ``"25"`` or ``"T"``: the board is then the one of the
+        tuning: The tuning view of the table, a name of :data:`TUNING_VIEWS`: the board is then the one of the
             default entries and the entries of that view (:func:`view_entries`). Every entry when ``None``.
         **options: Passed to :meth:`Evaluation.leaderboard`. The reciprocal rank is always computed, because
             the table shows the harmonic rank.
@@ -269,7 +301,7 @@ def website_leaderboard(
         The table, by Elo. ``attrs["n_datasets"]`` is the number of datasets of the view.
 
     Raises:
-        ValueError: The board has no Elo, which a website table needs.
+        ValueError: The board has no Elo, which a website table needs, or ``tuning`` is no tuning view.
     """
     return _website(
         evaluation, view, verified=verified, facts=facts, include_type=include_type, tuning=tuning, options=options
@@ -335,6 +367,9 @@ def pool_entries(evaluation: Evaluation, facts: pd.DataFrame | None = None) -> d
 
     entries = evaluation.entries
     facts = method_facts(entries.base_method.unique()) if facts is None else facts
+    unknown = sorted(set(entries.base_method) - set(facts.index))
+    if unknown:
+        raise ValueError(f"the facts have no row of {unknown}, so their entrant pools are not known.")
     tags = {name: [tag for tag in text.split(";") if tag] for name, text in facts.Tags.items()}
     leaks = {name: has_leakage_warning(text) for name, text in facts.Leakage.items()}
     return {
@@ -367,18 +402,22 @@ def write_website_grid(
     (:func:`cell_path`). It is the leaderboard of the pool's entries on the cell's datasets
     (:meth:`Evaluation.on`), so the headline of a cell holds the entries with few enough imputed cells on its
     datasets. ``n_datasets.json`` states the datasets of every table written, by its folder. A cell is not
-    written for a pool with fewer than two entries in the view, and pools with the same entries on the same
-    datasets are computed once.
+    written for a pool with fewer than two entries in the view, and a board is computed once for the pools with
+    the same entries and the cells with the same datasets.
 
     With ``pages`` the folder also gets ``pages.sqlite``: the pages the Space embeds for every table
-    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.website_pages`), each under the folder of its table,
-    packed into one file (:mod:`tabarena.website.page_pack`).
+    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.website_pages`), each under the folder of its table
+    and titled with its cell, packed into one file (:mod:`tabarena.website.page_pack`).
+
+    A table that cannot be computed does not stop the others. The folder is written without it, and the error
+    is raised after the last table.
 
     Args:
         evaluation: The evaluation.
         catalog: The datasets table of the release (:meth:`TabArenaV0pt2Context.catalog`). Datasets that are
             not evaluated are ignored.
-        folder: The folder to write into; tables it holds under other names are kept.
+        folder: The folder to write into. Tables it holds from an earlier call are kept, also those of a cell
+            this call does not write, so write a new grid into an empty folder.
         view: The view of every table.
         verified: Per method, whether a maintainer has verified its upload.
         facts: The descriptor facts by method; read from the registries when ``None``.
@@ -387,13 +426,14 @@ def write_website_grid(
         tuning: The tuning view of every table (:func:`website_leaderboard`); every entry when ``None``.
         pages: Whether the pages are written. They know three variants of a method, so they need a tuning
             view: ``None`` writes them when ``tuning`` is given.
-        **options: Passed to :meth:`Evaluation.leaderboard`.
+        **options: Passed to :meth:`Evaluation.leaderboard`. ``entries`` keeps the named entries of every pool.
 
     Returns:
         The number of datasets of every table written, by its folder relative to ``folder``.
 
     Raises:
         ValueError: Pages are asked for without a tuning view.
+        RuntimeError: Tables could not be computed; the message names them, and the first error is its cause.
     """
     from tabarena.contexts.tabarena_v0pt2.website_pages import website_pages
     from tabarena.website.page_pack import PAGES_FILE, chunk_pages, write_page_pack
@@ -405,23 +445,27 @@ def write_website_grid(
     folder = Path(folder)
     facts = method_facts(evaluation.entries.base_method.unique()) if facts is None else facts
     evaluated = catalog[catalog.name.isin(set(evaluation.results.dataset))]
-    cells = {cell: names for cell, names in grid_cells(evaluated, axes).items() if len(names) >= min_datasets}
-    pools = pool_entries(evaluation, facts)
-    restricted = {frozenset(names): None for names in cells.values()}
-    built: dict[tuple[frozenset[str], frozenset[str]], tuple[pd.DataFrame, dict[str, bytes]] | None] = {}
+    shown = set(evaluation.entries.method if tuning is None else view_entries(evaluation, tuning))
+    if options.get("entries") is not None:
+        shown &= set(options["entries"])
+    by_entries: dict[tuple[str, ...], list[str]] = {}
+    for pool, admitted in pool_entries(evaluation, facts).items():
+        by_entries.setdefault(tuple(sorted(shown & set(admitted))), []).append(pool)
+    by_datasets: dict[tuple[str, ...], list[Cell]] = {}
+    for cell, names in grid_cells(evaluated, axes).items():
+        if len(names) >= min_datasets:
+            by_datasets.setdefault(tuple(names), []).append(cell)
+
     counts: dict[Path, int] = {}
-    packed: dict[str, bytes] = {}
-    for pool, admitted in pools.items():
-        names = admitted if tuning is None else sorted(set(admitted) & set(view_entries(evaluation, tuning)))
-        for cell, datasets in cells.items():
-            key = (frozenset(names), frozenset(datasets))
-            if key not in built:
-                if restricted[key[1]] is None:
-                    restricted[key[1]] = evaluation.on(datasets)
-                on_cell = restricted[key[1]]
+    layout: dict[str, list[bytes]] = {}
+    pieces: dict[bytes, bytes] = {}
+    failed: dict[str, Exception] = {}
+    for datasets, cells in by_datasets.items():
+        on_cell = evaluation.on(datasets)
+        for names, pools in by_entries.items():
+            try:
                 results = on_cell.view(view, entries=names, **_view_options(options))
                 if results.method.nunique() < 2:
-                    built[key] = None
                     continue
                 rows, table = _website(
                     on_cell,
@@ -430,21 +474,33 @@ def write_website_grid(
                     facts=facts,
                     include_type=True,
                     tuning=tuning,
-                    options={**options, "entries": names},
+                    options={**options, "entries": list(names)},
                 )
-                label = " · ".join(name for name in cell if name != "all") or "all"
-                built[key] = (table, website_pages(on_cell, rows, table, results, label=label) if pages else {})
-            if built[key] is None:
-                continue
-            table, of_table = built[key]
-            path = Path(f"entrants_{pool}") / cell_path(cell, axes)
-            write_website_leaderboard(table, folder / path)
-            counts[path] = table.attrs["n_datasets"]
-            packed.update({f"{path.as_posix()}/{name}": page for name, page in of_table.items()})
+                for cell in cells:
+                    label = " · ".join(name for name in cell if name != "all") or "all"
+                    of_table = website_pages(rows, table, results, label=label) if pages else {}
+                    for pool in pools:
+                        path = Path(f"entrants_{pool}") / cell_path(cell, axes)
+                        write_website_leaderboard(table, folder / path)
+                        counts[path] = table.attrs["n_datasets"]
+                        placed, cut = chunk_pages(
+                            {f"{path.as_posix()}/{name}": page for name, page in of_table.items()}
+                        )
+                        layout.update(placed)
+                        for digest, piece in cut.items():
+                            pieces.setdefault(digest, piece)
+            except Exception as error:
+                failed[f"entrants_{pools[0]}/{cell_path(cells[0], axes).as_posix()}"] = error
     folder.mkdir(parents=True, exist_ok=True)
     write_n_datasets_index(folder, counts)
     if pages:
-        write_page_pack(folder / PAGES_FILE, *chunk_pages(packed))
+        write_page_pack(folder / PAGES_FILE, layout, pieces)
+    if failed:
+        lines = "\n".join(f"  {path}: {type(error).__name__}: {error}" for path, error in failed.items())
+        raise RuntimeError(
+            f"{len(failed)} boards of the grid could not be computed, each named by its first table. The other "
+            f"tables are written into {folder}.\n{lines}"
+        ) from next(iter(failed.values()))
     return counts
 
 

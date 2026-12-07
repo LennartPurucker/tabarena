@@ -9,6 +9,7 @@ from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS, StudyPlan, aga
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
 from tabarena.contexts.tabarena_v0pt2.website import (
     GRID_AXES,
+    TUNING_VIEWS,
     grid_cells,
     method_facts,
     pool_entries,
@@ -23,6 +24,7 @@ __all__ = [
     "POLICY",
     "STUDY_PLANS",
     "SUBSETS",
+    "TUNING_VIEWS",
     "CertificateError",
     "Evaluation",
     "EvaluationSettings",

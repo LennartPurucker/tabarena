@@ -33,7 +33,11 @@ SplitKind = Literal["kfold", "blocked", "forward", "holdout", "model_oof"]
 TINY = "tiny"
 """The rule of a small train side: 5 folds and 5 repeats (:func:`tiny_rule`)."""
 GAP_DROPPED = "gap_dropped"
-"""The rule of a temporal train side whose gap leaves a fold no row to fit on: the folds are cut without the gap."""
+"""The rule of a temporal train side whose gap leaves a fold too few rows to fit on: the folds are cut without the
+gap (:data:`GAP_MIN_FIT_SHARE`)."""
+GAP_MIN_FIT_SHARE = 0.1
+"""The gap is kept while every fold keeps this share of the rows it fits on without the gap, and every fold stays
+a fold. Below it a fold validates a fit on a sliver of the rows, which says little about the method."""
 
 
 class NoFitRowsError(ValueError):
@@ -124,16 +128,16 @@ class DefaultValidation:
     def __call__(self, train: TrainData, *, seed: int) -> InnerSplits:
         k, repeats = tiny_rule(train, self.folds)
         splits = self.split(train, k=k, repeats=repeats, seed=seed)
-        if (k, repeats) == (self.folds, 1):
+        if (k, repeats) == (self.folds, 1) or splits.kind == "forward":  # forward windows read neither number
             return splits
         return dataclasses.replace(splits, rules=(TINY, *splits.rules))
 
     def split(self, train: TrainData, *, k: int, repeats: int, seed: int) -> InnerSplits:
         """The folds of the task's regime with ``k`` folds and ``repeats`` repeats (one repeat on temporal tasks).
 
-        On a temporal task whose gap leaves a fold no row to fit on, the folds are cut without the gap, and
-        they name the rule :data:`GAP_DROPPED`. A gap as long as the train side is such a case: every method
-        with these folds would fail on the task otherwise.
+        On a temporal task whose gap leaves a fold too few rows to fit on (:data:`GAP_MIN_FIT_SHARE`), the
+        folds are cut without the gap, and they name the rule :data:`GAP_DROPPED`. A gap as long as the train
+        side is such a case: every method with these folds would fail on the task otherwise.
         """
         cols, outer = train.info.column_roles, train.info.outer
         entity = cols.entity if self.keep_entities_apart else None
@@ -387,7 +391,8 @@ def forward_windows(
     """Forward windows in time: up to ``n`` validation windows of ``test_fraction`` of the rows each.
 
     The newest window ends with the newest row. A fold fits on the rows older than its window, with the
-    ``gap`` in front of it, so the oldest rows are never validated and no fold fits the newest ones.
+    ``gap`` in front of it, so the oldest rows are never validated and no fold fits the newest ones. A window
+    without a row to fit on is no fold.
     """
     if not 0 < test_fraction < 1:
         raise ValueError(f"test_fraction must be between 0 and 1, got {test_fraction!r}.")
@@ -598,18 +603,32 @@ def _with_stop_rows(splits: InnerSplits, train: TrainData, *, fraction: float, s
 
 
 def _gap_where_it_fits(cut: Callable[[float | None], InnerSplits], gap: float | None) -> InnerSplits:
-    """The folds ``cut`` gives with ``gap``, or the ones it gives without when the gap leaves a fold no row to
-    fit on. The second ones name the rule :data:`GAP_DROPPED`.
+    """The folds ``cut`` gives with ``gap``, or the ones it gives without when the gap costs too much.
+
+    The gap costs too much when a fold is lost with it, or when a fold keeps less than
+    :data:`GAP_MIN_FIT_SHARE` of the rows it fits on without the gap. The folds cut without the gap name the
+    rule :data:`GAP_DROPPED`.
 
     Raises:
         NoFitRowsError: A fold has no row to fit on without the gap either.
     """
+    without = cut(None)
+    if gap is None:
+        return without
     try:
-        return cut(gap)
+        held = cut(gap)
     except NoFitRowsError:
-        if gap is None:
-            raise
-    return dataclasses.replace(cut(None), rules=(GAP_DROPPED,))
+        held = None
+    if (
+        held is not None
+        and len(held.folds) == len(without.folds)
+        and all(
+            len(fold.fit) >= GAP_MIN_FIT_SHARE * len(free.fit)
+            for fold, free in zip(held.folds, without.folds, strict=True)
+        )
+    ):
+        return held
+    return dataclasses.replace(without, rules=(GAP_DROPPED,))
 
 
 def _whole_keys(train: TrainData) -> pd.Series | None:

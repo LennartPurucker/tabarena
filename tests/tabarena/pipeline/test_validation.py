@@ -8,6 +8,7 @@ import pytest
 
 from tabarena.pipeline import (
     GAP_DROPPED,
+    GAP_MIN_FIT_SHARE,
     TINY,
     DefaultValidation,
     Fold,
@@ -295,6 +296,28 @@ def test_a_gap_that_leaves_no_row_to_fit_on_is_dropped_and_the_folds_say_so():
     assert DefaultValidation()(fits, seed=1).rules == (), "a gap that leaves rows to fit on is kept"
     tiny = toy_train(300, time="datetime", gap=300, gap_unit="hours")
     assert DefaultValidation()(tiny, seed=1).rules == (TINY, GAP_DROPPED)
+
+
+def test_a_gap_that_leaves_a_fold_a_sliver_of_its_rows_or_costs_a_window_is_dropped():
+    outer = {"n_repeats": 3, "test_fraction": 0.1}
+    # 600 hourly rows in 8 blocks of 75: a gap of 88 hours on both sides leaves a middle fold 36 of its 525 rows.
+    sliver = toy_train(600, time="datetime", gap=88, gap_unit="hours", outer=outer)
+    smallest = min(len(fold.fit) for fold in blocked_folds(sliver, k=8, gap=88, keep_apart=None).folds)
+    assert 0 < smallest < GAP_MIN_FIT_SHARE * 525
+    assert DefaultValidation()(sliver, seed=1).rules == (GAP_DROPPED,)
+    kept = toy_train(600, time="datetime", gap=40, gap_unit="hours", outer=outer)
+    assert DefaultValidation()(kept, seed=1).rules == (), "a gap that takes a part of the rows of a fold is kept"
+
+    # With a gap of 179 hours the two older windows of three have no row to fit on.
+    lost = toy_train(600, time="datetime", gap=179, gap_unit="hours", outer=outer)
+    assert len(forward_windows(lost, n=3, test_fraction=0.1, gap=179, keep_apart=None).folds) == 1
+    forward = DefaultValidation(temporal="forward")(lost, seed=1)
+    check_inner_splits(forward, lost)
+    assert (forward.rules, forward.n_folds) == ((GAP_DROPPED,), 3)
+
+    small = toy_train(300, time="datetime", outer=outer)
+    assert DefaultValidation(temporal="forward")(small, seed=1).rules == (), "forward windows have no tiny rule"
+    assert DefaultValidation()(small, seed=1).rules == (TINY,)
     assert DefaultValidation()(toy_train(300), seed=1).rules == (TINY,)
     assert KFold(5, 5)(toy_train(300), seed=1).rules == (), "folds that were asked for are no rule"
 

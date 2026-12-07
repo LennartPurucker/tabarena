@@ -27,6 +27,7 @@ from tabarena.contexts.tabarena_v0pt2.website import (
 )
 from tabarena.contexts.tabarena_v0pt2.website_pages import (
     PAGES,
+    PARETO_PAGE,
     TABLE_PAGE,
     WINRATE_PAGE,
     pareto_points,
@@ -125,16 +126,26 @@ def test_a_board_is_written_in_the_columns_the_space_reads(evaluation, tmp_path)
     every_entry = context.website_leaderboard(store, evaluated, tuning=None)
     assert every_entry.set_index("Model").Verified.to_dict() == rows.Verified.to_dict()
 
-    assert view_entries(evaluated, "2") == [name for name in evaluated.entries.method if "@T" not in name]
+    assert view_entries(evaluated, "configs") == [name for name in evaluated.entries.method if "@T" not in name]
     one_view = context.website_leaderboard(store, evaluated)
     assert sorted(one_view.Model) == sorted(
         f"{method} ({variant})"
         for method in ("ToySystem", "ToyTuned")
         for variant in ("default", "tuned", "tuned + ensembled")
-    ), "the tuning view of the arena's config count, named as the Space names the variants"
-    in_time = website_leaderboard(evaluated, tuning="T").set_index("Model")
-    board_of_time = evaluated.leaderboard(entries=view_entries(evaluated, "T"))
+    ), "the tuning view over the configs of a method, named as the Space names the variants"
+    in_time = website_leaderboard(evaluated, tuning="time").set_index("Model")
+    board_of_time = evaluated.leaderboard(entries=view_entries(evaluated, "time"))
     assert in_time.loc["ToyTuned (tuned)", "Elo [⬆️]"] == round(board_of_time.loc["ToyTuned (tuned@T)", "elo"])
+    with pytest.raises(ValueError, match="tuning views of a website are configs, time"):
+        website_leaderboard(evaluated, tuning="2")
+    untimed = evaluated.entries[~evaluated.entries.method.str.startswith("ToySystem (tuned@T")]
+    one_entry = dataclasses.replace(evaluated, entries=untimed)
+    assert [name for name in view_entries(one_entry, "time") if "tuned" in name] == [
+        "ToySystem (tuned@2)",
+        "ToySystem (tuned@2 + ensemble)",
+        "ToyTuned (tuned@T)",
+        "ToyTuned (tuned@T + ensemble)",
+    ], "a method without an entry under the time budget is there with the entries of its config count"
 
     facts = method_facts(["ToySystem", "ToyTuned"])
     facts.loc["ToyTuned", ["display_name", "Organization"]] = ["Toy Tuned", "Toys"]
@@ -220,7 +231,7 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
     assert whole.Model.tolist() == table.Model.tolist()
     assert whole["Elo [⬆️]"].tolist() == table["Elo [⬆️]"].tolist()
     one = pd.read_csv(tmp_path / "site" / "entrants_open" / regression / LEADERBOARD_FILE)
-    on_regression = website_leaderboard(evaluated.on(["toy_reg"]), tuning="2")
+    on_regression = website_leaderboard(evaluated.on(["toy_reg"]), tuning="configs")
     assert one.set_index("Model")["Elo [⬆️]"].to_dict() == on_regression.set_index("Model")["Elo [⬆️]"].to_dict()
     models = pd.read_csv(tmp_path / "site" / "entrants_models" / everything / LEADERBOARD_FILE)
     assert set(models.MethodClass) == {"model"}
@@ -231,6 +242,10 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
     of_table = pages[f"entrants_open/{everything.as_posix()}/{TABLE_PAGE}"].decode()
     assert "TabArena-v0.2 leaderboard table" in of_table and "ToyTuned" in of_table
     assert "regression" in pages[f"entrants_open/{regression.as_posix()}/{WINRATE_PAGE}"].decode()
+    random = cell_path(("random", "all", "all", "all"))
+    assert counts[Path("entrants_open") / random] == 2, "both datasets have random splits: the board of every dataset"
+    titled = pages[f"entrants_open/{random.as_posix()}/{TABLE_PAGE}"].decode()
+    assert "leaderboard table — random" in titled and "leaderboard table — all" in of_table, "a page names its cell"
 
     few = write_website_grid(evaluated, catalog, tmp_path / "few", min_datasets=2, kinds=["system"])
     assert few and set(few.values()) == {2}
@@ -240,12 +255,44 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
     with pytest.raises(ValueError, match="tuning view"):
         write_website_grid(evaluated, catalog, tmp_path / "few", pages=True)
 
+    named = ["ToySystem (default)", "ToyTuned (default)", "ToyTuned (tuned@T)"]
+    write_website_grid(evaluated, catalog, tmp_path / "named", entries=named)
+    of_named = pd.read_csv(tmp_path / "named" / "entrants_open" / everything / LEADERBOARD_FILE)
+    assert sorted(of_named.Model) == sorted(named), "the entries that were named, of every pool"
+
+
+def test_a_table_that_cannot_be_computed_does_not_cost_the_other_tables(evaluation, tmp_path, monkeypatch):
+    from tabarena.contexts.tabarena_v0pt2 import website_pages as pages_module
+
+    _, evaluated = evaluation
+    catalog = TabArenaV0pt2Context(RELEASE, n_configs=2).catalog()
+    build = pages_module.website_pages
+
+    def broken(rows, table, results, *, label=None, **options):
+        if label == "regression":
+            raise KeyError("no such column")
+        return build(rows, table, results, label=label, **options)
+
+    monkeypatch.setattr(pages_module, "website_pages", broken)
+    with pytest.raises(RuntimeError, match=r"could not be computed.*\n.*tasks_regression: KeyError") as raised:
+        write_website_grid(evaluated, catalog, tmp_path / "site", tuning="configs")
+
+    assert isinstance(raised.value.__cause__, KeyError)
+    written = json.loads((tmp_path / "site" / N_DATASETS_FILE).read_text())
+    everything = cell_path(("all", "all", "all", "all")).as_posix()
+    assert f"entrants_open/{everything}" in written and not any("tasks_regression" in path for path in written)
+    assert set(written) == {
+        path.parent.relative_to(tmp_path / "site").as_posix() for path in (tmp_path / "site").rglob(LEADERBOARD_FILE)
+    }, "the index names the tables that are there"
+    _, pages = read_page_pack(tmp_path / "site" / PAGES_FILE)
+    assert {name.rsplit("/", 1)[0] for name in pages} == set(written)
+
 
 def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
     _, evaluated = evaluation
-    shown = view_entries(evaluated, "2")
+    shown = view_entries(evaluated, "configs")
     board = evaluated.leaderboard(entries=shown, include_mrr=True)
-    rows = website_rows(evaluated, board, tuning="2")
+    rows = website_rows(evaluated, board, tuning="configs")
     assert rows.set_index("entry").method.to_dict() == {
         f"{method} ({entry})": f"{method} ({name})"
         for method in ("ToySystem", "ToyTuned")
@@ -264,12 +311,18 @@ def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
     assert not any(name.startswith("x_total") for name in points.columns), "a board of v0.2 has no total time"
 
     results = evaluated.view("headline", entries=shown)
-    matrix = winrate_matrix(evaluated, rows, results)
+    matrix = winrate_matrix(rows, results)
     assert sorted(matrix.index) == sorted(rows.method) and sorted(matrix.columns) == sorted(rows.method)
     off_diagonal = matrix.loc["ToySystem (default)", "ToyTuned (default)"]
     assert off_diagonal + matrix.loc["ToyTuned (default)", "ToySystem (default)"] == pytest.approx(1.0)
 
-    table = website_leaderboard(evaluated, tuning="2")
-    pages = website_pages(evaluated, rows, table, results, label="toys")
+    table = website_leaderboard(evaluated, tuning="configs")
+    pages = website_pages(rows, table, results, label="toys")
     assert set(pages) == set(PAGES)
     assert all(page.startswith(b"<!") and b"toys" in page for page in pages.values())
+
+    no_predict_time = rows.assign(
+        **{name: rows[name].where(rows.model != "ToySystem", 0.0) for name in rows if "time_infer" in name}
+    )
+    pareto = website_pages(no_predict_time, table, results)[PARETO_PAGE]
+    assert b"ToySystem" in pareto, "a row without a time to predict is on the axes of the time to fit"

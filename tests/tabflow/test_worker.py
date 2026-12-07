@@ -14,6 +14,7 @@ from tabflow.worker import (
     has_scheduler_id,
     machine_profile,
     preload,
+    same_worker,
     slurm_job_state,
     worker_id,
 )
@@ -132,11 +133,40 @@ def test_a_job_that_was_started_again_takes_back_the_item_it_lost_at_once(flow):
     assert flow.store.scan([lost])[0].status == "running", "the heartbeat of the lost attempt has not aged"
     assert (claimed.fold, claimed.attempt) == (0, 1), "the item the machine was taken from runs again first"
     record = flow.store.record(lost)
-    assert record.failure.exit_cause == "preempted" and "started again" in record.failure.exception["message"]
+    message = record.failure.exception["message"]
+    assert record.failure.exit_cause == "preempted" and "started again" in message
+    assert "heartbeat was still fresh" in message
     assert flow.store.record(held) is None, "the running attempt of another job is left alone"
 
     local = Queue(flow.store, batch, owner="sky-managed-8", restartable=False)
     assert not local.left_behind(flow.store.scan([held])[0]), "an id that is not a scheduler's proves nothing"
+
+
+def test_two_workers_of_one_job_leave_the_running_item_of_the_other_alone(flow, monkeypatch):
+    monkeypatch.delenv("SKYPILOT_TASK_ID", raising=False)
+    monkeypatch.delenv("SLURM_ARRAY_JOB_ID", raising=False)
+    monkeypatch.setenv("SLURM_JOB_ID", "4242")
+    batch = flow.batch(flow.item(fold=0))
+    first, second = Queue(flow.store, batch, rank=0), Queue(flow.store, batch, rank=1)
+    assert first.restartable and first.owner != second.owner
+
+    held = next(iter(first))
+
+    assert list(second) == [], "the one item is running, so the other worker has nothing to claim"
+    assert flow.store.record(held) is None
+    assert flow.store.scan([held])[0].status == "running"
+
+
+def test_a_recovered_managed_job_is_the_same_worker_under_a_new_launch_time():
+    before = "sky-managed-2026-12-07-15-20-10-832505_tabflow-20261207-152000_79240-0#0"
+    after = "sky-managed-2026-12-07-16-02-41-000001_tabflow-20261207-152000_79240-0#0"
+
+    assert same_worker(before, before)
+    assert same_worker(before, after), "the launch time at the start is no part of the job"
+    assert not same_worker(before, after.replace("79240", "79241")), "another job"
+    assert not same_worker(before, after.replace("#0", "#1")), "another worker of the job"
+    assert not same_worker(None, after)
+    assert same_worker("slurm-71_3#3", "slurm-71_3#3") and not same_worker("slurm-71_3#3", "slurm-71_4#4")
 
 
 def test_the_state_of_a_slurm_job_is_read_from_sacct():
@@ -151,7 +181,8 @@ def test_the_state_of_a_slurm_job_is_read_from_sacct():
 
     assert slurm_job_state("slurm-71_3", run=sacct("PREEMPTED\n")) == "PREEMPTED"
     assert calls[-1] == ["sacct", "-X", "-n", "-P", "-j", "71_3", "-o", "State"]
-    assert slurm_job_state("slurm-72", run=sacct("CANCELLED by 1001\n")) == "CANCELLED"
+    assert slurm_job_state("slurm-72#1", run=sacct("CANCELLED by 1001\n")) == "CANCELLED"
+    assert calls[-1][5] == "72", "the rank of a worker is no part of the job's id"
     assert slurm_job_state("slurm-72", run=sacct("")) is None
     assert slurm_job_state("slurm-72", run=sacct("PREEMPTED\n", returncode=1)) is None
 
@@ -265,9 +296,10 @@ def test_what_a_worker_knows_about_itself_and_its_methods(flow, monkeypatch):
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     assert not has_scheduler_id() and worker_id() == f"{profile['hostname']}-{os.getpid()}"
     monkeypatch.setenv("SLURM_JOB_ID", "48")
-    assert has_scheduler_id() and worker_id() == "slurm-48"
+    assert has_scheduler_id() and worker_id() == "slurm-48#0"
+    assert worker_id(1) == "slurm-48#1", "two workers that a local launch starts in one job differ"
     monkeypatch.setenv("SLURM_ARRAY_JOB_ID", "41")  # an array task has a job id of its own; the array's id names it
     monkeypatch.setenv("SLURM_ARRAY_TASK_ID", "7")
-    assert worker_id() == "slurm-41_7"
+    assert worker_id(7) == "slurm-41_7#7"
     monkeypatch.setenv("SKYPILOT_TASK_ID", "sky-managed-1_job_2-0")
-    assert worker_id() == "sky-managed-1_job_2-0"
+    assert worker_id() == "sky-managed-1_job_2-0#0"

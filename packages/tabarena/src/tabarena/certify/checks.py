@@ -783,13 +783,14 @@ def contamination(s: Session) -> Verdict:
 
     The probe of :mod:`tabarena.tools.audit_contamination` on the plain tasks of the session's release
     (:func:`tabarena.certify.contamination.probe_release`). It fits the model class of the registry, so a method
-    that is no model of the registry is skipped, and so is a session without a release.
+    that is no model of the registry is skipped. A session without a release has nothing to probe, which is an
+    error and passes no gate.
     """
     from tabarena.certify.contamination import probe_release
     from tabarena.tools.audit_contamination import resolve_model
 
     if s.release is None:
-        return Verdict("skip", note="the tier probes the tasks of a release: name one")
+        return Verdict("error", note="the tier probes the tasks of a release: name one")
     try:
         resolve_model(s.probe.method)
     except ValueError:

@@ -111,9 +111,11 @@ def probe_release(
             ``num_gpus`` says otherwise.
 
     Returns:
-        The status (``fail`` when the probe fails a dataset, ``error`` when it reached no verdict on any, which
-        passes no gate, else ``pass``), the numbers behind it (the verdict of every dataset, the failed and the warned ones, the
-        tasks of the release that were left out), and one sentence for a reader.
+        The status, the numbers behind it (the verdict of every dataset, the failed and the warned ones, the
+        tasks of the release that were left out, and whether ``datasets`` chose among the plain ones), and one
+        sentence for a reader. The status is ``fail`` when the probe fails a dataset and ``error`` when it
+        reached no verdict on any. Else it is ``pass`` for a probe of every plain task and ``recorded`` for one
+        of the tasks ``datasets`` names: a part of the release passes no gate.
     """
     from data_foundry.release import get_release
     from data_foundry.task import Task
@@ -138,6 +140,7 @@ def probe_release(
         "warned": list(warned),
         "reasons": {r.dataset: r.summary for r in results if r.check == audit.VERDICT_CHECK},
         "left_out": sorted({spec.name for spec in specs} - {spec.name for spec in probed}),
+        "chosen": None if datasets is None else sorted(datasets),
     }
     decided = [name for name, verdict in verdicts.items() if verdict != audit.SKIP]
     if failed:
@@ -145,5 +148,7 @@ def probe_release(
     if not decided:
         few = f"it calibrates on {audit.CALIBRATION_MIN_DATASETS} tasks or more"
         return "error", detail, f"the probe reached no verdict on the {len(probed)} tasks it ran on; {few}"
-    note = f"no memory of a test table on {len(decided)} tasks"
-    return "pass", detail, note + (f"; look at {list(warned)}" if warned else "")
+    note = f"no memory of a test table on {len(decided)} tasks" + (f"; look at {list(warned)}" if warned else "")
+    if datasets is not None and len(probed) < len(plain_tasks(specs)):
+        return "recorded", detail, note + "; the other plain tasks of the release were not probed"
+    return "pass", detail, note

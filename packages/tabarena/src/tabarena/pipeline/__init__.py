@@ -37,6 +37,7 @@ from tabarena.pipeline.sampler import ContainerSample, RowSampler, StratifiedSub
 from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
 from tabarena.pipeline.validation import (
     GAP_DROPPED,
+    GAP_MIN_FIT_SHARE,
     TINY,
     DefaultValidation,
     Fold,
@@ -62,6 +63,7 @@ __all__ = [
     "DEFAULT_FEATURES",
     "DEFAULT_PIPELINE",
     "GAP_DROPPED",
+    "GAP_MIN_FIT_SHARE",
     "NO_FEATURES",
     "SYSTEM_PIPELINE",
     "TINY",

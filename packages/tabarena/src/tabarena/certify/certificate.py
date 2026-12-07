@@ -256,22 +256,50 @@ def read_certificates(method: str, folder: str | Path | None = None) -> list[Cer
     return sorted(found, key=lambda certificate: certificate.created, reverse=True)
 
 
+def _probed(certificate: Certificate, release: str | None) -> bool:
+    """Whether the contamination gate of a certificate ran on ``release``: true without a release to hold it
+    against, and for a certificate without a result of that gate.
+    """
+    found = [result for result in certificate.results if result.name == "contamination"]
+    return release is None or not found or found[0].detail.get("release", release) == release
+
+
 def valid_certificate(
-    method: str, folder: str | Path | None = None, *, tiers: tuple[str, ...] = ("fast",)
+    method: str,
+    folder: str | Path | None = None,
+    *,
+    tiers: tuple[str, ...] = ("fast",),
+    release: str | None = None,
 ) -> Certificate | None:
     """The newest certificate of a method that holds for the installed code and has passed every gate of ``tiers``.
 
     A certificate of some checks only (``--only``) passes none of its tiers here, however its checks went.
+
+    Args:
+        method: The method.
+        folder: The folder certificates are kept in.
+        tiers: The tiers.
+        release: The release a contamination gate has to have probed, as ``name@version``; any when ``None``.
     """
     for certificate in read_certificates(method, folder):
-        if all(certificate.complete(tier) for tier in tiers) and not certificate.stale():
+        if (
+            all(certificate.complete(tier) for tier in tiers)
+            and _probed(certificate, release)
+            and not certificate.stale()
+        ):
             return certificate
     return None
 
 
-def why_no_certificate(method: str, folder: str | Path | None = None, *, tiers: tuple[str, ...] = ("fast",)) -> str:
+def why_no_certificate(
+    method: str,
+    folder: str | Path | None = None,
+    *,
+    tiers: tuple[str, ...] = ("fast",),
+    release: str | None = None,
+) -> str:
     """Why :func:`valid_certificate` finds none for a method, as one clause; empty when it finds one."""
-    if valid_certificate(method, folder, tiers=tiers) is not None:
+    if valid_certificate(method, folder, tiers=tiers, release=release) is not None:
         return ""
     found = read_certificates(method, folder)
     if not found:
@@ -288,4 +316,5 @@ def why_no_certificate(method: str, folder: str | Path | None = None, *, tiers: 
         return f"its newest certificate {newest.key} lacks the gates {not_run}: only some checks were run"
     changed = newest.stale()
     shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
-    return f"its newest certificate {newest.key} is stale ({shown} changed)"
+    other = f"the contamination gate of its newest certificate {newest.key} probed another release than {release}"
+    return f"its newest certificate {newest.key} is stale ({shown} changed)" if _probed(newest, release) else other

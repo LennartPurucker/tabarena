@@ -193,6 +193,8 @@ def test_a_signed_off_failure_is_imputed_and_decides_the_views(ran):
     assert described.loc["ToyTuned (default)", ["cells", "imputed_share", "headline"]].tolist() == [2, 0.0, True]
     assert set(on_binary.view("headline").base_method) == {"ToySystem", "ToyTuned"}, "nothing failed on this dataset"
     assert working.on(["toy_reg"]).entries.set_index("method").loc["ToyTuned (default)", "imputed_share"] == 1.0
+    with pytest.raises(ValueError, match="none of the datasets"):
+        working.on(["no_such_dataset"])
     assert set(working.view("headline", entries=[REFERENCE, "ToyTuned (default)"]).method) == {REFERENCE}
     common = working.view("common_support")
     assert set(common.dataset) == {"toy_binary"} and set(common.base_method) == {"ToySystem", "ToyTuned"}

@@ -109,7 +109,7 @@ name that is gone.
 | R-VAL-7 | The sampler, the inner splits and the final model are fixed per method version. A config may set feature steps, calibration and the decision rule through `pipe.` keys, and nothing else. | `tabarena/method/settings.py::CONFIG_ELEMENTS` |
 | R-VAL-8 | Tuning and ensembling simulations combine only configs that validated the same rows. | `tabarena/contexts/tabarena_v0pt2/tuning.py::Tuner` |
 | R-VAL-9 | A bag child stops training on its validation fold, as in the legacy arenas. A fold can name a third row set for early stopping as an ablation; the adapter passes it on when the installed AutoGluon takes a third array per split, and refuses such folds otherwise. | `tabarena/method/autogluon.py::takes_stop_rows` |
-| R-VAL-10 | When the gap of a temporal task leaves a fold no row to fit on, the built-in splitters cut the same folds without the gap. The folds name the rule, the record lists it in `size_rules_fired`, and the entry gets the tag `gap dropped`. Built on a recommendation; the maintainer's answer to Q10 is open. | `tabarena/pipeline/validation.py::GAP_DROPPED` |
+| R-VAL-10 | When the gap of a temporal task costs a fold, or leaves a fold less than a tenth of the rows it fits on without the gap (`GAP_MIN_FIT_SHARE`), the built-in splitters cut the same folds without the gap. The folds name the rule, the record lists it in `size_rules_fired`, and the entry gets the tag `gap dropped`. Built on a recommendation; the maintainer's answer to Q10 is open. | `tabarena/pipeline/validation.py::GAP_DROPPED` |
 
 ### Scoring and post-processing
 

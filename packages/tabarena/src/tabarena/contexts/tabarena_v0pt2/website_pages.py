@@ -13,12 +13,8 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pandas as pd
-
-if TYPE_CHECKING:
-    from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation
 
 ARENA = "TabArena-v0.2"
 TABLE_PAGE = "leaderboard_table.html"
@@ -63,11 +59,10 @@ def pareto_points(rows: pd.DataFrame) -> pd.DataFrame:
     return points
 
 
-def winrate_matrix(evaluation: Evaluation, rows: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
+def winrate_matrix(rows: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
     """The share of cells on which a row of a board beats another, by the names of the rows.
 
     Args:
-        evaluation: The evaluation.
         rows: The rows of a board (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
         results: The rows of the view the board was computed of (:meth:`Evaluation.view`). An entry of the
             board that is not in the view, such as the entry of a partial method, is in no comparison.
@@ -83,7 +78,6 @@ def winrate_matrix(evaluation: Evaluation, rows: pd.DataFrame, results: pd.DataF
 
 
 def website_pages(
-    evaluation: Evaluation,
     rows: pd.DataFrame,
     table: pd.DataFrame,
     results: pd.DataFrame,
@@ -94,7 +88,6 @@ def website_pages(
     """The pages of one leaderboard, by file name.
 
     Args:
-        evaluation: The evaluation.
         rows: The rows of the board of one tuning view
             (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
         table: The website table of the same board.
@@ -104,6 +97,7 @@ def website_pages(
 
     Returns:
         The pages that could be built: the Pareto page needs a row with a time, and the win rates two rows.
+        A row is on every axis of the Pareto page it has a positive time on.
         A method with a leakage warning is marked on every page.
     """
     from tabarena.plot.interactive._explorer_shared import inject_leakage
@@ -118,7 +112,7 @@ def website_pages(
 
     points = pareto_points(rows)
     axes = [key for key in points.columns if key.startswith("x_") and (points[key] > 0).any()]
-    matrix = winrate_matrix(evaluation, rows, results)
+    matrix = winrate_matrix(rows, results)
     systems = frozenset(rows.model[rows.MethodClass == "system"])
     with tempfile.TemporaryDirectory(prefix="tabarena_v0pt2_pages_") as tmp:
         folder = Path(tmp)
@@ -128,7 +122,12 @@ def website_pages(
         )
         if axes:
             build_pareto_explorer_html(
-                points, x_keys=axes, save_path=folder / PARETO_PAGE, title=label, page_title=title("Pareto explorer")
+                points,
+                x_keys=axes,
+                save_path=folder / PARETO_PAGE,
+                title=label,
+                page_title=title("Pareto explorer"),
+                drop_incomplete=False,  # a row without one of the times is on the axes of the times it has
             )
         build_winrate_explorer_html(
             matrix,

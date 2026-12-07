@@ -304,8 +304,13 @@ class Evaluation:
         The rows are those of the datasets, and every entry is described anew: its share of imputed cells, and
         with it whether it is in the headline, is the one on these datasets. A method that lacks a dataset of
         the release stays partial only when it lacks one of these.
+
+        Raises:
+            ValueError: None of the datasets is evaluated.
         """
         kept = set(datasets)
+        if not kept & set(self.results.dataset):
+            raise ValueError(f"none of the datasets {sorted(kept)} is evaluated.")
         results = self.results[self.results.dataset.isin(kept)].reset_index(drop=True)
         states = {
             name: dataclasses.replace(state, lacks=tuple(d for d in state.lacks if d in kept))

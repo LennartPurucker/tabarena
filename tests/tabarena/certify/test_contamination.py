@@ -7,7 +7,8 @@ import pytest
 from data_foundry.release import get_release
 from data_foundry.task import Task
 
-from tabarena.certify import CHECKS, Probe, Session, certify, run_check
+from tabarena.certify import CHECKS, Probe, Session, certify, run_check, valid_certificate
+from tabarena.certify.certificate import why_no_certificate
 from tabarena.certify.contamination import plain_tasks, probe_data, probe_release
 from tabarena.tools import audit_contamination as audit
 from tabarena.tools.audit_system import CheckResult
@@ -78,16 +79,24 @@ def test_the_verdicts_of_the_probe_are_one_gate(released, monkeypatch):
     status, detail, note = probe_release("LightGBM", released, datasets=["toy_binary", "toy_reg"])
     assert (status, detail["failed"]) == ("fail", ["toy_binary"]) and "toy_binary" in note
 
+    run, _ = _verdicts(toy_binary=audit.PASS, toy_reg=audit.PASS)
+    monkeypatch.setattr(audit, "audit_contamination", run)
+    status, detail, note = probe_release("LightGBM", released, datasets=["toy_binary", "toy_reg"])
+    assert status == "recorded" and "not probed" in note, "a part of the release passes no gate"
+    assert detail["chosen"] == ["toy_binary", "toy_reg"]
+
     run, _ = _verdicts(toy_binary=audit.SKIP, toy_multi=audit.SKIP, toy_reg=audit.SKIP)
     monkeypatch.setattr(audit, "audit_contamination", run)
     status, _, note = probe_release("LightGBM", released)
     assert status == "error" and "no verdict" in note, "a probe that decided nothing passes no gate"
 
 
-def test_the_gate_is_skipped_without_a_release_and_for_a_method_outside_the_registry(tmp_path, released):
+def test_the_gate_passes_nothing_without_a_release_and_is_skipped_for_a_method_outside_the_registry(tmp_path, released):
     without = run_check(GATE, Session(Probe("CertifyToy", tmp_path / "a")))
-    assert (without.status, without.tier, without.kind) == ("skip", "contamination", "gate")
+    assert (without.status, without.tier, without.kind) == ("error", "contamination", "gate")
     assert "release" in without.note
+    with pytest.raises(ValueError, match="name one"):
+        certify("CertifyToy", tier="contamination", write=False)
 
     system = run_check(GATE, Session(Probe("CertifyToy", tmp_path / "b"), release=released))
     assert system.status == "skip" and "registry" in system.note
@@ -104,6 +113,24 @@ def test_the_tier_writes_its_gate_into_the_certificate(tmp_path, released):
     assert not certificate.passed("fast")
     with pytest.raises(ValueError, match="contamination"):
         certify("CertifyToy", tier="everything", write=False)
+
+
+def test_a_certificate_counts_for_the_release_its_gate_probed(tmp_path, released, monkeypatch):
+    from tabarena.certify import contamination
+
+    def probe(method, release, **options):
+        return "pass", {"release": release, "failed": []}, "no memory of a test table"
+
+    monkeypatch.setattr(audit, "resolve_model", lambda name: None)
+    monkeypatch.setattr(contamination, "probe_release", probe)
+    out, tiers = tmp_path / "out", ("contamination",)
+    certificate = certify("CertifyToy", tier="contamination", work=tmp_path / "work", out=out, release=released)
+
+    assert certificate.gates("contamination") == {"contamination": "pass"}
+    assert valid_certificate("CertifyToy", out, tiers=tiers, release=released).key == certificate.key
+    assert valid_certificate("CertifyToy", out, tiers=tiers).key == certificate.key, "no release to hold it against"
+    assert valid_certificate("CertifyToy", out, tiers=tiers, release="Other@1") is None
+    assert "another release" in why_no_certificate("CertifyToy", out, tiers=tiers, release="Other@1")
 
 
 @pytest.mark.models

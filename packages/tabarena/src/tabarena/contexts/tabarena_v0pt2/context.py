@@ -330,8 +330,9 @@ class TabArenaV0pt2Context:
         """The leaderboard of a view as the table the leaderboard Space reads.
 
         The descriptor facts of a method come from its registry entry, and whether its results are verified
-        from the pointer of its upload in ``store``. The table is of one tuning view, the arena's config count
-        unless ``tuning`` names another: the default, the tuned and the ensembled entry of every method.
+        from the pointer of its upload in ``store``. The table is of one tuning view, the one over the configs
+        of a method unless ``tuning`` names the other: the default, the tuned and the ensembled entry of every
+        method.
 
         Args:
             store: The result store the evaluation was read from.
@@ -343,7 +344,7 @@ class TabArenaV0pt2Context:
 
         evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
         verified = {name: store.verified(name) for name in evaluated}
-        options.setdefault("tuning", str(self.n_configs))
+        options.setdefault("tuning", "configs")
         return website_leaderboard(evaluation, view, verified=verified, **options)
 
     def write_website_grid(
@@ -352,9 +353,9 @@ class TabArenaV0pt2Context:
         """Write the leaderboard of every entrant pool and every dataset filter of the website into ``folder``.
 
         The datasets of a filter come from the catalog of the release, and whether results are verified from
-        the pointers in ``store``, as for :meth:`website_leaderboard`. The tables are of the tuning view of the
-        arena's config count unless ``tuning`` names another, and the pages the Space embeds are written next
-        to them into ``pages.sqlite``.
+        the pointers in ``store``, as for :meth:`website_leaderboard`. The tables are of the tuning view over
+        the configs of a method unless ``tuning`` names the other, and the pages the Space embeds are written
+        next to them into ``pages.sqlite``.
 
         Args:
             store: The result store the evaluation was read from.
@@ -370,16 +371,16 @@ class TabArenaV0pt2Context:
 
         evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
         verified = {name: store.verified(name) for name in evaluated}
-        options.setdefault("tuning", str(self.n_configs))
+        options.setdefault("tuning", "configs")
         return write_website_grid(evaluation, self.catalog(), folder, view, verified=verified, **options)
 
     def certificate(self, method: str) -> Certificate | None:
         """The certificate a plan schedules ``method`` under: the newest one that holds for the installed code
-        and has passed the gates of the arena's tiers.
+        and has passed the gates of the arena's tiers, the contamination gate on the arena's release.
         """
         from tabarena.certify import valid_certificate
 
-        return valid_certificate(method, self.certificates, tiers=self.certify_tiers)
+        return valid_certificate(method, self.certificates, tiers=self.certify_tiers, release=self.release)
 
     def plan_study(
         self,
@@ -469,7 +470,9 @@ class TabArenaV0pt2Context:
             if certificate is not None:
                 keys[method] = certificate.key
             else:
-                without[method] = why_no_certificate(method, self.certificates, tiers=self.certify_tiers)
+                without[method] = why_no_certificate(
+                    method, self.certificates, tiers=self.certify_tiers, release=self.release
+                )
         if without and uncertified is None:
             lines = "\n".join(f"  {method}: {why}." for method, why in without.items())
             raise CertificateError(

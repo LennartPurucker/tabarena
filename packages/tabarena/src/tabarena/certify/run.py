@@ -80,11 +80,13 @@ def certify(
         write: Whether the certificate is written to ``out``.
 
     Raises:
-        ValueError: An unknown tier or check name.
+        ValueError: An unknown tier or check name, or the contamination tier without a release.
     """
     names = {check.name for check in CHECKS}
     if tier not in TIERS:
         raise ValueError(f"the tiers are {', '.join(TIERS)}, not {tier!r}.")
+    if tier == "contamination" and release is None:
+        raise ValueError("the contamination tier probes the tasks of a release: name one with release=.")
     if only is not None and set(only) - names:
         raise ValueError(f"{sorted(set(only) - names)} are no checks; there are {sorted(names)}.")
     folder = Path(tempfile.mkdtemp(prefix="tabarena-certify-")) if work is None else Path(work)
