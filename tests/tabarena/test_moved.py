@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tabarena._moved import MOVED, moved_to
 
 REPO = Path(__file__).resolve().parents[2]
@@ -46,6 +48,50 @@ print(json.dumps({
 """.replace("moved_to(n)", 'n.startswith(("tabarena.benchmark", "tabarena.end_to_end", "tabarena.nips2025_utils"))')
 
 
+_RACE = """
+import importlib, importlib.abc, importlib.machinery, json, sys, threading, time
+OLD = sys.argv[1]
+
+class SlowLoader(importlib.abc.Loader):
+    def __init__(self, real):
+        self.real = real
+    def create_module(self, spec):
+        return self.real.create_module(spec)
+    def exec_module(self, module):
+        inside.set()
+        time.sleep(1.0)  # the first import of tabarena stays here, before its finder is installed
+        self.real.exec_module(module)
+
+class SlowFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname != "tabarena._moved":
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        spec.loader = SlowLoader(spec.loader)
+        return spec
+
+sys.meta_path.insert(0, SlowFinder())
+inside, found = threading.Event(), {}
+
+def first():
+    import tabarena
+
+def second():
+    inside.wait()
+    found["early"] = "tabarena" in sys.modules and "tabarena.legacy" not in sys.modules
+    try:
+        found["module"] = importlib.import_module(OLD).__name__
+    except ImportError as error:
+        found["error"] = repr(error)
+
+threads = [threading.Thread(target=first), threading.Thread(target=second)]
+[thread.start() for thread in threads]
+[thread.join() for thread in threads]
+found["copies"] = sorted(n for n, m in sys.modules.items() if moved_to(n) and m.__name__ == n)
+print(json.dumps(found))
+""".replace("moved_to(n)", 'n.startswith(("tabarena.benchmark", "tabarena.end_to_end", "tabarena.nips2025_utils"))')
+
+
 def _python(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-P", *args], capture_output=True, text=True, check=True)  # noqa: S603
 
@@ -77,6 +123,16 @@ def test_an_old_import_path_gives_the_module_itself_and_no_second_copy():
     assert found["missing"], "a module that does not exist is not found under an old name either"
     assert found["old_pickle"], "a pickle that names a class by its old module loads"
     assert found["old_type"], "a stored experiment that names a class by its old module resolves"
+
+
+@pytest.mark.parametrize("old", ["tabarena.benchmark.task", "tabarena.end_to_end", "tabarena.nips2025_utils"])
+def test_an_old_name_is_found_while_another_thread_is_inside_the_first_import_of_tabarena(old):
+    """The import system does not wait for a parent package that is still being imported, so the files answer."""
+    found = json.loads(_python("-W", "ignore", "-c", _RACE, old).stdout.strip().splitlines()[-1])
+
+    assert found["early"], "the second thread started inside the first import, before the finder was installed"
+    assert found.get("module") == moved_to(old), found
+    assert found["copies"] == [], "no module is loaded a second time under its old name"
 
 
 def test_a_module_runs_under_its_old_name():

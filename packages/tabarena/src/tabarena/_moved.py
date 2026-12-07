@@ -4,8 +4,11 @@
 it. A class therefore has one identity under both names, and a stored pickle that names a class by its old module
 loads. The first import of an old name warns once per package.
 
-The old names exist from the moment ``tabarena`` itself is imported. A thread that imports an old name while
-another thread is still inside the first ``import tabarena`` can miss them.
+The finder that answers for the old names is installed by the first statements of ``import tabarena``. One case
+reaches the files before that: a thread that imports an old name while another thread is inside the first
+``import tabarena`` of the process, because the import system does not wait for a parent package that is still
+being imported. For that case each moved package has an ``__init__.py`` under its old name that calls
+:func:`stand_in`. No other import reads these files, because the finder answers first.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import importlib
 import importlib.abc
 import importlib.util
 import sys
+import threading
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +33,7 @@ MOVED = {
     "tabarena.nips2025_utils": "tabarena.legacy.nips2025_utils",
 }
 """Per old name of a package, the name it has now."""
+_INSTALL = threading.Lock()
 
 
 def moved_to(name: str) -> str | None:
@@ -71,10 +76,9 @@ class MovedFinder(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
 
     def create_module(self, spec: ModuleSpec) -> ModuleType:
         """The module under its name of today, imported when it is not yet."""
-        now = moved_to(spec.name)
         if spec.name in MOVED:
-            warnings.warn(f"{spec.name} is {now} now; the old name stays importable.", DeprecationWarning, stacklevel=2)
-        module = importlib.import_module(now)
+            _warn(spec.name)
+        module = importlib.import_module(moved_to(spec.name))
         self._specs[spec.name] = module.__spec__  # the import system is about to write the spec of the old name
         return module
 
@@ -95,7 +99,28 @@ class MovedFinder(importlib.abc.MetaPathFinder, importlib.abc.InspectLoader):
         return real.loader.get_source(real.name)
 
 
+def _warn(old: str) -> None:
+    """Say once per import of the old name of a moved package where the package is now."""
+    warnings.warn(f"{old} is {MOVED[old]} now; the old name stays importable.", DeprecationWarning, stacklevel=3)
+
+
 def install() -> None:
     """Put the finder before the path finder, once: a module must not load a second time under its old name."""
-    if not any(isinstance(finder, MovedFinder) for finder in sys.meta_path):
-        sys.meta_path.insert(0, MovedFinder())
+    with _INSTALL:
+        if not any(isinstance(finder, MovedFinder) for finder in sys.meta_path):
+            sys.meta_path.insert(0, MovedFinder())
+
+
+def stand_in(old: str) -> None:
+    """Put a moved package into ``sys.modules`` under its old name, from the file that still has that name.
+
+    The import system hands out what ``sys.modules`` holds under a name once the file of that name has run, so
+    the import that reached the file gets the package of today. The finder is installed first: a module inside
+    the package then comes from it, and not a second time from the files.
+
+    Args:
+        old: The old name of a moved package, a key of :data:`MOVED`.
+    """
+    install()
+    _warn(old)
+    sys.modules[old] = importlib.import_module(MOVED[old])

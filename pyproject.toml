@@ -44,6 +44,10 @@ source_modules = [
 ]
 forbidden_modules = [
   "tabarena.legacy",
+  # the stand-in files of the old names of its packages (tabarena/_moved.py)
+  "tabarena.benchmark",
+  "tabarena.end_to_end",
+  "tabarena.nips2025_utils",
   "tabarena.contexts.abstract_arena_context",
   "tabarena.contexts.golden",
   "tabarena.contexts.tabarena",
@@ -61,6 +65,10 @@ name = "The legacy code imports nothing of the v0.2 run path"
 type = "forbidden"
 source_modules = [
   "tabarena.legacy",
+  # the stand-in files of the old names of its packages (tabarena/_moved.py)
+  "tabarena.benchmark",
+  "tabarena.end_to_end",
+  "tabarena.nips2025_utils",
   "tabarena.contexts.abstract_arena_context",
   "tabarena.contexts.golden",
   "tabarena.contexts.tabarena",
