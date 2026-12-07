@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from data_foundry.task import TaskSpec
 
+    from tabarena.run import Budget
     from tabarena.store import ResultStore
 
 CELL = ["dataset", "fold"]
@@ -80,6 +81,9 @@ class MethodState:
         lacks: The datasets of the plan in a build that no release the upload ran on holds: the release of the
             state added them or built them again. Their planned items are not among ``missing``, and their
             cells take no imputed value.
+        over_limit: Planned items among ``missing`` whose record finished with a fit or predict clock past the
+            deadline of the arena's budget for its task. Such a record ran under another budget, so it is no
+            record of its planned item.
     """
 
     method: str
@@ -90,6 +94,7 @@ class MethodState:
     excluded: pd.DataFrame = field(repr=False)
     stale: int = 0
     lacks: tuple[str, ...] = ()
+    over_limit: int = 0
 
     @property
     def partial(self) -> bool:
@@ -103,6 +108,8 @@ class MethodState:
             parts = [f"{self.missing:,} planned items have no record"] if self.missing else []
             if self.stale and parts:
                 parts[0] += f" for the release ({self.stale:,} have one of another dataset build or scorer)"
+            if self.over_limit and parts:
+                parts[0] += f" within the time limits of the arena ({self.over_limit:,} have one that ran past them)"
             parts += [f"{self.open:,} failures have no signed-off triage entry"] if self.open else []
             return " and ".join(parts)
         done = "every planned item finished"
@@ -123,6 +130,7 @@ def method_state(
     specs: Mapping[str, TaskSpec] | None = None,
     builds_of: Callable[[str], Mapping[str, str]] | None = None,
     seed_replicate: int = 0,
+    limits: Mapping[str, Budget] | None = None,
 ) -> MethodState:
     """The state of a method: its governing records against the planned items and its triage worklist.
 
@@ -139,9 +147,13 @@ def method_state(
             against the method (:attr:`MethodState.lacks`), as long as one planned item has a record. A method
             that ran on the release of ``specs`` lacks nothing: every missing item counts.
         seed_replicate: The seed replicate whose records are held against the plan; 0 on the board.
+        limits: The budget the arena gives the method on every dataset, by name. With them a finished record
+            whose fit or predict clock is past the deadline of that budget is no record of its planned item
+            (:attr:`MethodState.over_limit`): an item of the arena is stopped there, so the record ran under
+            another budget.
     """
     key = ["dataset", "repeat", "fold", "config"]
-    stale, left, lacks = 0, None, ()
+    stale, left, lacks, beyond = 0, None, (), None
     try:
         records = store.records(method, upload=upload, governs=True, seed_replicate=seed_replicate)
         decided = {entry["signature"]: entry for entry in store.triage(method, upload=upload) if signed_off(entry)}
@@ -154,6 +166,9 @@ def method_state(
         current = for_release(store, method, records, specs)
         records = current.kept
         left = pd.MultiIndex.from_frame(current.stale[key])
+    if limits is not None and len(records):
+        late = _over_limit(records, limits)
+        beyond, records = pd.MultiIndex.from_frame(records[late][key]), records[~late]
     held = planned[key].merge(records[[*key, "status", "signature"]], on=key, how="left")
     absent = held.status.isna()
     if specs is not None and builds_of is not None and ran_on and not absent.all():
@@ -168,6 +183,7 @@ def method_state(
     absent &= ~held.dataset.isin(lacks)
     if left is not None:
         stale = int((pd.MultiIndex.from_frame(held[key]).isin(left) & absent).sum())
+    over_limit = 0 if beyond is None else int((pd.MultiIndex.from_frame(held[key]).isin(beyond) & absent).sum())
     failed = held[held.status == "failed"]
     closed = failed.signature.isin(decided)
     excluded = failed[closed].assign(**{"class": [decided[s]["class"] for s in failed[closed].signature]})
@@ -178,7 +194,20 @@ def method_state(
         state = "complete_with_exclusions" if len(excluded) else "complete"
     columns = [*key, "signature", "class"]
     excluded = excluded[columns].reset_index(drop=True)
-    return MethodState(method, state, len(planned), missing, still_open, excluded, stale=stale, lacks=lacks)
+    return MethodState(
+        method, state, len(planned), missing, still_open, excluded, stale=stale, lacks=lacks, over_limit=over_limit
+    )
+
+
+def _over_limit(records: pd.DataFrame, limits: Mapping[str, Budget]) -> pd.Series:
+    """The finished records whose fit or predict clock is past the deadline of the budget of their dataset."""
+    from tabarena.run.budget import deadline
+
+    fit = records.dataset.map({name: deadline(budget.fit_s) for name, budget in limits.items()})
+    predict = records.dataset.map({name: deadline(budget.predict_s) for name, budget in limits.items()})
+    # a dataset without a budget, and a clock without a limit, hold nothing against a record
+    late = (records.fit_s > fit.astype(float)) | (records.predict_s > predict.astype(float))
+    return (records.status == "ok") & late.fillna(False)
 
 
 def impute(entries: pd.DataFrame, cells: pd.DataFrame, settings: EvaluationSettings) -> pd.DataFrame:

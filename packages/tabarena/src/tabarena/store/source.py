@@ -589,6 +589,10 @@ def repository_of(
     twice = results.duplicated(["dataset", "fold", "framework"])
     if twice.any():
         raise ValueError(f"two sources give {results[twice].framework.iloc[0]} on the same split.")
+    if "tid" not in results:
+        # The repository numbers its tasks. These results have no OpenML task id, so a dataset takes its position.
+        position = {name: number for number, name in enumerate(sorted(results.dataset.unique()))}
+        results["tid"] = results.dataset.map(position).astype(int)
     in_arrays = [
         name in held[(dataset, fold)]
         for dataset, fold, name in zip(results.dataset, results.fold, results.framework, strict=True)

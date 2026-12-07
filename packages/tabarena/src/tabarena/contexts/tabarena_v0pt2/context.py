@@ -248,17 +248,26 @@ class TabArenaV0pt2Context:
         A method that ran on another release is partial when the plan holds datasets that its release does not:
         :attr:`MethodState.lacks` names them, and they do not make it incomplete. The records of seed replicate
         0 are held against the plan; the store of a seed study holds other replicates.
+
+        On the board, a finished record whose fit or predict clock is past the deadline of the arena's budget
+        for its task is no record of its planned item (:attr:`MethodState.over_limit`). The store of a study
+        is not held against the arena's budgets, because a study may run under its own.
         """
         from tabarena.contexts.tabarena_v0pt2.evaluation import method_state
+        from tabarena.method import method_entry
 
+        planned = self.planned(method, subset)
+        system = method_entry(method).kind == "system"  # as a plan decides the budget of its items
+        limits = {spec.name: self.policy.budget(spec, system=system) for spec in self.tasks(subset)}
         return method_state(
             store,
             method,
-            self.planned(method, subset),
+            planned,
             upload=upload,
             specs=self.specs(),
             builds_of=self.builds_of,
             seed_replicate=seed_replicate,
+            limits=None if store.study else limits,
         )
 
     def study(

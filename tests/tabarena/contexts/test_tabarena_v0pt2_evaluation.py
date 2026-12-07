@@ -10,8 +10,12 @@ from data_foundry.release import RELEASE_STORE_ENV, build_release
 from data_foundry.task import TaskRef
 
 from tabarena.contexts import TabArenaV0pt2Context
-from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings, Subset
-from tabarena.contexts.tabarena_v0pt2.evaluation import impute, signed_off
+from tabarena.contexts.tabarena_v0pt2 import (
+    EvaluationSettings,
+    Subset,
+    evaluation as evaluation_module,
+)
+from tabarena.contexts.tabarena_v0pt2.evaluation import impute, method_state, signed_off
 from tabarena.contexts.tabarena_v0pt2.website import website_leaderboard
 from tabarena.contexts.tabarena_v0pt2.website_pages import PER_DATASET_PAGE
 from tabarena.plot.interactive.leaderboard_table import leaderboard_table_points
@@ -117,6 +121,37 @@ def test_a_method_with_an_open_failure_or_a_planned_item_without_a_record_is_inc
     assert not signed_off({"status": "unfixable", "class": "infra"}), "a sign-off has a name"
     assert not signed_off({"status": "unfixable", "decided_by": "maintainer"})
     assert signed_off({"status": "unfixable", "class": "infra", "decided_by": "maintainer"})
+
+
+def test_a_record_that_ran_past_the_time_limits_of_the_arena_is_no_record_of_its_item(ran, monkeypatch):
+    tmp, _ = ran
+    context, store = _context(), _store(tmp, "limits")
+    assert context.state(store, "ToySystem", subset=TWO_SPLITS).over_limit == 0
+    read = ResultStore.records
+
+    def with_a_long_fit(self, method, **where):
+        """One finished record states a fit clock no budget of the arena allows, as a run under another budget would."""
+        records = read(self, method, **where)
+        slow = (records.dataset == "toy_binary") & (records.fold == 1) & (records.config == 0)
+        return records.assign(fit_s=records.fit_s.where(~slow, 1e7))
+
+    monkeypatch.setattr(ResultStore, "records", with_a_long_fit)
+    state = context.state(store, "ToySystem", subset=TWO_SPLITS)
+
+    assert (state.state, state.missing, state.over_limit) == ("incomplete", 1, 1)
+    assert state.why == (
+        "1 planned items have no record within the time limits of the arena (1 have one that ran past them)"
+    )
+    # Without the budgets of an arena, every finished record counts.
+    planned = context.planned("ToySystem", TWO_SPLITS)
+    assert method_state(store, "ToySystem", planned, specs=context.specs()).state == "complete"
+    # A study may run under its own budget, so its store is not held against the arena's.
+    handed = {}
+    monkeypatch.setattr(evaluation_module, "method_state", lambda *args, **options: handed.update(options))
+    context.state(store.of_study("long-budget"), "ToySystem", subset=TWO_SPLITS)
+    assert handed["limits"] is None
+    context.state(store, "ToySystem", subset=TWO_SPLITS)
+    assert set(handed["limits"]) == set(DATASETS)
 
 
 def test_a_signed_off_failure_is_imputed_and_decides_the_views(ran):
