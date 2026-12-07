@@ -13,9 +13,11 @@ from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings, Subset
 from tabarena.contexts.tabarena_v0pt2.evaluation import impute, signed_off
 from tabarena.contexts.tabarena_v0pt2.website import website_leaderboard
+from tabarena.contexts.tabarena_v0pt2.website_pages import PER_DATASET_PAGE
 from tabarena.plot.interactive.leaderboard_table import leaderboard_table_points
 from tabarena.run import Budget, WorkItem, record_failure
 from tabarena.store import ResultStore, write_references
+from tabarena.website.page_pack import PAGES_FILE, read_page_pack
 from tests.tabarena.store.conftest import host
 from tests.tabarena.store.helpers import ARENA, RELEASE, _source, register_toys, release, run
 
@@ -257,7 +259,7 @@ def grown(tmp_path, monkeypatch) -> ResultStore:
     return ResultStore(tmp_path / "bucket", ARENA)
 
 
-def test_a_method_is_partial_on_a_release_that_holds_datasets_its_own_release_does_not(grown):
+def test_a_method_is_partial_on_a_release_that_holds_datasets_its_own_release_does_not(grown, tmp_path):
     context = TabArenaV0pt2Context(NEW, n_configs=2)
     assert context.builds_of(RELEASE).keys() == {"toy_binary", "toy_reg"}
     assert context.builds_of(RELEASE)["toy_reg"] != context.builds_of(NEW)["toy_reg"]
@@ -319,6 +321,13 @@ def test_a_method_is_partial_on_a_release_that_holds_datasets_its_own_release_do
     assert REFERENCE in set(table.Model)
     on_page = leaderboard_table_points(table).set_index(["method", "variant"]).datasets
     assert on_page["ToyCalibrated", "Default"] == "1 of 3" and on_page["ToySystem", "Default"] is None
+    alone = website_leaderboard(evaluation, tuning="configs", methods=["ToyCalibrated"])
+    assert "ToyCalibrated (default) [1 OF 3 DATASETS]" in set(alone.Model), "the datasets are those of the evaluation"
+
+    context.write_website_grid(grown, evaluation, tmp_path / "site", axes={"tasks": {"all": None}})
+    _, pages = read_page_pack(tmp_path / "site" / PAGES_FILE)
+    browser = pages[f"entrants_open/tasks_all/{PER_DATASET_PAGE}"].decode()
+    assert "ToyCalibrated" in browser and "ToySystem" in browser, "the browser has the partial rows of its table"
 
 
 def test_a_cell_no_reference_has_keeps_its_entry_out_of_the_views_that_hold_it():

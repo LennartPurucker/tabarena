@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 ARENAS = ("tabarena-v0.2",)
 """The arenas ``tabflow plan --arena`` knows."""
 
+CERTIFY_TIERS = ("fast", "large", "contamination")
+"""The tiers ``tabflow certify --tier`` offers: those of :data:`tabarena.certify.certificate.TIERS`."""
+
 
 def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
     """The plan of an arena: its budget policy, config count and subset, and a certificate per method."""
@@ -470,7 +473,7 @@ def parser() -> argparse.ArgumentParser:
         "Certify methods here or on a machine of a backend; the certificates are kept in the run store.",
     )
     sub.add_argument("--method", action="append", help="a registry name; repeat for more")
-    sub.add_argument("--tier", choices=("fast", "large", "contamination"), default="fast")
+    sub.add_argument("--tier", choices=CERTIFY_TIERS, default="fast")
     sub.add_argument("--config", type=int, default=0, help="the config the checks run")
     sub.add_argument("--only", nargs="+", help="names of the checks to run")
     sub.add_argument("--task", help="large tier: a dataset of --release")

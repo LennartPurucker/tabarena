@@ -6,6 +6,7 @@ import dataclasses
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -42,11 +43,13 @@ from tabarena.contexts.tabarena_v0pt2.website_pages import (
     website_pages,
     winrate_matrix,
 )
+from tabarena.method import MethodEntry, register_method
 from tabarena.store import ResultStore, layout, write_references
 from tabarena.website.page_pack import PAGES_FILE, read_page_pack
 from tabarena.website.website_format import Constants, format_leaderboard
+from tests.tabarena.run.helpers import ToySystem
 from tests.tabarena.store.conftest import host
-from tests.tabarena.store.helpers import ARENA, RELEASE, register_toys, release, run
+from tests.tabarena.store.helpers import ARENA, RELEASE, ToyTuned, register_toys, release, run
 
 DATASETS = ("toy_binary", "toy_reg")
 TWO_SPLITS = Subset("two", tasks=lambda spec: spec.name in DATASETS, splits=lambda spec: [(0, 0), (0, 1)])
@@ -86,6 +89,32 @@ def trajectories(evaluation):
     )
     kind = found.entries.base_method.map({"ToySystem": "system", "ToyTuned": "model"})
     return dataclasses.replace(found, entries=found.entries.assign(kind=kind))
+
+
+@pytest.fixture(scope="module")
+def four_configs(tmp_path_factory):
+    """Four configs of ``ToyTuned`` next to two of ``ToySystem``: the board, and the trajectories over 2, 3 and 4."""
+    tmp = tmp_path_factory.mktemp("trajectories")
+    columns = (["a"], ["b"], ["a", "b", "c"], ["c"])
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        register_toys()
+        configs = tuple({"columns": names} for names in columns)
+        register_method(MethodEntry(name="ToyTuned", cls=ToyTuned, configs=configs), replace=True)
+        register_method(MethodEntry(name="ToySystem", cls=ToySystem, configs=({}, {"folds": 3})), replace=True)
+        release(tmp, monkeypatch)
+        for method, count in (("ToySystem", 2), ("ToyTuned", 4)):
+            for dataset in DATASETS:
+                for fold in (0, 1):
+                    for config in range(count):
+                        run(tmp, method, dataset, config=config, fold=fold)
+            host(tmp, method, name=method)
+        write_references(RELEASE, tmp / "bucket", datasets=list(DATASETS))
+        store = ResultStore(tmp / "bucket", ARENA)
+        context = TabArenaV0pt2Context(RELEASE, n_configs=4)
+        chosen = {"subset": TWO_SPLITS, "settings": EvaluationSettings(reference=(REFERENCE,))}
+        board = context.evaluate(store, ["ToySystem", "ToyTuned"], **chosen)
+        yield context, store, board, context.evaluate(store, ["ToySystem", "ToyTuned"], ks=(2, 3), **chosen)
+        register_toys()
 
 
 def test_the_facts_of_a_method_come_from_its_registry_entry():
@@ -194,6 +223,9 @@ def test_the_cells_of_the_grid_are_read_from_the_catalog():
     )
 
     cells = grid_cells(catalog)
+    earlier = grid_cells(catalog.drop(columns="n_high_cardinality"))
+    assert not earlier.get(("all", "all", "high-cardinality", "all")), "a build without category counts has none"
+    assert earlier[("all", "all", "all", "all")] == cells[("all", "all", "all", "all")]
 
     everything = ("all", "all", "all", "all")
     assert next(iter(cells)) == everything and cells[everything] == sorted(catalog.name)
@@ -336,7 +368,12 @@ def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
     assert (point.x_train, point.x_infer_task_mean) == (by_entry.median_time_train_s_per_1k, by_entry.time_infer_s)
     assert not point.api and not point.imputed
     assert point.x_total_task_mean == pytest.approx(by_entry.time_train_s + by_entry.time_infer_s)
-    assert point.x_total == by_entry.median_time_total_s_per_1k, "the median of the totals per dataset"
+    assert point.x_total == by_entry.median_time_total_s_per_1k
+    cells = evaluated.results[evaluated.results.method == "ToyTuned (tuned@2)"]
+    assert (cells.time_total_s == cells.time_train_s + cells.time_infer_s).all(), "the total of a cell"
+    assert np.allclose(cells.time_total_s_per_1k, cells.time_train_s_per_1k + cells.time_infer_s_per_1k)
+    per_dataset = cells.groupby("dataset").time_total_s_per_1k.mean()
+    assert by_entry.median_time_total_s_per_1k == pytest.approx(per_dataset.median()), "the median over the datasets"
 
     results = evaluated.view("headline", entries=shown)
     matrix = winrate_matrix(rows, results)
@@ -370,6 +407,37 @@ def test_the_entries_of_a_trajectory_are_those_of_a_method_over_config_counts(ev
     assert entries.groupby("method").size().eq(4).all(), "the default is there once per split"
     missing = entries.groupby("method").n_missing.max()
     assert (missing["ToyTuned (tuned@2)"], missing["ToyTuned (tuned@4)"]) == (0, 2), "two configs have a record"
+
+
+def test_a_trajectory_has_a_point_per_config_count_in_every_view_of_the_grid(four_configs, tmp_path):
+    context, store, board, over = four_configs
+    counts = [("ToySystem", 1), ("ToySystem", 2), *(("ToyTuned", count) for count in (1, 2, 3, 4))]
+    held = trajectory_entries(over)
+    assert sorted(zip(held.base_method, held.n_configs, strict=True)) == counts
+
+    points = trajectory_points(over).set_index(["method", "n_configs"])
+    assert list(points.index) == counts
+    of_points = over.leaderboard(partial=False, entries=list(held.entry), elo_kwargs={"BOOTSTRAP_ROUNDS": 1})
+    for count in (2, 3, 4):
+        on_board = of_points.loc[f"ToyTuned (tuned@{count} + ensemble)"]
+        assert points.loc[("ToyTuned", count), "elo"] == pytest.approx(on_board.elo), "a point is its own entry"
+    curves = per_dataset_trajectories(over).set_index(["dataset", "method", "n_configs"])
+    assert sorted(curves.index) == sorted((dataset, *point) for dataset in DATASETS for point in counts)
+    own = over.results[(over.results.method == "ToyTuned (tuned@3 + ensemble)") & (over.results.dataset == "toy_reg")]
+    assert curves.loc[("toy_reg", "ToyTuned", 3), "err"] == pytest.approx(own.metric_error.mean())
+
+    tasks = {"tasks": GRID_AXES["tasks"]}
+    for view, options in (("eligible", {"eligible_for": ["ToyTuned"]}), ("common_support", {})):
+        written = context.write_website_grid(
+            store, board, tmp_path / view, view, axes=tasks, trajectories=over, **options
+        )
+        _, pages = read_page_pack(tmp_path / view / PAGES_FILE)
+        assert written, f"the {view} view has tables"
+        assert {name for name in pages if name.endswith(TRAJECTORY_PAGE)} == {
+            f"{path.as_posix()}/{TRAJECTORY_PAGE}" for path in written
+        }, f"every table of the {view} view has its trajectories"
+    of_open = pages[f"entrants_open/{cell_path(('all',), tasks).as_posix()}/{TRAJECTORY_PAGE}"].decode()
+    assert all(f'"n_configs": {count}' in of_open or f'"n_configs":{count}' in of_open for count in (2, 3, 4))
 
 
 def test_the_trajectory_pages_are_of_the_evaluation_over_config_counts(evaluation, trajectories, tmp_path):

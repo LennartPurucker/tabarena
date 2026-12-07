@@ -52,6 +52,15 @@ FACTS = (
 """The columns of :func:`method_facts`."""
 Cell = tuple[str, ...]
 """One key per axis of a grid, in the order of the axes."""
+
+
+def _high_cardinality(catalog: pd.DataFrame) -> pd.Series:
+    """The number of high-cardinality categorical features of every dataset; 0 where the catalog states none."""
+    if "n_high_cardinality" not in catalog:
+        return pd.Series(0, index=catalog.index)
+    return catalog.n_high_cardinality.fillna(0)
+
+
 GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
     "split": {
         "all": None,
@@ -71,7 +80,7 @@ GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
         "low-dim": lambda catalog: catalog.n_features <= 100,
         "high-dim": lambda catalog: catalog.n_features > 100,
         "text": lambda catalog: catalog.feature_kinds.str.contains(r"\btext:"),
-        "high-cardinality": lambda catalog: catalog.n_high_cardinality.fillna(0) > 0,
+        "high-cardinality": lambda catalog: _high_cardinality(catalog) > 0,
     },
     "tasks": {
         "all": None,
@@ -267,7 +276,7 @@ def _website(
     board = evaluation.leaderboard(view, **options)
     rows = website_rows(evaluation, board, verified=verified, facts=facts, tuning=tuning)
     n_datasets = int(board.n_datasets[~board.partial].max()) if (~board.partial).any() else 0
-    of = n_datasets or int(board.n_datasets.max())
+    of = n_datasets or evaluation.results.dataset.nunique()
     named = [
         f"{name} {partial_tag(int(n), of)}" if partial else name
         for name, partial, n in zip(rows.method, rows.partial, rows.n_datasets, strict=True)
@@ -501,15 +510,23 @@ def write_website_grid(
                 ]
                 points = curves = None
                 if pages and trajectories is not None:
-                    points, curves = _trajectories(trajectories, rows, datasets, facts, view, curves=bool(whole))
+                    points, curves = _trajectories(
+                        trajectories, rows, datasets, facts, view, options, curves=bool(whole)
+                    )
                 for cell in cells:
                     label = " · ".join(name for name in cell if name != "all") or "all"
                     of_table = built.website_pages(rows, table, results, label=label) if pages else {}
                     if points is not None:
                         of_table[built.TRAJECTORY_PAGE] = built.trajectory_page(points, table, label=label)
                     if pages and cell in whole:
+                        lacking = on_cell.results[on_cell.results.method.isin(set(rows.entry[rows.partial]))]
                         of_table[built.PER_DATASET_PAGE] = built.per_dataset_page(
-                            rows, table, results, evaluated, trajectories=curves, label=label
+                            rows,
+                            table,
+                            pd.concat([results, lacking], ignore_index=True),
+                            evaluated,
+                            trajectories=curves,
+                            label=label,
                         )
                     of_table = {name: page for name, page in of_table.items() if page is not None}
                     for pool in pools:
@@ -543,6 +560,7 @@ def _trajectories(
     datasets: Iterable[str],
     facts: pd.DataFrame,
     view: str,
+    options: Mapping[str, Any],
     *,
     curves: bool,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
@@ -550,15 +568,20 @@ def _trajectories(
 
     The points are those of :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.trajectory_points` and the
     second frame, computed with ``curves``, the one of
-    :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.per_dataset_trajectories`.
+    :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.per_dataset_trajectories`. Both take the ``options``
+    of the table, so a point is in the view and on the board of its table.
     """
     from tabarena.contexts.tabarena_v0pt2 import website_pages as built
 
     held = built.trajectory_entries(trajectories)
     names = held.entry[held.base_method.isin(set(rows.base_method))]
     on_cell = trajectories.on(datasets)
-    points = built.trajectory_points(on_cell, facts=facts, view=view, entries=names)
-    by_dataset = built.per_dataset_trajectories(on_cell, facts=facts, view=view, entries=names) if curves else None
+    options = {name: value for name, value in options.items() if name != "entries"}
+    points = built.trajectory_points(on_cell, facts=facts, view=view, entries=names, **options)
+    chosen = _view_options(options)
+    by_dataset = None
+    if curves:
+        by_dataset = built.per_dataset_trajectories(on_cell, facts=facts, view=view, entries=names, **chosen)
     return points, by_dataset
 
 

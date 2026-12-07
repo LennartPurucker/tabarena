@@ -192,29 +192,34 @@ def trajectory_points(
     facts: pd.DataFrame | None = None,
     view: str = "headline",
     entries: Iterable[str] | None = None,
+    **options: Any,
 ) -> pd.DataFrame:
     """The points of the trajectory page: one per method and config count, with its Elo and its times.
 
     Every point is an entry of one board, so the Elo of a point is against every other point. The board has no
-    bootstrap, because the page shows no interval. The entries of a partial method are on no trajectory.
+    bootstrap, because the page shows no interval. The entries of a partial method are on no trajectory. The
+    common support of a trajectory is over its points, so it leaves out a dataset where a method has an imputed
+    value at a low config count, also when the table of the method holds the dataset.
 
     Args:
         trajectories: The evaluation of the tuning trajectories.
         facts: The descriptor facts by method; read from the registries when ``None``.
         view: The view of the board.
         entries: The points to keep, by entry; every point when ``None``.
+        **options: Passed to :meth:`Evaluation.leaderboard`, such as ``eligible_for`` of the ``eligible`` view.
 
     Returns:
         The columns of :func:`pareto_points` without the variant, and ``n_configs``. Empty when the view holds
         fewer than two points.
     """
-    from tabarena.contexts.tabarena_v0pt2.website import website_rows
+    from tabarena.contexts.tabarena_v0pt2.website import _view_options, website_rows
 
     chosen = _chosen(trajectories, entries)
-    if trajectories.view(view, entries=chosen.entry).method.nunique() < 2:
+    if trajectories.view(view, entries=chosen.entry, **_view_options(options)).method.nunique() < 2:
         return pd.DataFrame(columns=["method", "family", "n_configs"])
+    elo = {**(options.get("elo_kwargs") or {}), "BOOTSTRAP_ROUNDS": 1}
     board = trajectories.leaderboard(
-        view, partial=False, entries=list(chosen.entry), elo_kwargs={"BOOTSTRAP_ROUNDS": 1}
+        view, partial=False, **{**options, "entries": list(chosen.entry), "elo_kwargs": elo}
     )
     rows = website_rows(trajectories, board, facts=facts)
     points = pareto_points(rows).drop(columns="variant")
@@ -228,6 +233,7 @@ def per_dataset_trajectories(
     facts: pd.DataFrame | None = None,
     view: str = "headline",
     entries: Iterable[str] | None = None,
+    **options: Any,
 ) -> pd.DataFrame:
     """The trajectory of every method on every dataset, for the per-dataset browser.
 
@@ -236,6 +242,7 @@ def per_dataset_trajectories(
         facts: The descriptor facts by method; read from the registries when ``None``.
         view: The view the points are read from.
         entries: The points to keep, by entry; every point when ``None``.
+        **options: ``methods``, ``kinds`` and ``eligible_for`` of :meth:`Evaluation.view`.
 
     Returns:
         Per ``dataset``, ``method`` (the display name) and ``n_configs``: ``err``, the mean error over the
@@ -246,7 +253,7 @@ def per_dataset_trajectories(
     from tabarena.contexts.tabarena_v0pt2.website import method_facts
 
     chosen = _chosen(trajectories, entries).set_index("entry")
-    results = trajectories.view(view, entries=chosen.index)
+    results = trajectories.view(view, entries=chosen.index, **options)
     results = results[~results.imputed.astype(bool)].reset_index(drop=True)
     facts = method_facts(chosen.base_method.unique()) if facts is None else facts
     held = results.assign(
@@ -324,8 +331,9 @@ def per_dataset_page(
         rows: The rows of the board of one tuning view
             (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
         table: The website table of the same board. The page opens on its first row.
-        results: The rows of the view the board was computed of. An entry is left out on a dataset where it
-            holds an imputed value.
+        results: The rows the board was computed of: those of its view and, for a partial row, the own rows of
+            its entry (``Evaluation.results``). An entry is left out on a dataset where it holds an imputed
+            value.
         catalog: The datasets table of the release; the page filters and describes a dataset by it.
         trajectories: The trajectory of every method on every dataset (:func:`per_dataset_trajectories`).
             Without it a dataset shows its ranking and no trajectory chart.

@@ -279,5 +279,6 @@ def test_certify_sends_the_tasks_the_contamination_tier_probes_to_the_machine(tm
 
     with pytest.raises(SystemExit, match="name it with --release"):
         main(["certify", "--store", str(store), "--method", "TabICLv2", "--tier", "contamination"])
-    parser_tiers = {"fast", "large", "contamination"}
-    assert parser_tiers == set(TIERS), "the command offers every tier of certify"
+    (commands,) = [action for action in parser()._actions if action.choices and "certify" in action.choices]
+    (tier,) = [action for action in commands.choices["certify"]._actions if action.dest == "tier"]
+    assert set(tier.choices) == set(TIERS), "the command offers every tier of certify"
