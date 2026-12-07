@@ -2,19 +2,24 @@
 
 A study is a plan with other settings of a method, another budget policy or other seeds. Its results are stored
 under its name (:func:`tabarena.store.layout.study_arena`) and are in no leaderboard. The functions here put the
-entries of a study next to the board entries of the same methods.
+entries of a study next to the board entries of the same methods. :data:`STUDY_PLANS` are the studies the arena
+names: what each changes and the tasks it runs on, so a plan needs the name alone.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
+from tabarena.pipeline import DefaultValidation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+
+    from data_foundry.task import TaskSpec
 
     from tabarena.contexts.tabarena_v0pt2.context import TabArenaV0pt2Context
     from tabarena.contexts.tabarena_v0pt2.subsets import Subset
@@ -24,6 +29,60 @@ STUDY_COLUMNS = (*COLUMNS, "study", "seed_replicate")
 """The columns of :func:`study_entries`: the entry columns, the study (empty on the board), the seed replicate."""
 ENTRY = ["method", "base_method", "dataset"]
 SPLIT = ["repeat", "outer_fold"]
+
+
+def _temporal(spec: TaskSpec) -> bool:
+    return spec.info.column_roles.time is not None
+
+
+def _temporal_with_gap(spec: TaskSpec) -> bool:
+    return _temporal(spec) and spec.info.column_roles.gap is not None
+
+
+def _temporal_with_entities(spec: TaskSpec) -> bool:
+    return _temporal(spec) and spec.info.column_roles.entity is not None
+
+
+@dataclass(frozen=True)
+class StudyPlan:
+    """A study the arena names."""
+
+    name: str
+    question: str
+    """What the study answers, in one sentence."""
+    study: dict[str, Any]
+    """A pipeline element name to the element that replaces the method's, or to ``None`` for a stage switched
+    off. An element replaces the method's whole: a method with a validation of its own gets the one named here."""
+    on: Callable[[TaskSpec], bool]
+    """Whether the study runs on a task. A task on which the change changes nothing is left out."""
+
+
+STUDY_PLANS: dict[str, StudyPlan] = {
+    found.name: found
+    for found in (
+        StudyPlan(
+            "temporal-forward-windows",
+            "Do forward windows, which never fit on rows newer than the validated ones, select and stop a model "
+            "better than blocked folds?",
+            {"validation": DefaultValidation(temporal="forward")},
+            _temporal,
+        ),
+        StudyPlan(
+            "temporal-no-gap",
+            "What does repeating the outer gap around each validation block change?",
+            {"validation": DefaultValidation(gap=False)},
+            _temporal_with_gap,
+        ),
+        StudyPlan(
+            "temporal-entities-together",
+            "What does keeping the entities of a validation block out of its fit rows change?",
+            {"validation": DefaultValidation(keep_entities_apart=False)},
+            _temporal_with_entities,
+        ),
+    )
+}
+"""The three ablations of the default validation on temporal tasks. Each is read against the board with
+:func:`against_board`."""
 
 
 def study_entries(
@@ -111,3 +170,32 @@ def seed_spread(entries: pd.DataFrame) -> pd.DataFrame:
         }
     )
     return out.reset_index()[columns]
+
+
+def post_effect(results: pd.DataFrame) -> pd.DataFrame:
+    """Per method and dataset: the test error of a method's raw output and of what the pipeline made of it.
+
+    Calibration and the decision rule turn the raw output into the final prediction, and a record scores
+    both, so the table needs no run of its own.
+
+    Args:
+        results: :meth:`tabarena.store.RecordSource.results` of one or more methods.
+
+    Returns:
+        ``method``, ``dataset``, ``n_records``, ``n_changed`` (the records whose two errors differ),
+        ``error_raw``, ``error_final`` (means over the records) and ``difference``, the final error minus the
+        raw one: below zero, calibration and the decision rule lowered the test error.
+    """
+    columns = ["method", "dataset", "n_records", "n_changed", "error_raw", "error_final", "difference"]
+    scored = results.dropna(subset=["metric_error", "metric_error_raw"])
+    if scored.empty:
+        return pd.DataFrame(columns=columns)
+    scored = scored.assign(changed=scored.metric_error != scored.metric_error_raw)
+    out = scored.groupby(["method", "dataset"], as_index=False).agg(
+        n_records=("metric_error", "size"),
+        n_changed=("changed", "sum"),
+        error_raw=("metric_error_raw", "mean"),
+        error_final=("metric_error", "mean"),
+    )
+    out["difference"] = out.error_final - out.error_raw
+    return out[columns]

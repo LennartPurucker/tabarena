@@ -9,8 +9,9 @@ import pytest
 from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import gate_names
 from tabarena.contexts import TabArenaV0pt2Context
-from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, CertificateError, Subset
-from tabarena.method import MethodEntry, register_method
+from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, STUDY_PLANS, CertificateError, Subset
+from tabarena.method import MethodEntry, register_method, settings_of
+from tabarena.pipeline import DefaultValidation
 from tabarena.run import BudgetPolicy, RunEnv, WorkBatch, run_item
 from tests.tabarena.run.helpers import ToySystem
 from tests.tabarena.store.helpers import RELEASE, register_toys, release
@@ -113,3 +114,32 @@ def test_a_failing_gate_a_missing_tier_and_a_changed_method_keep_a_method_out_of
     with pytest.raises(CertificateError, match=rf"{key} is stale \(method.configs changed\)"):
         context.plan(["ToySystem"])
     assert context.plan(["ToySystem"], configs=1, uncertified="a study").uncertified["ToySystem"].startswith("a study")
+
+
+def test_a_study_the_arena_names_is_planned_with_its_change_on_the_tasks_it_runs_on(tmp_path, monkeypatch):
+    register_toys()
+    release(tmp_path, monkeypatch, temporal=True)
+    context = TabArenaV0pt2Context(RELEASE, certificates=tmp_path / "certificates")
+    options = {"configs": 1, "uncertified": "a test"}
+
+    forward = context.plan_study("temporal-forward-windows", ["ToySystem"], **options)
+
+    assert {item.task.name for item in forward.items} == {"toy_time", "toy_time_gap"}
+    assert {item.study_name for item in forward.items} == {"temporal-forward-windows"}
+    stored = forward.items[0].study
+    assert stored["validation"]["id"] == "default_validation", "an item states the element as its reference"
+    assert stored["validation"]["params"]["temporal"] == "forward"
+    forward.save(tmp_path / "batch.json")
+    assert WorkBatch.load(tmp_path / "batch.json") == forward
+    assert settings_of(ToySystem, {}, stored).pipeline.validation == DefaultValidation(temporal="forward")
+
+    no_gap = context.plan_study("temporal-no-gap", ["ToySystem"], **options)
+    assert {item.task.name for item in no_gap.items} == {"toy_time_gap"}, "without a gap the change changes nothing"
+    one = context.plan_study("temporal-forward-windows", ["ToySystem"], datasets=["toy_time", "toy_reg"], **options)
+    assert {item.task.name for item in one.items} == {"toy_time"}
+
+    with pytest.raises(ValueError, match="runs on no task"):
+        context.plan_study("temporal-entities-together", ["ToySystem"], **options)
+    with pytest.raises(KeyError, match="names no study"):
+        context.plan_study("other", ["ToySystem"], **options)
+    assert all(plan.question.endswith("?") for plan in STUDY_PLANS.values())

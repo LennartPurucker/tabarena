@@ -33,20 +33,22 @@ ARENAS = ("tabarena-v0.2",)
 
 def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
     """The plan of an arena: its budget policy, config count and subset, and a certificate per method."""
-    from tabarena.contexts.tabarena_v0pt2 import CertificateError, TabArenaV0pt2Context
+    from tabarena.contexts.tabarena_v0pt2 import STUDY_PLANS, CertificateError, TabArenaV0pt2Context
 
+    context = TabArenaV0pt2Context(args.release)
+    options = {
+        "subset": args.subset,
+        "datasets": args.dataset or None,
+        "configs": args.configs,
+        "seed_replicates": args.seed_replicate or (0,),
+        "on_demand_above_s": args.on_demand_above_s,
+        "uncertified": args.uncertified,
+    }
     try:
-        return TabArenaV0pt2Context(args.release).plan(
-            args.method,
-            subset=args.subset,
-            datasets=args.dataset or None,
-            configs=args.configs,
-            seed_replicates=args.seed_replicate or (0,),
-            study_name=args.study,
-            on_demand_above_s=args.on_demand_above_s,
-            uncertified=args.uncertified,
-        )
-    except (CertificateError, ValueError) as error:  # no certificate, or a study without a name
+        if args.study in STUDY_PLANS:  # a study the arena names brings its change and its tasks
+            return context.plan_study(args.study, args.method, **options)
+        return context.plan(args.method, study_name=args.study, **options)
+    except (CertificateError, ValueError) as error:  # no certificate, a study without a name or without a task
         print(error, file=sys.stderr)
         return None
 
@@ -376,7 +378,11 @@ def parser() -> argparse.ArgumentParser:
         help="a seed replicate; repeat for more. 0, the board, when absent",
     )
     sub.add_argument(
-        "--study", default="", help="the name of a study; a plan with a seed replicate other than 0 needs one"
+        "--study",
+        default="",
+        help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
+        "arena names (temporal-forward-windows, temporal-no-gap, temporal-entities-together) is planned with its "
+        "change, on the tasks it runs on",
     )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")

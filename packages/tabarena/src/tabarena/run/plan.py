@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import dataclasses
+from typing import TYPE_CHECKING, Any
 
 from data_foundry.task import TaskRef
 
+from tabarena.pipeline.element import ElementRef, is_element, ref_of
 from tabarena.run.environment import code_sha, lock_hash
 from tabarena.run.work import WorkBatch, WorkItem, check_study_name
 
@@ -28,6 +30,17 @@ def _n_configs(method: str, configs: int | Mapping[str, int] | None) -> int:
     if callable(entry.configs):
         raise ValueError(f"{method} generates its configs, so the plan needs their number: configs={{{method!r}: n}}.")
     return len(entry.configs)
+
+
+def stored_study(study: Mapping[str, Any] | None) -> dict | None:
+    """A study override as an item stores it: every element as its reference, in plain data."""
+    if not study:
+        return None
+    out = {}
+    for name, value in study.items():
+        ref = ref_of(value) if is_element(value) else value
+        out[name] = dataclasses.asdict(ref) if isinstance(ref, ElementRef) else ref
+    return out
 
 
 def plan(
@@ -57,7 +70,8 @@ def plan(
         datasets: The tasks to plan; every task of the release when ``None``.
         splits: The outer splits of a task to plan, as ``(repeat, fold)`` pairs; every split when ``None``.
         seed_replicates: 0 is the board; other values are seed studies.
-        study: Changes to the methods' settings, the same for every item.
+        study: Changes to the methods' settings, the same for every item: a pipeline element name to the element
+            that replaces the method's, to its reference, or to ``None`` for a stage switched off.
         study_name: The name of the study the items belong to; empty for the board. A plan with ``study`` or with
             a seed replicate other than 0 is a study and needs one: every item and its record state the name,
             and the results are stored under it, beside the board results of the method.
@@ -90,6 +104,7 @@ def plan(
         )
     if study_name:
         check_study_name(study_name)
+    study = stored_study(study)
     specs = {spec.name: spec for spec in get_release(release, store=store).tasks()}
     unknown = sorted(set(datasets or ()) - set(specs))
     if unknown:

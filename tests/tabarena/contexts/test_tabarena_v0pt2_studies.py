@@ -5,8 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, seed_spread
-from tabarena.store import pack, upload
+from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, post_effect, seed_spread
+from tabarena.store import RecordSource, pack, upload
 from tabarena.store.folder import folder_bucket
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 from tests.tabarena.store.helpers import ARENA, RELEASE, TUNED_CONFIGS, run
@@ -74,3 +74,26 @@ def test_a_study_is_held_against_the_board_on_the_splits_both_have(entries):
     assert one.error_study == pytest.approx(rows[rows.study == "seeds"].metric_error.astype(float).mean())
     assert one.difference == pytest.approx(one.error_study - one.error_board)
     assert against_board(entries[entries.study == ""]).empty
+
+
+def test_the_effect_of_calibration_and_the_decision_rule_is_read_from_the_two_errors_of_a_record(hosted):
+    made = pd.DataFrame(
+        {
+            "method": ["A", "A", "A", "B", "B"],
+            "dataset": ["x", "x", "y", "x", "x"],
+            "metric_error": [0.20, 0.30, 0.50, 0.40, None],
+            "metric_error_raw": [0.30, 0.30, 0.40, 0.40, None],
+        }
+    )
+
+    table = post_effect(made).set_index(["method", "dataset"])
+
+    assert table.loc[("A", "x")].tolist() == pytest.approx([2, 1, 0.30, 0.25, -0.05])
+    assert table.loc[("A", "y"), "difference"] == pytest.approx(0.10), "above zero: the raw output scored better"
+    assert table.loc[("B", "x"), ["n_records", "n_changed"]].tolist() == [1, 0], "a record without errors is no row"
+    assert post_effect(made.iloc[:0]).empty
+
+    results = RecordSource(hosted.store(), "ToyTuned").results()
+    stored = post_effect(results)
+    assert set(stored.dataset) == set(results.dataset)
+    assert stored.n_records.sum() == len(results)

@@ -8,6 +8,7 @@ import io
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
+import pandas as pd
 from botocore.exceptions import ClientError
 from data_foundry.release import RELEASE_STORE_ENV, build_release
 from data_foundry.task import Predictions, TaskRef, source_from_frame
@@ -187,10 +188,23 @@ def _source(name: str, problem: str, metric: str, n: int):
     return source_from_frame(frame, name=name, target="y", metric=metric, splits=splits, problem_type=problem)
 
 
-def release(tmp: Path, monkeypatch, *, label_metric: bool = False) -> Path:
+def _temporal_source(name: str, n: int, *, gap: float | None = None):
+    """A regression task with one row per day: the newest fifth is the test side, ``gap`` days after the train side."""
+    rows = np.arange(n)
+    frame = toy_frame(n, problem="regression").assign(when=pd.Timestamp("2024-01-01") + pd.to_timedelta(rows, unit="D"))
+    cut = int(n * 0.8)
+    splits = [(rows[: cut - int(gap or 0)], rows[cut:])]
+    roles = {"time": "when"} if gap is None else {"time": "when", "gap": gap, "gap_unit": "days"}
+    return source_from_frame(
+        frame, name=name, target="y", metric="rmse", splits=splits, problem_type="regression", **roles
+    )
+
+
+def release(tmp: Path, monkeypatch, *, label_metric: bool = False, temporal: bool = False) -> Path:
     """A local release of three toy tasks, set as the store that task references are read from.
 
-    ``label_metric`` adds ``toy_f1``, a binary task whose metric takes labels.
+    ``label_metric`` adds ``toy_f1``, a binary task whose metric takes labels. ``temporal`` adds ``toy_time`` and
+    ``toy_time_gap``, two tasks with a time column, the second with a gap.
     """
     folder = tmp / "released"
     sources = [
@@ -200,6 +214,8 @@ def release(tmp: Path, monkeypatch, *, label_metric: bool = False) -> Path:
     ]
     if label_metric:
         sources.append(_source("toy_f1", "binary", "f1", 450))
+    if temporal:
+        sources += [_temporal_source("toy_time", 300), _temporal_source("toy_time_gap", 300, gap=5.0)]
     build_release(RELEASE, sources, folder)
     monkeypatch.setenv(RELEASE_STORE_ENV, str(folder))
     return folder

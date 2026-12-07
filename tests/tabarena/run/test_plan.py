@@ -46,6 +46,20 @@ def test_a_plan_has_one_item_per_method_config_split_and_replicate(release):
     assert (batch.release, batch.lock_hash, batch.code_sha) == ("Toy@1", lock_hash(), code_sha())
 
 
+def test_a_study_override_is_stored_as_references_whatever_form_it_is_given_in(release):
+    from tabarena.pipeline import Holdout, ref_of
+
+    options = {"policy": POLICY, "configs": {"ToySystem": 1}, "datasets": ["small"], "study_name": "held"}
+    as_element = plan("Toy@1", ["ToySystem"], study={"validation": Holdout(fraction=0.25), "decision": None}, **options)
+    as_ref = plan("Toy@1", ["ToySystem"], study={"validation": ref_of(Holdout(fraction=0.25))}, **options)
+
+    stored = {"id": "holdout", "version": 1, "params": {"fraction": 0.25}}
+    assert {str(item.study) for item in as_element.items} == {str({"validation": stored, "decision": None})}
+    assert all(item.study == {"validation": stored} for item in as_ref.items)
+    assert all(type(item).from_dict(item.to_dict()) == item for item in as_element.items)
+    assert {item.study for item in plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["small"]).items} == {None}
+
+
 def test_a_plan_can_be_narrowed_and_names_what_it_cannot_plan(release):
     first = plan(
         "Toy@1",

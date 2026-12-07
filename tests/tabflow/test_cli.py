@@ -103,6 +103,24 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
     assert ({item.certificate for item in planned.items}, planned.uncertified) == ({key}, {})
 
 
+def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, capsys):
+    register_toys()
+    release(tmp_path, monkeypatch, temporal=True)
+    monkeypatch.setenv(ENV_CERTIFICATES, str(tmp_path / "certificates"))
+    plan = ["plan", "--release", RELEASE, "--method", "ToySystem", "--configs", "1", "--arena", "tabarena-v0.2"]
+    plan += ["--uncertified", "a smoke run"]
+
+    assert main([*plan, "--study", "temporal-no-gap", "--store", str(tmp_path / "no-gap")]) == 0
+    capsys.readouterr()
+    planned = RunStore.open(tmp_path / "no-gap").batch().items
+    assert {(item.task.name, item.study_name) for item in planned} == {("toy_time_gap", "temporal-no-gap")}
+    assert {item.study["validation"]["params"]["gap"] for item in planned} == {False}
+
+    assert main([*plan, "--study", "temporal-entities-together", "--store", str(tmp_path / "none")]) == 2
+    assert "runs on no task" in capsys.readouterr().err
+    assert not (tmp_path / "none").exists()
+
+
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):
     monkeypatch.setenv(ENV_CERTIFICATES, str(flow.tmp / "certificates"))
     folder, worklists = flow.tmp / "run", flow.tmp / "triage"

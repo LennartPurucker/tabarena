@@ -324,6 +324,42 @@ class TabArenaV0pt2Context:
 
         return valid_certificate(method, self.certificates, tiers=self.certify_tiers)
 
+    def plan_study(
+        self,
+        name: str,
+        methods: Sequence[str],
+        *,
+        subset: str | Subset = "full",
+        datasets: Sequence[str] | None = None,
+        **options,
+    ) -> WorkBatch:
+        """The work items of ``methods`` under a study the arena names.
+
+        Args:
+            name: A name of :data:`~tabarena.contexts.tabarena_v0pt2.studies.STUDY_PLANS`.
+            methods: Registry names.
+            subset: A subset of the arena, by name or as an object.
+            datasets: The tasks of the subset to consider; all of them when ``None``.
+            **options: Passed on to :meth:`plan`, which names them.
+
+        Returns:
+            The batch of the study's change on the tasks it runs on. The same methods on the same tasks under
+            :meth:`plan` are its board side.
+
+        Raises:
+            KeyError: The arena names no such study.
+            ValueError: The study runs on none of the tasks.
+        """
+        from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS
+
+        if name not in STUDY_PLANS:
+            raise KeyError(f"{self.name} names no study {name!r}; it names {sorted(STUDY_PLANS)}.")
+        found = STUDY_PLANS[name]
+        names = [spec.name for spec in self.tasks(subset, datasets) if found.on(spec)]
+        if not names:
+            raise ValueError(f"The study {name!r} runs on no task of {self.release}: its change changes nothing there.")
+        return self.plan(methods, subset=subset, datasets=names, study=found.study, study_name=name, **options)
+
     def plan(
         self,
         methods: Sequence[str],
