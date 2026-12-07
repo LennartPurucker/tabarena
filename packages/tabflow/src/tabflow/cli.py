@@ -13,6 +13,7 @@ tabflow triage   --store RUN --worklists triage/
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import subprocess
 import sys
@@ -149,13 +150,22 @@ def _certify_arguments(args: argparse.Namespace) -> list[str]:
     return out
 
 
-def _run_certify(argv: list[str]) -> int:
+def _run_certify(argv: list[str], mirror: str | None = None) -> int:
     """Run ``python -m tabarena.certify`` in a process of its own and return its exit code.
 
     Its entry point starts again without the thread-pool variables of the shell, which SkyPilot sets to one
-    thread for a job's commands, so the checks measure what an item does.
+    thread for a job's commands, so the checks measure what an item does. With a run mirror, the dataset of a
+    release is read from it, as an item of a run reads it.
     """
-    return subprocess.run([sys.executable, "-P", "-m", "tabarena.certify", *argv], check=False).returncode  # noqa: S603
+    env = dict(os.environ)
+    if mirror:
+        from data_foundry.release import RELEASE_STORE_ENV
+
+        from tabarena.run.item import DATA_FOLDER
+
+        env[RELEASE_STORE_ENV] = str(Path(mirror).resolve() / DATA_FOLDER)
+    command = [sys.executable, "-P", "-m", "tabarena.certify", *argv]
+    return subprocess.run(command, check=False, env=env).returncode  # noqa: S603
 
 
 def _certify(args: argparse.Namespace) -> int:
@@ -163,8 +173,9 @@ def _certify(args: argparse.Namespace) -> int:
 
     A certificate holds for the code and the locked environment it was made with, wherever it was made. On a
     backend the machine runs this command with ``--backend local``: with ``--ship`` in the environment this one
-    ships, so the certificate holds here too. ``--collect`` copies the certificates of the store into the folder
-    a plan reads them from.
+    ships, so the certificate holds here too. A dataset of a release (``--task``, ``--release``) is mirrored
+    here and sent along, so the machine reads it without access to the release's store. ``--collect`` copies the
+    certificates of the store into the folder a plan reads them from.
     """
     from tabarena.certify.certificate import Certificate, certificates_folder, write_certificate
 
@@ -186,7 +197,7 @@ def _certify(args: argparse.Namespace) -> int:
         code = 0
         for method in args.method:
             out = ["--out", str(args.out)] if args.out else []
-            code = max(code, _run_certify([method, *_certify_arguments(args), *out]))
+            code = max(code, _run_certify([method, *_certify_arguments(args), *out], args.mirror))
             for path in sorted((certificates_folder(args.out) / method).glob("*.json")):
                 store.storage.put(path, f"{CERTIFICATES}/{method}/{path.name}")
         return code
@@ -194,16 +205,30 @@ def _certify(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
     setup, python, shipped = (Path(args.setup_file).read_text() if args.setup_file else ""), sys.executable, {}
-    if args.ship:
-        from tabflow.ship import REMOTE_PYTHON, REMOTE_ROOT, ship
+    name = time.strftime("certify-%Y%m%d-%H%M%S")
+    folder, mirror = args.folder or f"tabflow_launches/{name}", args.mirror
+    if args.task and args.release:
+        # The machine reads the large tier's dataset from a mirror, as an item does: it needs no access to the
+        # release's own store.
+        from data_foundry.release import get_release
 
-        sent = ship(store.storage)
+        from tabarena.run.item import DATA_FOLDER
+
+        mirror = mirror or str(Path(folder) / "mirror")
+        get_release(args.release).mirror(Path(mirror) / DATA_FOLDER, datasets=[args.task])
+    if args.ship:
+        from tabflow.ship import REMOTE_MIRROR, REMOTE_PYTHON, REMOTE_ROOT, ship
+
+        sent = ship(store.storage, mirror=mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
         python, shipped = REMOTE_PYTHON, {"workdir": REMOTE_ROOT}
         setup = sent.setup(args.store) + setup
+        mirror = REMOTE_MIRROR if sent.mirror else None
     command = [python, "-P", "-m", "tabflow", "certify", "--store", args.store, "--backend", "local"]
     for method in args.method:
         command += ["--method", method]
+    if mirror:
+        command += ["--mirror", mirror]
     launch = Launch(
         store=args.store,
         mirror=None,
@@ -220,10 +245,9 @@ def _certify(args: argparse.Namespace) -> int:
         options=tuple(args.sbatch or ()),
         python=python,
         command=" ".join(shlex.quote(part) for part in [*command, *_certify_arguments(args)]),
-        name=time.strftime("certify-%Y%m%d-%H%M%S"),
+        name=name,
         **shipped,
     )
-    folder = args.folder or f"tabflow_launches/{launch.name}"
     for started in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(started))
     print(f"when the job is done: tabflow certify --store {args.store} --collect")
@@ -380,6 +404,10 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--task", help="large tier: a dataset of --release")
     sub.add_argument("--release", help="large tier: the release of --task")
     sub.add_argument("--task-path", help="large tier: a task folder on the machine that certifies")
+    sub.add_argument(
+        "--mirror",
+        help="a run mirror that holds the dataset of --task; on a backend the dataset is mirrored and sent along",
+    )
     sub.add_argument("--out", help="the local folder of certificates; the one a plan reads when absent")
     sub.add_argument("--collect", action="store_true", help="copy the certificates of the store into --out")
     sub.add_argument("--backend", choices=("local", "slurm", "skypilot"), default="local")

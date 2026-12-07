@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tabflow.cli import main
-from tabflow.ship import SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
+from tabflow.ship import MIRROR_LINKS, SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
 from tabflow.storage import FolderStorage
 from tabflow.worker import EnvironmentMismatchError
 
@@ -103,9 +103,24 @@ def test_a_new_machine_builds_what_was_shipped(tmp_path, monkeypatch):
     mirror = tmp_path / "mirror"
     (mirror / "tasks" / "small").mkdir(parents=True)
     (mirror / "tasks" / "small" / "data.parquet").write_bytes(b"rows")
+    # A Hub cache holds a file once and names it by links; a link that leaves the mirror is a file of its own.
+    (mirror / "hub" / "blobs").mkdir(parents=True)
+    (mirror / "hub" / "snapshots" / "c1").mkdir(parents=True)
+    (mirror / "hub" / "blobs" / "abc").write_bytes(b"weights")
+    (mirror / "hub" / "snapshots" / "c1" / "net.ckpt").symlink_to("../../blobs/abc")
+    (tmp_path / "outside.txt").write_bytes(b"outside")
+    (mirror / "hub" / "outside.txt").symlink_to(tmp_path / "outside.txt")
     storage = FolderStorage(tmp_path / "store")
 
     sent = ship(storage, frozen=_frozen(checkout), mirror=mirror, python_version="3.12", libraries=LIBRARIES)
+
+    assert json.loads(storage.read(f"{SHIPPED}/{MIRROR_LINKS}")) == {"hub/snapshots/c1/net.ckpt": "../../blobs/abc"}
+    shipped_mirror = sorted(key for key in storage.list(f"{SHIPPED}/mirror/"))
+    assert [key.removeprefix(f"{SHIPPED}/mirror/") for key in shipped_mirror] == [
+        "hub/blobs/abc",  # the bytes go up once
+        "hub/outside.txt",
+        "tasks/small/data.parquet",
+    ]
 
     manifest = json.loads(storage.read(sent.manifest))
     assert sent.code == {"repo/pkg": checkout_sha(checkout / "pkg")} == manifest["code"]
@@ -141,6 +156,9 @@ def test_a_new_machine_builds_what_was_shipped(tmp_path, monkeypatch):
     assert checkout_sha(root / "src" / "repo" / "pkg") == sent.code["repo/pkg"]
     assert (root / "src" / "repo" / "pkg" / "new.py").is_file() and not (root / "src" / "repo" / "run.log").exists()
     assert (root / "mirror" / "tasks" / "small" / "data.parquet").read_bytes() == b"rows"
+    link = root / "mirror" / "hub" / "snapshots" / "c1" / "net.ckpt"
+    assert os.readlink(link) == "../../blobs/abc" and link.read_bytes() == b"weights"
+    assert (root / "mirror" / "hub" / "outside.txt").read_bytes() == b"outside"
 
     (root / "mirror" / "tasks" / "small" / "data.parquet").unlink()
     again = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)  # noqa: S603, S607
@@ -148,6 +166,7 @@ def test_a_new_machine_builds_what_was_shipped(tmp_path, monkeypatch):
     assert again.returncode == 0, again.stderr[-2000:]
     assert "is built" in again.stdout and len(calls.read_text().splitlines()) == 6  # a job that starts again
     assert (root / "mirror" / "tasks" / "small" / "data.parquet").is_file()
+    assert link.read_bytes() == b"weights"  # the links are made again over the ones that are there
 
 
 def test_the_setup_reads_a_bucket_or_a_folder_and_refuses_what_a_machine_cannot_read():

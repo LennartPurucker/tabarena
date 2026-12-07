@@ -141,7 +141,9 @@ def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tm
 
     asked = []
 
-    def certify(argv: list[str]) -> int:  # stands in for the checks: one passing gate, written where it is told
+    def certify(argv: list[str], mirror: str | None = None) -> int:
+        """Stands in for the checks: one passing gate, written where it is told."""
+        assert mirror is None
         asked.append(argv)
         gate = CheckResult(name="ignores_test_labels", kind="gate", tier="fast", status="pass")
         write_certificate(new_certificate(argv[0], (0,), modules={}, packages={}, results=[gate]), argv[-1])
@@ -185,3 +187,42 @@ def test_certify_on_a_backend_is_one_job_that_runs_the_same_command_there(tmp_pa
     printed = capsys.readouterr().out
     assert "would run: sky jobs launch" in printed and "--collect" in printed
     assert not (store / "launches").exists()  # a dry run starts nothing and records nothing
+
+
+def test_certify_sends_the_dataset_of_the_large_tier_to_the_machine(tmp_path, monkeypatch, capsys):
+    """A dataset of a release is mirrored where the launch is made, and the machine reads the mirror."""
+    import tabflow.cli as flow_cli
+    from data_foundry.release import RELEASE_STORE_ENV, build_release, get_release
+
+    from tests.tabflow.test_end_to_end import (
+        RELEASE as TOY_RELEASE,
+        _source,
+    )
+
+    build_release(TOY_RELEASE, [_source("toy_a", "binary", "roc_auc", 240)], tmp_path / "released")
+    monkeypatch.setenv(RELEASE_STORE_ENV, str(tmp_path / "released"))
+    store, launch = tmp_path / "run", tmp_path / "launch"
+    large = ["--tier", "large", "--task", "toy_a", "--release", TOY_RELEASE]
+    sky = ["--backend", "skypilot", "--dry-run", "--folder", str(launch)]
+
+    assert main(["certify", "--store", str(store), "--method", "LightGBM", *large, *sky]) == 0
+
+    monkeypatch.delenv(RELEASE_STORE_ENV)  # the machine has the mirror and nothing else
+    assert get_release(TOY_RELEASE, store=launch / "mirror" / "data").task("toy_a").spec.name == "toy_a"
+    (task_file,) = launch.glob("certify-*.yaml")
+    command = yaml.safe_load(task_file.read_text())["run"].strip()
+    assert command.endswith(
+        f"--method LightGBM --mirror {launch / 'mirror'} --tier large --config 0 --task toy_a --release {TOY_RELEASE}"
+    )
+
+    seen = {}
+
+    def run(command, *, check, env):  # stands in for the process of the checks on the machine
+        seen.update(command=command, store=env.get(RELEASE_STORE_ENV))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(flow_cli.subprocess, "run", run)
+    local = ["certify", "--store", str(store), "--method", "LightGBM", "--mirror", str(launch / "mirror"), *large]
+    assert main([*local, "--out", str(tmp_path / "made")]) == 0
+    assert seen["store"] == str(launch / "mirror" / "data")
+    assert seen["command"][-4:] == ["--release", TOY_RELEASE, "--out", str(tmp_path / "made")]

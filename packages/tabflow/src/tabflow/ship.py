@@ -14,6 +14,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 import re
 import shlex
 import shutil
@@ -39,6 +40,8 @@ REMOTE_ROOT = "$HOME/tabflow_run"
 REMOTE_PYTHON = "venv/bin/python"
 REMOTE_MIRROR = "mirror"
 """The interpreter and the mirror of a shipped run, below :data:`REMOTE_ROOT`."""
+MIRROR_LINKS = "mirror.links.json"
+"""Below the shipped files: the links of the mirror, by name with their target."""
 TORCH_INDEX = "https://download.pytorch.org/whl/{tag}"
 SYSTEM_LIBRARIES = {"libgomp.so.1": "libgomp1"}
 """Shared libraries that a pinned wheel loads and does not bring, with the Debian package of each. LightGBM
@@ -260,8 +263,34 @@ class Shipped:
             "fi",
         ]
         if self.mirror:
-            lines += ['mkdir -p "$ROOT/mirror"', f'fetch_tree {shlex.quote(f"{SHIPPED}/mirror")} "$ROOT/mirror"']
+            lines += [
+                'mkdir -p "$ROOT/mirror"',
+                f'fetch_tree {shlex.quote(f"{SHIPPED}/mirror")} "$ROOT/mirror"',
+                f'fetch {shlex.quote(f"{SHIPPED}/{MIRROR_LINKS}")} "$ROOT/mirror.links.json"',
+                'python3 - "$ROOT/mirror" "$ROOT/mirror.links.json" <<\'PY\'',
+                "import json, os, sys",
+                "for name, target in json.load(open(sys.argv[2])).items():",
+                "    path = os.path.join(sys.argv[1], name)",
+                "    os.makedirs(os.path.dirname(path), exist_ok=True)",
+                "    if os.path.lexists(path):",
+                "        os.remove(path)",
+                "    os.symlink(target, path)",
+                "PY",
+            ]
         return "\n".join(lines) + "\n"
+
+
+def _link_inside(path: Path, mirror: Path) -> str | None:
+    """The target of ``path`` when it is a relative link to a file of the mirror; ``None`` for any other file.
+
+    A Hub cache holds a file once and names it by links (``snapshots/<commit>/<file>`` to ``blobs/<hash>``), so
+    the bytes are shipped once and a machine makes the links again.
+    """
+    if not path.is_symlink():
+        return None
+    target = os.readlink(path)
+    inside = (path.parent / target).resolve().is_relative_to(mirror.resolve())
+    return target if inside and not os.path.isabs(target) else None
 
 
 def ship(
@@ -329,6 +358,13 @@ def ship(
         files = sorted(path for path in Path(mirror).rglob("*") if path.is_file())
         if not files:
             raise ShipError(f"The mirror {mirror} holds no file; `tabflow prepare` fills it.")
+        links = {}
         for path in files:
-            storage.put(path, f"{SHIPPED}/mirror/{path.relative_to(mirror).as_posix()}")
+            name = path.relative_to(mirror).as_posix()
+            target = _link_inside(path, Path(mirror))
+            if target is None:
+                storage.put(path, f"{SHIPPED}/mirror/{name}")
+            else:
+                links[name] = target
+        storage.write(f"{SHIPPED}/{MIRROR_LINKS}", json.dumps(links, indent=1, sort_keys=True).encode())
     return Shipped(manifest=f"{base}/env.json", mirror=mirror is not None, code=code)
