@@ -172,6 +172,8 @@ def _certify_arguments(args: argparse.Namespace) -> list[str]:
     for flag, value in (("--task", args.task), ("--release", args.release), ("--task-path", args.task_path)):
         if value:
             out += [flag, str(value)]
+    if args.datasets:
+        out += ["--datasets", *args.datasets]
     if args.only:
         out += ["--only", *args.only]
     return out
@@ -201,8 +203,10 @@ def _certify(args: argparse.Namespace) -> int:
     A certificate holds for the code and the locked environment it was made with, wherever it was made. On a
     backend the machine runs this command with ``--backend local``: with ``--ship`` in the environment this one
     ships, so the certificate holds here too. A dataset of a release (``--task``, ``--release``) is mirrored
-    here and sent along, so the machine reads it without access to the release's store. ``--collect`` copies the
-    certificates of the store into the folder a plan reads them from.
+    here and sent along, so the machine reads it without access to the release's store. The contamination tier
+    probes many tasks of ``--release``: all of them with numeric and categorical features only, or
+    ``--datasets``, and those are mirrored. ``--collect`` copies the certificates of the store into the folder a
+    plan reads them from.
     """
     from tabarena.certify.certificate import Certificate, certificates_folder, write_certificate
 
@@ -220,6 +224,10 @@ def _certify(args: argparse.Namespace) -> int:
         return 0
     if not args.method:
         raise SystemExit("tabflow certify: name a --method, or --collect the certificates of the store.")
+    if args.tier == "contamination" and not args.release:
+        raise SystemExit(
+            "tabflow certify: the contamination tier probes the tasks of a release, name it with --release."
+        )
     if args.backend == "local":
         code = 0
         for method in args.method:
@@ -234,15 +242,16 @@ def _certify(args: argparse.Namespace) -> int:
     setup, python, shipped = (Path(args.setup_file).read_text() if args.setup_file else ""), sys.executable, {}
     name = time.strftime("certify-%Y%m%d-%H%M%S")
     folder, mirror = args.folder or f"tabflow_launches/{name}", args.mirror
-    if args.task and args.release:
-        # The machine reads the large tier's dataset from a mirror, as an item does: it needs no access to the
+    probed = _mirrored_datasets(args)
+    if probed:
+        # The machine reads the datasets of a release from a mirror, as an item does: it needs no access to the
         # release's own store.
         from data_foundry.release import get_release
 
         from tabarena.run.item import DATA_FOLDER
 
         mirror = mirror or str(Path(folder) / "mirror")
-        get_release(args.release).mirror(Path(mirror) / DATA_FOLDER, datasets=[args.task])
+        get_release(args.release).mirror(Path(mirror) / DATA_FOLDER, datasets=probed)
     if args.ship:
         from tabflow.ship import REMOTE_MIRROR, REMOTE_PYTHON, REMOTE_ROOT, ship
 
@@ -279,6 +288,22 @@ def _certify(args: argparse.Namespace) -> int:
         print(("would run: " if args.dry_run else "ran: ") + " ".join(started))
     print(f"when the job is done: tabflow certify --store {args.store} --collect")
     return 0
+
+
+def _mirrored_datasets(args: argparse.Namespace) -> list[str]:
+    """The datasets of ``--release`` that a certify job on a backend reads: the one of the large tier, and the
+    tasks the contamination tier probes.
+    """
+    if not args.release:
+        return []
+    names = [args.task] if args.task else []
+    if args.tier == "contamination":
+        from data_foundry.release import get_release
+
+        from tabarena.certify.contamination import plain_tasks
+
+        names += [spec.name for spec in plain_tasks(get_release(args.release).tasks(), args.datasets)]
+    return list(dict.fromkeys(names))
 
 
 def _work(args: argparse.Namespace) -> int:
@@ -445,11 +470,12 @@ def parser() -> argparse.ArgumentParser:
         "Certify methods here or on a machine of a backend; the certificates are kept in the run store.",
     )
     sub.add_argument("--method", action="append", help="a registry name; repeat for more")
-    sub.add_argument("--tier", choices=("fast", "large"), default="fast")
+    sub.add_argument("--tier", choices=("fast", "large", "contamination"), default="fast")
     sub.add_argument("--config", type=int, default=0, help="the config the checks run")
     sub.add_argument("--only", nargs="+", help="names of the checks to run")
     sub.add_argument("--task", help="large tier: a dataset of --release")
-    sub.add_argument("--release", help="large tier: the release of --task")
+    sub.add_argument("--release", help="the release of --task (large tier) or of the contamination tier")
+    sub.add_argument("--datasets", nargs="+", help="contamination tier: the tasks of --release to probe")
     sub.add_argument("--task-path", help="large tier: a task folder on the machine that certifies")
     sub.add_argument(
         "--mirror",

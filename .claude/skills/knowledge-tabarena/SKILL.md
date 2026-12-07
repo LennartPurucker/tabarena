@@ -162,6 +162,7 @@ name that is gone.
 | R-CERT-6 | The `pinned_files` gate fails a method that reads a Hub file of a repository or commit it does not declare, or through a branch name of a repository it does not declare. The note names the declaration that is missing. | `tabarena/certify/checks.py::pinned_files` |
 | R-CERT-7 | A certificate lets a method be scheduled only when it holds every gate of the tier and none is failing. A run of some checks (`--only`) writes results and passes no tier. | `tabarena/certify/certificate.py::valid_certificate` |
 | R-CERT-8 | Certify runs on no schedule. `tabflow certify` runs it here or on a machine a backend starts, keeps the certificates in the run store, and `--collect` copies them to where a plan reads them. | `tabflow/cli.py::_certify` |
+| R-CERT-9 | A machine that certifies reads the datasets of a release from a mirror that is sent along: the dataset of the large tier, and for the contamination tier every task of the release with numeric and categorical features only, or the ones `--datasets` names. | `tabflow/cli.py::_mirrored_datasets` |
 
 ### Storage
 
@@ -184,6 +185,9 @@ name that is gone.
 | R-ARENA-2 | Legacy results never enter a v0.2 aggregate, and the legacy arenas keep their seeds and their protocol. | planned |
 | R-ARENA-3 | An Elo is valid within one release. A leaderboard anchors it: the first reference entry has 1,000 on every board that holds it. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::Evaluation` |
 | R-ARENA-4 | The full set is the reference until an official default subset is chosen after the reference panel. Lite is no official protocol. | `tabarena/contexts/tabarena_v0pt2/subsets.py::SUBSETS` |
+| R-ARENA-5 | The website output of v0.2 is one table per entrant pool and dataset filter in the folder layout of the BeyondArena tab, with the pages the Space embeds packed into `pages.sqlite`. A table is of one tuning view: the default, the tuned and the ensembled entry of every method. | `tabarena/contexts/tabarena_v0pt2/website.py::write_website_grid` |
+| R-ARENA-6 | A website row computed on a part of the datasets of its table says so in its name, and the table page marks it. | `tabarena/website/website_format.py::partial_tag` |
+| R-ARENA-7 | A tuning trajectory is the ensembled entry of a method over config counts, from its default to the count it runs. Its Elo is on one board of every point. | `tabarena/contexts/tabarena_v0pt2/website_pages.py::trajectory_points` |
 
 ## Glossary
 

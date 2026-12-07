@@ -244,3 +244,40 @@ def test_certify_sends_the_dataset_of_the_large_tier_to_the_machine(tmp_path, mo
     assert main([*local, "--out", str(tmp_path / "made")]) == 0
     assert seen["store"] == str(launch / "mirror" / "data")
     assert seen["command"][-4:] == ["--release", TOY_RELEASE, "--out", str(tmp_path / "made")]
+
+
+def test_certify_sends_the_tasks_the_contamination_tier_probes_to_the_machine(tmp_path, monkeypatch, capsys):
+    """The tier probes the tasks of a release with plain features: those are mirrored, and no other."""
+    from data_foundry.release import RELEASE_STORE_ENV, build_release, get_release
+
+    from tabarena.certify.certificate import TIERS
+    from tests.tabflow.test_end_to_end import (
+        RELEASE as TOY_RELEASE,
+        _source,
+    )
+
+    sources = [_source(name, "binary", "roc_auc", 240) for name in ("toy_a", "toy_b", "toy_c")]
+    build_release(TOY_RELEASE, sources, tmp_path / "released")
+    monkeypatch.setenv(RELEASE_STORE_ENV, str(tmp_path / "released"))
+    store, launch = tmp_path / "run", tmp_path / "launch"
+    tier = ["--tier", "contamination", "--release", TOY_RELEASE, "--datasets", "toy_a", "toy_c"]
+    sky = ["--backend", "skypilot", "--dry-run", "--folder", str(launch)]
+
+    assert main(["certify", "--store", str(store), "--method", "TabICLv2", *tier, *sky]) == 0
+
+    monkeypatch.delenv(RELEASE_STORE_ENV)
+    mirrored = get_release(TOY_RELEASE, store=launch / "mirror" / "data")
+    assert [spec.name for spec in mirrored.tasks()] == ["toy_a", "toy_b", "toy_c"], "the probe reads every spec"
+    assert mirrored.task("toy_c").spec.name == "toy_c"
+    with pytest.raises(FileNotFoundError, match="a mirror holds the datasets that were copied to it"):
+        mirrored.task("toy_b")
+    (task_file,) = launch.glob("certify-*.yaml")
+    command = yaml.safe_load(task_file.read_text())["run"].strip()
+    assert command.endswith(
+        f"--mirror {launch / 'mirror'} --tier contamination --config 0 --release {TOY_RELEASE} --datasets toy_a toy_c"
+    )
+
+    with pytest.raises(SystemExit, match="name it with --release"):
+        main(["certify", "--store", str(store), "--method", "TabICLv2", "--tier", "contamination"])
+    parser_tiers = {"fast", "large", "contamination"}
+    assert parser_tiers == set(TIERS), "the command offers every tier of certify"

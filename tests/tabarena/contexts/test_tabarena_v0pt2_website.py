@@ -189,6 +189,7 @@ def test_the_cells_of_the_grid_are_read_from_the_catalog():
             "n_features": [101, 12, 100, 3],
             "feature_kinds": ["numeric: 100, text: 1", "datetime: 1, numeric: 11", "numeric: 100", "categorical: 3"],
             "problem_type": ["binary", "regression", "multiclass", "binary"],
+            "n_high_cardinality": pd.array([2, 0, pd.NA, 0], dtype="Int64"),
         }
     )
 
@@ -201,6 +202,9 @@ def test_the_cells_of_the_grid_are_read_from_the_catalog():
     assert cells["all", "tiny", "all", "all"] == ["tiny_iid"], "1,000 rows are tiny, 1,001 are small"
     assert cells["all", "large", "low-dim", "multiclass"] == ["big_groups"], "100 features are low-dimensional"
     assert cells["all", "all", "high-dim", "all"] == cells["all", "all", "text", "all"] == ["wide_text"]
+    assert cells["all", "all", "high-cardinality", "all"] == ["wide_text"], (
+        "a build without the counts is in no such cell"
+    )
     assert cells["all", "all", "all", "classification"] == ["big_groups", "tiny_iid", "wide_text"]
     assert cells["temporal", "small", "low-dim", "regression"] == ["small_time"]
     assert ("temporal", "all", "all", "binary") not in cells, "a cell without a dataset is left out"

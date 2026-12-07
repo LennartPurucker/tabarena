@@ -170,6 +170,23 @@ Raw predictions → EvaluationRepository → Simulation/Portfolio → Results Da
 - **`AbstractArenaContext.compare`** (`packages/tabarena/src/tabarena/contexts/abstract_arena_context.py`) — Scores an arena's results (plus any registered new method) into the leaderboard and, given an `output_dir`, writes it there through `LeaderboardReporter.eval` (`packages/tabarena/src/tabarena/evaluation/leaderboard_reporter.py`): `tabarena_leaderboard.csv`, `results_per_split.csv`, `method_info.csv`, `winrate_matrix.csv`, `pareto_front_points.csv`, `leaderboard.tex` and the figures. `results_per_split.csv` is the frame the leaderboard is scored from: one row per dataset, split and method (`metric_error`, `metric_error_val`, `time_train_s`, `time_infer_s`, `imputed`, ...), with leaderboard display names and imputed rows flagged; `return_results=True` returns the input frame instead (registered method names, before imputation). `plot=False` writes the CSVs and skips the figures; `output_dir=None` (`context.leaderboard()`) writes nothing. The per-split results are not hosted anywhere (the leaderboard Space only embeds them in its per-dataset browser), so a request for per-dataset or per-split numbers is answered with `examples/plots/run_export_results_per_split.py` (issues #262 and #595 were that request).
 - **`EntrantPool`** (`packages/tabarena/src/tabarena/evaluation/entrants.py`) — One field of competitors, evaluated together. The leaderboard publishes one artifact tree per pool. See "Entrant pools" below.
 
+### TabArena-v0.2
+
+TabArena-v0.2 runs on Data Foundry releases through a run path of its own (`tabarena.pipeline`, `run`, `method`, `store`, `certify`, `contexts.tabarena_v0pt2` and the `tabflow` package). Its protocol is written as numbered rules, each with the code that holds it, in `.claude/skills/knowledge-tabarena/SKILL.md`. Read that file before changing the run path.
+
+Certify checks a method once per version before a plan schedules it (`python -P -m tabarena.certify <Method>`, or `tabflow certify --store <run store> --method <Method>` to run it on a machine of a backend and keep the certificate in the run store). It has three tiers. `fast` holds the gates of the arena. `large` adds a dataset of a release (`--task`, `--release`). `contamination` asks whether a pretrained model predicts the test rows of a release better in their published column order (`--tier contamination --release <name@version>`, optionally `--datasets`); the arena does not require it yet.
+
+The website output of v0.2 comes from the context:
+
+```python
+context = TabArenaV0pt2Context(release)
+evaluation = context.evaluate(store, methods)
+curves = context.evaluate(store, methods, ks=TRAJECTORY_KS)  # optional: the tuning trajectories
+context.write_website_grid(store, evaluation, folder, trajectories=curves)
+```
+
+`folder` then holds `entrants_<pool>/split_*/size_*/features_*/tasks_*/website_leaderboard.csv` for every entrant pool and dataset filter, `n_datasets.json` and `pages.sqlite` with the pages the Space embeds (table, overview, Pareto front, win rates, tuning trajectories, and the per-dataset browser of the unfiltered cell). The layout is the one of the BeyondArena tab. `TRAJECTORY_KS` is in `tabarena.contexts.tabarena_v0pt2.tuning`.
+
 ### Systems
 
 A **model** is one method run under TabArena's shared tuning protocol. A **system** manages its own budget, model selection and ensembling; benchmarking it means handing it the data and the constraints and recording what comes back.

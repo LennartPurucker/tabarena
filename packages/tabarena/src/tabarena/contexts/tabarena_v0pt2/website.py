@@ -71,6 +71,7 @@ GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
         "low-dim": lambda catalog: catalog.n_features <= 100,
         "high-dim": lambda catalog: catalog.n_features > 100,
         "text": lambda catalog: catalog.feature_kinds.str.contains(r"\btext:"),
+        "high-cardinality": lambda catalog: catalog.n_high_cardinality.fillna(0) > 0,
     },
     "tasks": {
         "all": None,
@@ -82,9 +83,10 @@ GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
 }
 """The filters of the leaderboard: per axis, the keys a reader chooses from and the datasets of the catalog a key
 keeps (every dataset for ``None``). The size is the largest number of rows a fit gets on a split of the dataset.
-The axes and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout. Two keys differ:
-the features have no ``high-cardinality`` key, because the catalog states no cardinality, and ``tiny`` has no
-lower bound."""
+The axes, their keys and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout, and
+``tiny`` has no lower bound. ``high-cardinality`` keeps the datasets with a categorical feature of more than 50
+values. The catalog knows that of a dataset built with its category counts, so the key keeps no dataset of an
+earlier build."""
 N_DATASETS_FILE = "n_datasets.json"
 TUNING_VIEWS = ("configs", "time")
 """The tuning views a website table can be of: a method's tuned entries over its config count (``tuned@25``), or
