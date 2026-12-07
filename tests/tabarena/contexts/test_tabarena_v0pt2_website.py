@@ -11,6 +11,7 @@ import pytest
 
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings, Subset
+from tabarena.contexts.tabarena_v0pt2.tuning import TRAJECTORY_KS, trajectory_ks
 from tabarena.contexts.tabarena_v0pt2.website import (
     GRID_AXES,
     LEADERBOARD_FILE,
@@ -28,9 +29,16 @@ from tabarena.contexts.tabarena_v0pt2.website import (
 from tabarena.contexts.tabarena_v0pt2.website_pages import (
     PAGES,
     PARETO_PAGE,
+    PER_DATASET_PAGE,
     TABLE_PAGE,
+    TRAJECTORY_PAGE,
     WINRATE_PAGE,
     pareto_points,
+    per_dataset_page,
+    per_dataset_trajectories,
+    trajectory_entries,
+    trajectory_page,
+    trajectory_points,
     website_pages,
     winrate_matrix,
 )
@@ -66,6 +74,18 @@ def evaluation(tmp_path_factory):
         # Both toys are systems to a run; the board of this test holds one of them as a model.
         kind = evaluated.entries.base_method.map({"ToySystem": "system", "ToyTuned": "model"})
         yield store, dataclasses.replace(evaluated, entries=evaluated.entries.assign(kind=kind))
+
+
+@pytest.fixture(scope="module")
+def trajectories(evaluation):
+    """The tuning trajectories of the methods of ``evaluation``: their entries over the config counts."""
+    store, evaluated = evaluation
+    context = TabArenaV0pt2Context(RELEASE, n_configs=2)
+    found = context.evaluate(
+        store, ["ToySystem", "ToyTuned"], subset=TWO_SPLITS, settings=evaluated.settings, ks=TRAJECTORY_KS
+    )
+    kind = found.entries.base_method.map({"ToySystem": "system", "ToyTuned": "model"})
+    return dataclasses.replace(found, entries=found.entries.assign(kind=kind))
 
 
 def test_the_facts_of_a_method_come_from_its_registry_entry():
@@ -238,7 +258,10 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
     assert sorted(models.Model) == ["ToyTuned (default)", "ToyTuned (tuned + ensembled)", "ToyTuned (tuned)"]
 
     version, pages = read_page_pack(tmp_path / "site" / PAGES_FILE)
-    assert version and set(pages) == {f"{path.as_posix()}/{name}" for path in counts for name in PAGES}
+    browsers = {f"{path.as_posix()}/{PER_DATASET_PAGE}" for path in counts if path.parts[1:] == everything.parts}
+    assert len(browsers) == len({path.parts[0] for path in counts}), "one per pool, of its unfiltered cell"
+    assert version and set(pages) - browsers == {f"{path.as_posix()}/{name}" for path in counts for name in PAGES}
+    assert browsers <= set(pages)
     of_table = pages[f"entrants_open/{everything.as_posix()}/{TABLE_PAGE}"].decode()
     assert "TabArena-v0.2 leaderboard table" in of_table and "ToyTuned" in of_table
     assert "regression" in pages[f"entrants_open/{regression.as_posix()}/{WINRATE_PAGE}"].decode()
@@ -308,7 +331,8 @@ def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
     assert (point.elo, point.imp) == (by_entry.elo, pytest.approx(by_entry.improvability * 100))
     assert (point.x_train, point.x_infer_task_mean) == (by_entry.median_time_train_s_per_1k, by_entry.time_infer_s)
     assert not point.api and not point.imputed
-    assert not any(name.startswith("x_total") for name in points.columns), "a board of v0.2 has no total time"
+    assert point.x_total_task_mean == pytest.approx(by_entry.time_train_s + by_entry.time_infer_s)
+    assert point.x_total == by_entry.median_time_total_s_per_1k, "the median of the totals per dataset"
 
     results = evaluated.view("headline", entries=shown)
     matrix = winrate_matrix(rows, results)
@@ -326,3 +350,79 @@ def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
     )
     pareto = website_pages(no_predict_time, table, results)[PARETO_PAGE]
     assert b"ToySystem" in pareto, "a row without a time to predict is on the axes of the time to fit"
+
+
+def test_the_entries_of_a_trajectory_are_those_of_a_method_over_config_counts(evaluation):
+    assert trajectory_ks(1) == [] and trajectory_ks(2) == [2]
+    assert trajectory_ks(25) == [2, 5, 10, 25] and trajectory_ks(30) == [2, 5, 10, 25, 30]
+    assert trajectory_ks(4, (1, 2, 3, 9)) == [2, 3, 4], "the count a method runs ends its trajectory"
+
+    store, _ = evaluation
+    four = TabArenaV0pt2Context(RELEASE, n_configs=4)
+    entries = four.entries(store, "ToyTuned", subset=TWO_SPLITS, ks=(2, 3))
+
+    tuned = [f"ToyTuned (tuned@{k}{end})" for k in (2, 3, 4) for end in ("", " + ensemble")]
+    assert sorted(entries.method.unique()) == sorted(["ToyTuned (default)", *tuned]), "no entry is under the budget"
+    assert entries.groupby("method").size().eq(4).all(), "the default is there once per split"
+    missing = entries.groupby("method").n_missing.max()
+    assert (missing["ToyTuned (tuned@2)"], missing["ToyTuned (tuned@4)"]) == (0, 2), "two configs have a record"
+
+
+def test_the_trajectory_pages_are_of_the_evaluation_over_config_counts(evaluation, trajectories, tmp_path):
+    store, evaluated = evaluation
+    held = trajectory_entries(trajectories)
+    assert sorted(zip(held.base_method, held.n_configs, strict=True)) == [
+        (method, count) for method in ("ToySystem", "ToyTuned") for count in (1, 2)
+    ]
+    assert set(held.entry) == {
+        f"{method} ({name})" for method in ("ToySystem", "ToyTuned") for name in ("default", "tuned@2 + ensemble")
+    }, "a trajectory is the ensembled entry, from the default"
+
+    points = trajectory_points(trajectories)
+    assert list(zip(points.method, points.n_configs, strict=True)) == sorted(
+        zip(held.base_method, held.n_configs, strict=True)
+    )
+    assert "variant" not in points
+    board = trajectories.leaderboard(partial=False, entries=list(held.entry), elo_kwargs={"BOOTSTRAP_ROUNDS": 1})
+    point = points.set_index(["method", "n_configs"]).loc[("ToyTuned", 2)]
+    on_board = board.loc["ToyTuned (tuned@2 + ensemble)"]
+    assert (point.elo, point.x_total) == (pytest.approx(on_board.elo), on_board.median_time_total_s_per_1k)
+    assert trajectory_points(trajectories, entries=["ToyTuned (default)"]).empty, "one point is no board"
+
+    curves = per_dataset_trajectories(trajectories)
+    assert len(curves) == 8 and set(curves.dataset) == set(DATASETS)
+    own = trajectories.results[
+        (trajectories.results.method == "ToyTuned (tuned@2 + ensemble)") & (trajectories.results.dataset == "toy_reg")
+    ]
+    curve = curves.set_index(["dataset", "method", "n_configs"]).loc[("toy_reg", "ToyTuned", 2)]
+    assert (curve.err, curve.train_s) == (pytest.approx(own.metric_error.mean()), own.time_train_s.median())
+    assert (curves.imp >= 0).all() and (curves.groupby("dataset").imp.min() < 100).all()
+    assert set(per_dataset_trajectories(trajectories, entries=["ToyTuned (default)"]).n_configs) == {1}
+
+    shown = view_entries(evaluated, "configs")
+    rows = website_rows(evaluated, evaluated.leaderboard(entries=shown, include_mrr=True), tuning="configs")
+    table = website_leaderboard(evaluated, tuning="configs")
+    page = trajectory_page(points, table, label="toys")
+    assert page.startswith(b"<!") and b"tuning trajectories" in page and b"toys" in page and b"ToyTuned" in page
+    assert trajectory_page(points.iloc[:0], table) is None
+
+    context = TabArenaV0pt2Context(RELEASE, n_configs=2)
+    results = evaluated.view("headline", entries=shown)
+    browser = per_dataset_page(rows, table, results, context.catalog(), trajectories=curves, label="toys")
+    assert browser.startswith(b"<!") and b"per-dataset results" in browser
+    assert b"toy_reg" in browser and b"ToyTuned" in browser and b"rmse" in browser
+    assert per_dataset_page(rows, table, results, context.catalog()) is not None, "the browser needs no trajectory"
+
+    counts = context.write_website_grid(store, evaluated, tmp_path / "site", trajectories=trajectories)
+    _, pages = read_page_pack(tmp_path / "site" / PAGES_FILE)
+    everything = cell_path(("all", "all", "all", "all"))
+    assert {name for name in pages if name.endswith(TRAJECTORY_PAGE)} == {
+        f"{path.as_posix()}/{TRAJECTORY_PAGE}" for path in counts
+    }, "every table has the trajectories of its methods"
+    regression = cell_path(("all", "all", "all", "regression"))
+    of_models = pages[f"entrants_models/{regression.as_posix()}/{TRAJECTORY_PAGE}"].decode()
+    assert "tuning trajectories — regression" in of_models
+    assert '"ToyTuned"' in of_models and '"ToySystem"' not in of_models, "the methods of the pool"
+    with_curves = pages[f"entrants_open/{everything.as_posix()}/{PER_DATASET_PAGE}"]
+    without = per_dataset_page(rows, table, results, context.catalog(), label="all")
+    assert len(with_curves) > len(without), "the browser of the grid has the trajectory of a method on a dataset"

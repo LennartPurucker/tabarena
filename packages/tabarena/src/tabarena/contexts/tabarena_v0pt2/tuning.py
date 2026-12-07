@@ -61,6 +61,8 @@ COLUMNS = (
     "tags",
 )
 """The columns of :meth:`Tuner.entries`: bencheval's result columns, then what the entry was made of."""
+TRAJECTORY_KS = (2, 5, 10, 25, 50, 100, 200)
+"""The config counts a tuning trajectory is drawn over after the default; the count a method runs ends it."""
 TAG_SEPARATOR = "; "
 """What stands between the tags of an entry."""
 
@@ -78,6 +80,15 @@ def split_tags(tags: str) -> list[str]:
 def view_name(k: int | None) -> str:
     """The name of a tuning view: ``K`` configs, or the time budget."""
     return "T" if k is None else str(k)
+
+
+def trajectory_ks(planned: int, ks: Iterable[int] = TRAJECTORY_KS) -> list[int]:
+    """The config counts of the tuning trajectory of a method that runs ``planned`` configs.
+
+    The counts of ``ks`` below ``planned``, then ``planned``. Empty for a method with one config: its
+    trajectory is its default.
+    """
+    return [] if planned < 2 else sorted({k for k in ks if 1 < k < planned} | {planned})
 
 
 def entry_name(method: str, variant: str, view: str = "") -> str:

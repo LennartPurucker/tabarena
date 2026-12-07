@@ -39,6 +39,9 @@ UNSUPPORTED = "unsupported_input"
 VIEWS = ("headline", "common_support", "eligible")
 PER_1K = {"time_train_s": ("time_train_s_per_1k", "n_train"), "time_infer_s": ("time_infer_s_per_1k", "n_test")}
 """Per time column of a result: the column of its seconds per 1,000 rows, and the row count it is divided by."""
+TOTAL = ("time_total_s", "time_total_s_per_1k")
+"""The time to fit and to predict of a cell, as seconds and as the sum of the two columns per 1,000 rows. The
+total is taken per cell, so its median over datasets is the median of totals and no sum of two medians."""
 
 
 @dataclass(frozen=True)
@@ -230,8 +233,8 @@ class Evaluation:
 
     Attributes:
         results: One row per entry and cell (:func:`impute`), of the methods that are not incomplete, with the
-            seconds per 1,000 rows (:data:`PER_1K`) when the cells state the rows of a split. A partial
-            method has no row on a dataset it lacks.
+            seconds per 1,000 rows (:data:`PER_1K`) when the cells state the rows of a split, and the total of
+            fit and predict (:data:`TOTAL`). A partial method has no row on a dataset it lacks.
         entries: One row per entry: ``method``, ``base_method``, ``kind`` (``model`` or ``system``), ``tags``
             (the elements of its runs that are not the default ones, as one text), ``state``, ``cells``,
             ``imputed`` (cells), ``imputed_share``, ``unimputable`` (cells no reference has), ``partial`` (its
@@ -362,6 +365,7 @@ class Evaluation:
             anchor = first[0]
             elo.update(calibration_framework=anchor, calibration_elo=self.settings.anchor_elo)
         times = [name for seconds, (per_1k, _) in PER_1K.items() for name in (seconds, per_1k) if name in rows]
+        times += [name for name in TOTAL if name in rows]
         evaluator = BenchmarkEvaluator(
             method_col="method", task_col="dataset", seed_column="fold", columns_to_agg_extra=times
         )
@@ -505,6 +509,8 @@ def evaluate(
         at = pd.MultiIndex.from_frame(results[CELL])
         for seconds, (per_1k, count) in PER_1K.items():
             results[per_1k] = results[seconds].to_numpy() / counts[count].reindex(at).to_numpy() * 1000.0
+        results[TOTAL[1]] = sum(results[per_1k] for per_1k, _ in PER_1K.values())
+    results[TOTAL[0]] = sum(results[seconds] for seconds in PER_1K)
     lacked = [(name, dataset) for name in done for dataset in states[name].lacks]
     if lacked:  # a partial method has no value on a dataset it lacks, and none is imputed
         at = pd.MultiIndex.from_frame(results[["base_method", "dataset"]])

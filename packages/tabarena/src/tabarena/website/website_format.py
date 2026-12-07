@@ -225,6 +225,19 @@ def system_display_names(method_metadata_info: pd.DataFrame | None) -> frozenset
 SYSTEM_SHADE_TAGS: tuple[str, ...] = ("with-llm",)
 
 
+PARTIAL_TAG = re.compile(r"\[(\d+) OF (\d+) DATASETS\]")
+"""The tag in the name of a website row that was computed on a part of the datasets of its table."""
+
+
+def partial_tag(n_datasets: int, of: int) -> str:
+    """The tag that ends the name of a website row computed on ``n_datasets`` of the ``of`` datasets of its table.
+
+    A table has such a row for a method that ran on fewer datasets than the others. The row is ranked against
+    the others on the datasets it has, so its numbers are not on the datasets of the rows around it.
+    """
+    return f"[{n_datasets} OF {of} DATASETS]"
+
+
 def system_shade(tags: Iterable[str] | str | None) -> str | None:
     """The tag that shades a system's color, or None when it keeps the plain System color.
 

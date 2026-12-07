@@ -203,7 +203,7 @@ def website_rows(
 
     Returns:
         The board with the entry as ``entry``, and next to its numbers ``method`` (the name of the row),
-        ``model`` (the display name of its method), ``variant`` (``default``, ``tuned`` or
+        ``base_method``, ``model`` (the display name of its method), ``variant`` (``default``, ``tuned`` or
         ``tuned_ensemble``), ``Type``, ``TypeName``, ``Verified``, ``MethodClass``, the other facts, and the
         median seconds per 1,000 rows under the names of a website table.
     """
@@ -230,6 +230,7 @@ def website_rows(
             f"{shown} ({VARIANTS[variant]})" if tuning is not None else entry.replace(name, shown, 1)
             for entry, name, shown, variant in zip(rows.entry, base, held.display_name, variants, strict=True)
         ],
+        "base_method": base.to_numpy(),
         "model": held.display_name.to_numpy(),
         "variant": variants,
         "Type": [model_type_emoji[family] for family in families],
@@ -252,7 +253,7 @@ def _website(
     options: Mapping[str, Any],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The rows (:func:`website_rows`) and the table (:func:`website_leaderboard`) of one view."""
-    from tabarena.website.website_format import format_columns
+    from tabarena.website.website_format import format_columns, partial_tag
 
     if not options.get("include_elo", True):
         raise ValueError("a website table has the Elo of its entries: do not pass include_elo=False.")
@@ -263,8 +264,14 @@ def _website(
         options["entries"] = sorted(shown if named is None else shown & set(named))
     board = evaluation.leaderboard(view, **options)
     rows = website_rows(evaluation, board, verified=verified, facts=facts, tuning=tuning)
-    table = format_columns(rows, include_type=include_type, include_imputed_in_name=True)
-    table.attrs["n_datasets"] = int(board.n_datasets[~board.partial].max()) if (~board.partial).any() else 0
+    n_datasets = int(board.n_datasets[~board.partial].max()) if (~board.partial).any() else 0
+    of = n_datasets or int(board.n_datasets.max())
+    named = [
+        f"{name} {partial_tag(int(n), of)}" if partial else name
+        for name, partial, n in zip(rows.method, rows.partial, rows.n_datasets, strict=True)
+    ]
+    table = format_columns(rows.assign(method=named), include_type=include_type, include_imputed_in_name=True)
+    table.attrs["n_datasets"] = n_datasets
     return rows, table
 
 
@@ -283,7 +290,9 @@ def website_leaderboard(
     The name of a row is the name of its entry with the display name of its method, such as
     ``RealMLP (tuned@25 + ensemble)``, or ``RealMLP (tuned + ensembled)`` in a table of one tuning view. A row is
     a system when the board says so, which holds for a config-system too. The row of a partial method has the
-    numbers of the board it was computed on (:meth:`Evaluation.leaderboard`).
+    numbers of the board it was computed on (:meth:`Evaluation.leaderboard`), and its name ends with the
+    datasets of that board (:func:`tabarena.website.website_format.partial_tag`), which the table page shows
+    as a mark.
 
     Args:
         evaluation: The evaluation.
@@ -394,6 +403,7 @@ def write_website_grid(
     min_datasets: int = 1,
     tuning: str | None = None,
     pages: bool | None = None,
+    trajectories: Evaluation | None = None,
     **options: Any,
 ) -> dict[Path, int]:
     """Write the leaderboard of every entrant pool and every cell of a grid, as the leaderboard Space reads them.
@@ -407,7 +417,10 @@ def write_website_grid(
 
     With ``pages`` the folder also gets ``pages.sqlite``: the pages the Space embeds for every table
     (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.website_pages`), each under the folder of its table
-    and titled with its cell, packed into one file (:mod:`tabarena.website.page_pack`).
+    and titled with its cell, packed into one file (:mod:`tabarena.website.page_pack`). The unfiltered cell of a
+    pool also gets the per-dataset browser, which filters the datasets itself. With ``trajectories`` every table
+    gets the page of the tuning trajectories of its methods, and the browser the trajectory of a method on each
+    dataset.
 
     A table that cannot be computed does not stop the others. The folder is written without it, and the error
     is raised after the last table.
@@ -426,6 +439,9 @@ def write_website_grid(
         tuning: The tuning view of every table (:func:`website_leaderboard`); every entry when ``None``.
         pages: Whether the pages are written. They know three variants of a method, so they need a tuning
             view: ``None`` writes them when ``tuning`` is given.
+        trajectories: The evaluation of the tuning trajectories of the same methods
+            (:meth:`TabArenaV0pt2Context.evaluate` with ``ks``). One board over every point is computed per
+            table, without a bootstrap.
         **options: Passed to :meth:`Evaluation.leaderboard`. ``entries`` keeps the named entries of every pool.
 
     Returns:
@@ -435,7 +451,7 @@ def write_website_grid(
         ValueError: Pages are asked for without a tuning view.
         RuntimeError: Tables could not be computed; the message names them, and the first error is its cause.
     """
-    from tabarena.contexts.tabarena_v0pt2.website_pages import website_pages
+    from tabarena.contexts.tabarena_v0pt2 import website_pages as built
     from tabarena.website.page_pack import PAGES_FILE, chunk_pages, write_page_pack
     from tabarena.website.process_artifacts_to_website import write_n_datasets_index
 
@@ -476,9 +492,24 @@ def write_website_grid(
                     tuning=tuning,
                     options={**options, "entries": list(names)},
                 )
+                whole = [
+                    cell
+                    for cell in cells
+                    if all(axes[axis][key] is None for axis, key in zip(axes, cell, strict=False))
+                ]
+                points = curves = None
+                if pages and trajectories is not None:
+                    points, curves = _trajectories(trajectories, rows, datasets, facts, view, curves=bool(whole))
                 for cell in cells:
                     label = " · ".join(name for name in cell if name != "all") or "all"
-                    of_table = website_pages(rows, table, results, label=label) if pages else {}
+                    of_table = built.website_pages(rows, table, results, label=label) if pages else {}
+                    if points is not None:
+                        of_table[built.TRAJECTORY_PAGE] = built.trajectory_page(points, table, label=label)
+                    if pages and cell in whole:
+                        of_table[built.PER_DATASET_PAGE] = built.per_dataset_page(
+                            rows, table, results, evaluated, trajectories=curves, label=label
+                        )
+                    of_table = {name: page for name, page in of_table.items() if page is not None}
                     for pool in pools:
                         path = Path(f"entrants_{pool}") / cell_path(cell, axes)
                         write_website_leaderboard(table, folder / path)
@@ -502,6 +533,31 @@ def write_website_grid(
             f"tables are written into {folder}.\n{lines}"
         ) from next(iter(failed.values()))
     return counts
+
+
+def _trajectories(
+    trajectories: Evaluation,
+    rows: pd.DataFrame,
+    datasets: Iterable[str],
+    facts: pd.DataFrame,
+    view: str,
+    *,
+    curves: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """The trajectory points of the methods of some rows on some datasets, and their trajectory on each dataset.
+
+    The points are those of :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.trajectory_points` and the
+    second frame, computed with ``curves``, the one of
+    :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.per_dataset_trajectories`.
+    """
+    from tabarena.contexts.tabarena_v0pt2 import website_pages as built
+
+    held = built.trajectory_entries(trajectories)
+    names = held.entry[held.base_method.isin(set(rows.base_method))]
+    on_cell = trajectories.on(datasets)
+    points = built.trajectory_points(on_cell, facts=facts, view=view, entries=names)
+    by_dataset = built.per_dataset_trajectories(on_cell, facts=facts, view=view, entries=names) if curves else None
+    return points, by_dataset
 
 
 def _view_options(options: Mapping[str, Any]) -> dict[str, Any]:

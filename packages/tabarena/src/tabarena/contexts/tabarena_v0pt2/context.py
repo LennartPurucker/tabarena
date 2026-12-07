@@ -126,6 +126,7 @@ class TabArenaV0pt2Context:
         upload: str | None = None,
         workers: int = 1,
         seed_replicate: int = 0,
+        ks: Sequence[int] | None = None,
     ) -> pd.DataFrame:
         """The board entries of a method from its stored records, one row per entry and outer split.
 
@@ -149,6 +150,11 @@ class TabArenaV0pt2Context:
                 run side by side. The entries do not depend on the number.
             seed_replicate: The seed replicate whose records make the entries: 0 on the board, another one in
                 the store of a seed study.
+            ks: The entries of a tuning trajectory in place of those of the board: the default, and tuned@k
+                with its ensemble for the counts of ``ks`` below the count the method runs and for that count
+                (:func:`tabarena.contexts.tabarena_v0pt2.tuning.trajectory_ks`). No entry is under the time
+                budget. Every count mixes its own ensemble, so the time to compute the entries grows with
+                the number of counts.
 
         Returns:
             The columns of :data:`tabarena.contexts.tabarena_v0pt2.tuning.COLUMNS`. Datasets without a record
@@ -157,21 +163,23 @@ class TabArenaV0pt2Context:
         """
         import pandas as pd
 
-        from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner
+        from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, trajectory_ks
         from tabarena.method import method_entry
         from tabarena.store import RecordSource
 
         planned, specs, entry = self.configs_of(method), self.specs(), method_entry(method)
+        counts = [planned] if ks is None else trajectory_ks(planned, ks) or [planned]
         how = {"kind": entry.board_kind, "default": entry.default_pipeline}
         ran = set(store.records(method, upload=upload, governs=True, seed_replicate=seed_replicate).dataset)
 
         def of(spec: TaskSpec) -> list[pd.DataFrame]:
             source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
             tuner = Tuner(source, specs, planned=planned, seed_replicate=seed_replicate, **how)
-            found = [tuner.entries(k=planned)]
+            found = [tuner.entries(k=k) for k in counts]
+            found = [found[0], *(frame[frame.variant != "default"] for frame in found[1:])]
             if entry.config_system:
-                return [found[0][found[0].variant == "tuned_ensemble"]]
-            if planned > 1:
+                return [frame[frame.variant == "tuned_ensemble"] for frame in found]
+            if ks is None and planned > 1:
                 by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
                 found.append(by_time[by_time.variant != "default"])
             return found
@@ -291,6 +299,7 @@ class TabArenaV0pt2Context:
         subset: str | Subset = "full",
         settings: EvaluationSettings | None = None,
         workers: int = 1,
+        ks: Sequence[int] | None = None,
     ) -> Evaluation:
         """The evaluation of some methods on a subset, from their stored records.
 
@@ -306,6 +315,11 @@ class TabArenaV0pt2Context:
             subset: A subset of the arena.
             settings: The reference entries and the thresholds; the working values when ``None``.
             workers: The datasets of a method whose entries are computed at one time (:meth:`entries`).
+            ks: Evaluate the tuning trajectories in place of the board: the entries of every method over these
+                config counts (:meth:`entries`), such as
+                :data:`~tabarena.contexts.tabarena_v0pt2.tuning.TRAJECTORY_KS`. :meth:`write_website_grid`
+                takes such an evaluation as ``trajectories`` and writes the trajectory pages of it. Its
+                entries are no website table: a method has tuned entries of several counts.
         """
         import pandas as pd
 
@@ -315,7 +329,7 @@ class TabArenaV0pt2Context:
         states = {method: self.state(store, method, subset=subset) for method in methods}
         cells = self.cells(subset)
         frames = [
-            self.entries(store, method, subset=subset, workers=workers)
+            self.entries(store, method, subset=subset, workers=workers, ks=ks)
             for method, state in states.items()
             if state.state != "incomplete"
         ]
@@ -355,7 +369,8 @@ class TabArenaV0pt2Context:
         The datasets of a filter come from the catalog of the release, and whether results are verified from
         the pointers in ``store``, as for :meth:`website_leaderboard`. The tables are of the tuning view over
         the configs of a method unless ``tuning`` names the other, and the pages the Space embeds are written
-        next to them into ``pages.sqlite``.
+        next to them into ``pages.sqlite``. The trajectory pages are written with ``trajectories``, the
+        evaluation of the same methods over config counts (:meth:`evaluate` with ``ks``).
 
         Args:
             store: The result store the evaluation was read from.
