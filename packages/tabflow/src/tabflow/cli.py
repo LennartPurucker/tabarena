@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -148,6 +149,15 @@ def _certify_arguments(args: argparse.Namespace) -> list[str]:
     return out
 
 
+def _run_certify(argv: list[str]) -> int:
+    """Run ``python -m tabarena.certify`` in a process of its own and return its exit code.
+
+    Its entry point starts again without the thread-pool variables of the shell, which SkyPilot sets to one
+    thread for a job's commands, so the checks measure what an item does.
+    """
+    return subprocess.run([sys.executable, "-P", "-m", "tabarena.certify", *argv], check=False).returncode  # noqa: S603
+
+
 def _certify(args: argparse.Namespace) -> int:
     """Certify methods on this machine or on one a backend starts, and keep the certificates in the run store.
 
@@ -173,12 +183,10 @@ def _certify(args: argparse.Namespace) -> int:
     if not args.method:
         raise SystemExit("tabflow certify: name a --method, or --collect the certificates of the store.")
     if args.backend == "local":
-        from tabarena.certify.cli import main as certify
-
         code = 0
         for method in args.method:
             out = ["--out", str(args.out)] if args.out else []
-            code = max(code, certify([method, *_certify_arguments(args), *out]))
+            code = max(code, _run_certify([method, *_certify_arguments(args), *out]))
             for path in sorted((certificates_folder(args.out) / method).glob("*.json")):
                 store.storage.put(path, f"{CERTIFICATES}/{method}/{path.name}")
         return code

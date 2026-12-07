@@ -137,7 +137,7 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
 
 def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tmp_path, monkeypatch, capsys):
     """What a machine of a backend runs, and what the maintainer runs afterwards on the machine that plans."""
-    import tabarena.certify.cli as certify_cli
+    import tabflow.cli as flow_cli
 
     asked = []
 
@@ -147,7 +147,7 @@ def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tm
         write_certificate(new_certificate(argv[0], (0,), modules={}, packages={}, results=[gate]), argv[-1])
         return 0
 
-    monkeypatch.setattr(certify_cli, "main", certify)
+    monkeypatch.setattr(flow_cli, "_run_certify", certify)
     store, machine, home = tmp_path / "run", tmp_path / "on_the_machine", tmp_path / "at_home"
     made = ["certify", "--store", str(store), "--method", "LightGBM", "--method", "TabICLv2", "--only", "weights"]
     assert main([*made, "--out", str(machine)]) == 0
