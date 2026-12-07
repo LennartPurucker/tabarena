@@ -199,8 +199,11 @@ def test_default_validation_follows_the_regime():
     assert (blocked.kind, blocked.n_folds, blocked.repeats) == ("blocked", 8, 1)
     forward = DefaultValidation(temporal="forward")(temporal, seed=1)
     assert (forward.kind, forward.n_folds) == ("forward", 3)
-    no_gap = DefaultValidation(gap=False)(temporal, seed=1)
-    assert sum(len(f.fit) for f in no_gap.folds) > sum(len(f.fit) for f in blocked.folds)
+    # The default leaves no gap around a validation block, as BeyondArena's blocked folds; the gap is an ablation.
+    assert all(len(fold.fit) + len(fold.validate) == 900 for fold in blocked.folds)
+    with_gap = DefaultValidation(gap=True)(temporal, seed=1)
+    check_inner_splits(with_gap, temporal)
+    assert sum(len(f.fit) for f in with_gap.folds) < sum(len(f.fit) for f in blocked.folds)
 
 
 def test_tiny_rule():
@@ -257,7 +260,8 @@ def test_kfold_holdout_model_oof_and_no_validation():
     newest = Holdout(fraction=0.2)(temporal, seed=1)
     time = temporal.time.to_numpy()
     assert time[newest.folds[0].validate].max() == time.max()
-    assert time[newest.folds[0].fit].max() < time[newest.folds[0].validate].min() - 1
+    # The fit rows end one step before the validated ones: a holdout leaves no gap, as the default folds.
+    assert time[newest.folds[0].fit].max() == time[newest.folds[0].validate].min() - 1
     assert NoValidation()(iid, seed=1) is None
     assert ModelOOF()(iid, seed=1).kind == "model_oof"
     assert ModelOOF()(grouped, seed=1).kind == "kfold"
@@ -282,20 +286,25 @@ def test_a_gap_that_leaves_no_row_to_fit_on_is_dropped_and_the_folds_say_so():
     with pytest.raises(NoFitRowsError, match="leaves no row to fit on"):
         blocked_folds(train, k=8, gap=600, keep_apart=None)
 
+    for splitter in (DefaultValidation(gap=True), DefaultValidation(gap=True, temporal="forward")):
+        splits = splitter(train, seed=1)
+        check_inner_splits(splits, train)
+        assert splits.rules == (GAP_DROPPED,), splitter
+    # The splitters that keep no gap drop none: the default, a holdout and folds by number.
     for splitter in (DefaultValidation(), DefaultValidation(temporal="forward"), Holdout(0.2), KFold(4)):
         splits = splitter(train, seed=1)
         check_inner_splits(splits, train)
-        assert splits.rules == (GAP_DROPPED,), type(splitter).__name__
-    blocked = DefaultValidation()(train, seed=1)
-    without = DefaultValidation(gap=False)(train, seed=1)
-    assert without.rules == (), "a splitter that was told to leave the gap out dropped nothing"
+        assert splits.rules == (), type(splitter).__name__
+    blocked = DefaultValidation(gap=True)(train, seed=1)
+    without = DefaultValidation()(train, seed=1)
     assert all(np.array_equal(a.fit, b.fit) for a, b in zip(blocked.folds, without.folds, strict=True))
-    assert DefaultValidation(stop_fraction=0.1)(train, seed=1).rules == (GAP_DROPPED,)
+    assert DefaultValidation(gap=True, stop_fraction=0.1)(train, seed=1).rules == (GAP_DROPPED,)
 
     fits = toy_train(900, time="datetime", gap=2, gap_unit="hours", outer={"n_repeats": 3, "test_fraction": 0.1})
-    assert DefaultValidation()(fits, seed=1).rules == (), "a gap that leaves rows to fit on is kept"
+    assert DefaultValidation(gap=True)(fits, seed=1).rules == (), "a gap that leaves rows to fit on is kept"
     tiny = toy_train(300, time="datetime", gap=300, gap_unit="hours")
-    assert DefaultValidation()(tiny, seed=1).rules == (TINY, GAP_DROPPED)
+    assert DefaultValidation(gap=True)(tiny, seed=1).rules == (TINY, GAP_DROPPED)
+    assert DefaultValidation()(tiny, seed=1).rules == (TINY,)
 
 
 def test_a_gap_that_leaves_a_fold_a_sliver_of_its_rows_or_costs_a_window_is_dropped():
@@ -304,16 +313,20 @@ def test_a_gap_that_leaves_a_fold_a_sliver_of_its_rows_or_costs_a_window_is_drop
     sliver = toy_train(600, time="datetime", gap=88, gap_unit="hours", outer=outer)
     smallest = min(len(fold.fit) for fold in blocked_folds(sliver, k=8, gap=88, keep_apart=None).folds)
     assert 0 < smallest < GAP_MIN_FIT_SHARE * 525
-    assert DefaultValidation()(sliver, seed=1).rules == (GAP_DROPPED,)
+    assert DefaultValidation(gap=True)(sliver, seed=1).rules == (GAP_DROPPED,)
     kept = toy_train(600, time="datetime", gap=40, gap_unit="hours", outer=outer)
-    assert DefaultValidation()(kept, seed=1).rules == (), "a gap that takes a part of the rows of a fold is kept"
+    with_gap = DefaultValidation(gap=True)(kept, seed=1)
+    assert with_gap.rules == (), "a gap that takes a part of the rows of a fold is kept"
+    assert min(len(fold.fit) for fold in with_gap.folds) < 525
 
     # With a gap of 179 hours the two older windows of three have no row to fit on.
     lost = toy_train(600, time="datetime", gap=179, gap_unit="hours", outer=outer)
     assert len(forward_windows(lost, n=3, test_fraction=0.1, gap=179, keep_apart=None).folds) == 1
-    forward = DefaultValidation(temporal="forward")(lost, seed=1)
+    forward = DefaultValidation(gap=True, temporal="forward")(lost, seed=1)
     check_inner_splits(forward, lost)
     assert (forward.rules, forward.n_folds) == ((GAP_DROPPED,), 3)
+    plain = DefaultValidation(temporal="forward")(lost, seed=1)
+    assert (plain.rules, plain.n_folds) == ((), 3)
 
     small = toy_train(300, time="datetime", outer=outer)
     assert DefaultValidation(temporal="forward")(small, seed=1).rules == (), "forward windows have no tiny rule"
