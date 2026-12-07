@@ -13,7 +13,9 @@ tabflow triage   --store RUN --worklists triage/
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -128,6 +130,95 @@ def _launch(args: argparse.Namespace) -> int:
     folder = args.folder or f"tabflow_launches/{launch.name}"
     for command in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(command))
+    return 0
+
+
+CERTIFICATES = "certificates"
+"""The folder of a run store that holds the certificates made for it: ``certificates/<method>/<key>.json``."""
+
+
+def _certify_arguments(args: argparse.Namespace) -> list[str]:
+    """The arguments of ``tabarena.certify`` that every method of the command shares."""
+    out = ["--tier", args.tier, "--config", str(args.config)]
+    for flag, value in (("--task", args.task), ("--release", args.release), ("--task-path", args.task_path)):
+        if value:
+            out += [flag, str(value)]
+    if args.only:
+        out += ["--only", *args.only]
+    return out
+
+
+def _certify(args: argparse.Namespace) -> int:
+    """Certify methods on this machine or on one a backend starts, and keep the certificates in the run store.
+
+    A certificate holds for the code and the locked environment it was made with, wherever it was made. On a
+    backend the machine runs this command with ``--backend local``: with ``--ship`` in the environment this one
+    ships, so the certificate holds here too. ``--collect`` copies the certificates of the store into the folder
+    a plan reads them from.
+    """
+    from tabarena.certify.certificate import Certificate, certificates_folder, write_certificate
+
+    store = RunStore.open(args.store)
+    if args.collect:
+        found = sorted(key for key in store.storage.list(f"{CERTIFICATES}/") if key.endswith(".json"))
+        for key in found:
+            certificate = Certificate.model_validate_json(store.storage.read(key))
+            path = write_certificate(certificate, args.out)  # merged with the tiers a local certificate holds
+            stale = certificate.stale()
+            holds = "holds for the installed code" if not stale else f"stale here: {', '.join(stale[:6])}"
+            print(f"{certificate.method}: {path} ({', '.join(certificate.tiers())}; {holds})")
+        if not found:
+            print(f"no certificate in {args.store}")
+        return 0
+    if not args.method:
+        raise SystemExit("tabflow certify: name a --method, or --collect the certificates of the store.")
+    if args.backend == "local":
+        from tabarena.certify.cli import main as certify
+
+        code = 0
+        for method in args.method:
+            out = ["--out", str(args.out)] if args.out else []
+            code = max(code, certify([method, *_certify_arguments(args), *out]))
+            for path in sorted((certificates_folder(args.out) / method).glob("*.json")):
+                store.storage.put(path, f"{CERTIFICATES}/{method}/{path.name}")
+        return code
+
+    from tabflow.backends import Launch, submit
+
+    setup, python, shipped = (Path(args.setup_file).read_text() if args.setup_file else ""), sys.executable, {}
+    if args.ship:
+        from tabflow.ship import REMOTE_PYTHON, REMOTE_ROOT, ship
+
+        sent = ship(store.storage)
+        print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
+        python, shipped = REMOTE_PYTHON, {"workdir": REMOTE_ROOT}
+        setup = sent.setup(args.store) + setup
+    command = [python, "-P", "-m", "tabflow", "certify", "--store", args.store, "--backend", "local"]
+    for method in args.method:
+        command += ["--method", method]
+    launch = Launch(
+        store=args.store,
+        mirror=None,
+        backend=args.backend,
+        workers=1,
+        cpus=args.cpus,
+        memory_gb=args.memory_gb,
+        gpus=args.gpus,
+        hours=args.hours,
+        preemptible=not args.on_demand,
+        methods=tuple(args.method),
+        instance_type=args.instance_type,
+        setup=setup,
+        options=tuple(args.sbatch or ()),
+        python=python,
+        command=" ".join(shlex.quote(part) for part in [*command, *_certify_arguments(args)]),
+        name=time.strftime("certify-%Y%m%d-%H%M%S"),
+        **shipped,
+    )
+    folder = args.folder or f"tabflow_launches/{launch.name}"
+    for started in submit(launch, store, folder, dry_run=args.dry_run):
+        print(("would run: " if args.dry_run else "ran: ") + " ".join(started))
+    print(f"when the job is done: tabflow certify --store {args.store} --collect")
     return 0
 
 
@@ -266,6 +357,33 @@ def parser() -> argparse.ArgumentParser:
         "The files are written with --dry-run too, because the task file names them",
     )
     sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line, such as --partition=cpu")
+    sub.add_argument("--folder", help="where the launch's files and logs go")
+    sub.add_argument("--dry-run", action="store_true", help="write the files and print the commands")
+
+    sub = command(
+        "certify",
+        _certify,
+        "Certify methods here or on a machine of a backend; the certificates are kept in the run store.",
+    )
+    sub.add_argument("--method", action="append", help="a registry name; repeat for more")
+    sub.add_argument("--tier", choices=("fast", "large"), default="fast")
+    sub.add_argument("--config", type=int, default=0, help="the config the checks run")
+    sub.add_argument("--only", nargs="+", help="names of the checks to run")
+    sub.add_argument("--task", help="large tier: a dataset of --release")
+    sub.add_argument("--release", help="large tier: the release of --task")
+    sub.add_argument("--task-path", help="large tier: a task folder on the machine that certifies")
+    sub.add_argument("--out", help="the local folder of certificates; the one a plan reads when absent")
+    sub.add_argument("--collect", action="store_true", help="copy the certificates of the store into --out")
+    sub.add_argument("--backend", choices=("local", "slurm", "skypilot"), default="local")
+    sub.add_argument("--cpus", type=int, default=16, help="virtual CPUs of the machine")
+    sub.add_argument("--memory-gb", type=int, default=64)
+    sub.add_argument("--gpus", type=int, default=0)
+    sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
+    sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
+    sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
+    sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
+    sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")
     sub.add_argument("--folder", help="where the launch's files and logs go")
     sub.add_argument("--dry-run", action="store_true", help="write the files and print the commands")
 

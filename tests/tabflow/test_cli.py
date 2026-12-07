@@ -11,7 +11,7 @@ import yaml
 from tabflow.cli import main, parser
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
-from tabarena.certify.certificate import ENV_CERTIFICATES
+from tabarena.certify.certificate import ENV_CERTIFICATES, gate_names
 from tabarena.run import run_item
 from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
@@ -19,9 +19,9 @@ from tests.tabarena.store.helpers import RELEASE, register_toys, release
 
 
 def _certify(method: str) -> str:
-    """Write a certificate of ``method`` with one passing gate into the environment's folder; its key."""
-    gate = CheckResult(name="ignores_test_labels", kind="gate", tier="fast", status="pass")
-    certificate = new_certificate(method, (0,), modules={}, packages={}, results=[gate])
+    """Write a certificate of ``method`` with every fast gate passing into the environment's folder; its key."""
+    gates = [CheckResult(name=name, kind="gate", tier="fast", status="pass") for name in gate_names("fast")]
+    certificate = new_certificate(method, (0,), modules={}, packages={}, results=gates)
     write_certificate(certificate)
     return certificate.key
 
@@ -133,3 +133,55 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
     assert main([*triage, "--rerun-store", str(flow.tmp / "rerun")]) == 0
     rerun = RunStore.open(flow.tmp / "rerun").batch()
     assert ([item.certificate for item in rerun.items], rerun.uncertified) == ([key], {})
+
+
+def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tmp_path, monkeypatch, capsys):
+    """What a machine of a backend runs, and what the maintainer runs afterwards on the machine that plans."""
+    import tabarena.certify.cli as certify_cli
+
+    asked = []
+
+    def certify(argv: list[str]) -> int:  # stands in for the checks: one passing gate, written where it is told
+        asked.append(argv)
+        gate = CheckResult(name="ignores_test_labels", kind="gate", tier="fast", status="pass")
+        write_certificate(new_certificate(argv[0], (0,), modules={}, packages={}, results=[gate]), argv[-1])
+        return 0
+
+    monkeypatch.setattr(certify_cli, "main", certify)
+    store, machine, home = tmp_path / "run", tmp_path / "on_the_machine", tmp_path / "at_home"
+    made = ["certify", "--store", str(store), "--method", "LightGBM", "--method", "TabICLv2", "--only", "weights"]
+    assert main([*made, "--out", str(machine)]) == 0
+    assert [call[:6] for call in asked] == [
+        [name, "--tier", "fast", "--config", "0", "--only"] for name in ("LightGBM", "TabICLv2")
+    ]
+    kept = sorted(path.relative_to(store).parts[:2] for path in (store / "certificates").rglob("*.json"))
+    assert kept == [("certificates", "LightGBM"), ("certificates", "TabICLv2")]
+
+    capsys.readouterr()
+    assert main(["certify", "--store", str(store), "--collect", "--out", str(home)]) == 0
+    printed = capsys.readouterr().out
+    assert sorted(path.parent.name for path in home.rglob("*.json")) == ["LightGBM", "TabICLv2"]
+    assert printed.count("holds for the installed code") == 2  # the same code and lock made them
+    with pytest.raises(SystemExit, match="--method"):
+        main(["certify", "--store", str(store)])
+
+
+def test_certify_on_a_backend_is_one_job_that_runs_the_same_command_there(tmp_path, capsys):
+    store = tmp_path / "run"
+    args = ["certify", "--store", str(store), "--method", "TabICLv2", "--tier", "large", "--task-path", "/data/task"]
+    sky = ["--backend", "skypilot", "--gpus", "1", "--on-demand", "--dry-run", "--folder", str(tmp_path / "launch")]
+    assert main([*args, *sky]) == 0
+    (task_file,) = (tmp_path / "launch").glob("certify-*.yaml")
+    task = yaml.safe_load(task_file.read_text())
+    assert task["resources"] == {"use_spot": False, "accelerators": {"L4": 1}, "cpus": "16+", "memory": "64+"}
+    assert (
+        task["run"]
+        .strip()
+        .endswith(
+            f"-P -m tabflow certify --store {store} --backend local --method TabICLv2 --tier large --config 0 "
+            "--task-path /data/task"
+        )
+    )
+    printed = capsys.readouterr().out
+    assert "would run: sky jobs launch" in printed and "--collect" in printed
+    assert not (store / "launches").exists()  # a dry run starts nothing and records nothing

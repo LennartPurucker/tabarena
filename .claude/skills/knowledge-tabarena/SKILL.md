@@ -155,6 +155,8 @@ name that is gone.
 | R-CERT-4 | Gates fail a certificate. Properties are recorded and never block. | `tabarena/certify/checks.py::CHECKS` |
 | R-CERT-5 | Comparisons are held against the method's own run-to-run noise, never against a hash of a fitted model. | `tabarena/certify/probe.py::moved` |
 | R-CERT-6 | The `pinned_files` gate fails a method that reads a Hub file of a repository or commit it does not declare, or through a branch name of a repository it does not declare. The note names the declaration that is missing. | `tabarena/certify/checks.py::pinned_files` |
+| R-CERT-7 | A certificate lets a method be scheduled only when it holds every gate of the tier and none is failing. A run of some checks (`--only`) writes results and passes no tier. | `tabarena/certify/certificate.py::valid_certificate` |
+| R-CERT-8 | Certify runs on no schedule. `tabflow certify` runs it here or on a machine a backend starts, keeps the certificates in the run store, and `--collect` copies them to where a plan reads them. | `tabflow/cli.py::_certify` |
 
 ### Storage
 

@@ -60,7 +60,13 @@ class Launch:
     folder it was built in, and names its interpreter and its mirror from there."""
     options: tuple[str, ...] = ()
     """SLURM: more ``#SBATCH`` lines, such as ``--partition=...``."""
+    command: str | None = None
+    """What each machine runs in place of a worker, as a shell command: certify of a method, for one."""
     name: str = field(default_factory=lambda: time.strftime("tabflow-%Y%m%d-%H%M%S"))
+
+    def run_command(self, rank: str = "0") -> str:
+        """What one machine of the launch runs: its ``command``, or a worker of the run store."""
+        return self.command if self.command is not None else self.worker_command(rank)
 
     def worker_command(self, rank: str = "0") -> str:
         """The shell command of one worker; ``rank`` may be a shell expression."""
@@ -108,7 +114,7 @@ def render_slurm(launch: Launch, logs: str | Path) -> str:
     lines += ["set -euo pipefail", *([launch.setup] if launch.setup else [])]
     # The worker runs in the background of the batch shell, which gets the signal and passes it on.
     lines += [
-        f"{launch.worker_command('$SLURM_ARRAY_TASK_ID')} &",
+        f"{launch.run_command('$SLURM_ARRAY_TASK_ID')} &",
         "worker=$!",
         'trap "kill -TERM $worker" TERM',
         "code=0",
@@ -133,7 +139,7 @@ def render_skypilot(launch: Launch) -> str:
         "resources": resources,
         "setup": launch.setup or "true",
         "run": (f'cd "{launch.workdir}"\n' if launch.workdir else "")
-        + launch.worker_command("${SKYPILOT_JOB_RANK:-0}")
+        + launch.run_command("${SKYPILOT_JOB_RANK:-0}")
         + "\n",
     }
     return yaml.safe_dump(task, sort_keys=False, width=1_000)
@@ -152,7 +158,7 @@ def commands(launch: Launch, folder: str | Path) -> list[list[str]]:
         task = folder / f"{launch.name}.yaml"
         task.write_text(render_skypilot(launch))
         return [["sky", "jobs", "launch", "-y", "-d", "-n", launch.name, "--num-jobs", str(launch.workers), str(task)]]
-    return [["bash", "-c", launch.worker_command(str(rank))] for rank in range(launch.workers)]
+    return [["bash", "-c", launch.run_command(str(rank))] for rank in range(launch.workers)]
 
 
 def submit(

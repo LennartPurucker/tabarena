@@ -7,6 +7,7 @@ import dataclasses
 import pytest
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
+from tabarena.certify.certificate import gate_names
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, CertificateError, Subset
 from tabarena.method import MethodEntry, register_method
@@ -16,9 +17,12 @@ from tests.tabarena.store.helpers import RELEASE, register_toys, release
 
 
 def _certify(folder, method: str, *, status: str = "pass", tier: str = "fast") -> str:
-    """Write a certificate of ``method`` with one gate and return its key."""
-    gate = CheckResult(name="ignores_test_labels", kind="gate", tier=tier, status=status)
-    certificate = new_certificate(method, (0,), modules={}, packages={}, results=[gate])
+    """Write a certificate of ``method`` with every gate of ``tier``, the first with ``status``; its key."""
+    names = gate_names(tier)
+    gates = [
+        CheckResult(name=name, kind="gate", tier=tier, status=status if name == names[0] else "pass") for name in names
+    ]
+    certificate = new_certificate(method, (0,), modules={}, packages={}, results=gates)
     write_certificate(certificate, folder)
     return certificate.key
 

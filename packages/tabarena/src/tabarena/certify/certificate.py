@@ -142,8 +142,17 @@ class Certificate(BaseModel):
         return [name for name, status in self.gates(tier).items() if status not in PASSING]
 
     def passed(self, tier: str = "fast") -> bool:
-        """Whether the gates of a tier were run and none is failing."""
+        """Whether the gates of a tier that were run pass: at least one ran and none is failing."""
         return bool(self.gates(tier)) and not self.failing(tier)
+
+    def missing(self, tier: str = "fast") -> list[str]:
+        """The gates of a tier the certificate has no result of, as after a run of some checks only."""
+        held = self.gates(tier)
+        return [name for name in gate_names(tier) if name not in held]
+
+    def complete(self, tier: str = "fast") -> bool:
+        """Whether every gate of a tier was run and none is failing: what lets a method be scheduled."""
+        return self.passed(tier) and not self.missing(tier)
 
     def merged(self, other: Certificate) -> Certificate:
         """This certificate with the results of ``other`` for the checks it does not hold itself.
@@ -210,6 +219,13 @@ def new_certificate(
     )
 
 
+def gate_names(tier: str) -> tuple[str, ...]:
+    """The names of the gates of a tier, in the order certify runs them."""
+    from tabarena.certify.checks import CHECKS
+
+    return tuple(check.name for check in CHECKS if check.kind == "gate" and check.tier == tier)
+
+
 def certificates_folder(folder: str | Path | None = None) -> Path:
     """Where certificates are kept: ``folder``, the environment's folder, or ``<TabArena cache>/certificates``."""
     if folder is not None:
@@ -243,9 +259,12 @@ def read_certificates(method: str, folder: str | Path | None = None) -> list[Cer
 def valid_certificate(
     method: str, folder: str | Path | None = None, *, tiers: tuple[str, ...] = ("fast",)
 ) -> Certificate | None:
-    """The newest certificate of a method that holds for the installed code and has passed the gates of ``tiers``."""
+    """The newest certificate of a method that holds for the installed code and has passed every gate of ``tiers``.
+
+    A certificate of some checks only (``--only``) passes none of its tiers here, however its checks went.
+    """
     for certificate in read_certificates(method, folder):
-        if all(certificate.passed(tier) for tier in tiers) and not certificate.stale():
+        if all(certificate.complete(tier) for tier in tiers) and not certificate.stale():
             return certificate
     return None
 
@@ -264,6 +283,9 @@ def why_no_certificate(method: str, folder: str | Path | None = None, *, tiers: 
     missing = [tier for tier in tiers if not newest.gates(tier)]
     if missing:
         return f"its newest certificate {newest.key} has no result of the tiers {missing}"
+    not_run = [name for tier in tiers for name in newest.missing(tier)]
+    if not_run:
+        return f"its newest certificate {newest.key} lacks the gates {not_run}: only some checks were run"
     changed = newest.stale()
     shown = ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
     return f"its newest certificate {newest.key} is stale ({shown} changed)"

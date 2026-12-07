@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
+from tabarena.certify.certificate import gate_names
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings, Subset
 from tabarena.run import RunEnv, run_item
@@ -28,8 +29,8 @@ def test_a_dummy_slice_runs_from_the_plan_to_the_leaderboard(tmp_path, monkeypat
     context = TabArenaV0pt2Context(RELEASE, n_configs=2, certificates=tmp_path / "certificates")
     certificates = {}
     for method in METHODS:
-        gate = CheckResult(name="ignores_test_labels", kind="gate", tier="fast", status="pass")
-        certificate = new_certificate(method, (0, 1), modules={}, packages={}, results=[gate])
+        gates = [CheckResult(name=name, kind="gate", tier="fast", status="pass") for name in gate_names("fast")]
+        certificate = new_certificate(method, (0, 1), modules={}, packages={}, results=gates)
         certificates[method] = (certificate, write_certificate(certificate, context.certificates))
 
     batch = context.plan(list(METHODS), subset=SLICE)

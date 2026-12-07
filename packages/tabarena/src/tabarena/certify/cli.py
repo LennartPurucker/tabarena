@@ -42,8 +42,13 @@ def summary(certificate: Certificate) -> str:
     """A certificate in a few lines: its key, the gates that are failing and the recorded properties."""
     lines = [f"{certificate.method}: certificate {certificate.key}, made {certificate.created}"]
     for tier in certificate.tiers():
-        failing = certificate.failing(tier)
-        lines.append(f"  {tier} tier: " + ("gates pass" if not failing else f"failing gates: {', '.join(failing)}"))
+        failing, missing = certificate.failing(tier), certificate.missing(tier)
+        if failing:
+            lines.append(f"  {tier} tier: failing gates: {', '.join(failing)}")
+        elif missing:
+            lines.append(f"  {tier} tier: the gates that ran pass; not run: {', '.join(missing)}")
+        else:
+            lines.append(f"  {tier} tier: gates pass")
     properties = certificate.properties()
     if properties:
         lines.append("  properties: " + ", ".join(f"{k}={json.dumps(v, default=str)}" for k, v in properties.items()))
@@ -92,7 +97,7 @@ def _status(method: str, out: Path | None) -> int:
         stale = certificate.stale()
         print(summary(certificate))
         print("  holds for the installed code." if not stale else f"  stale: {', '.join(stale[:8])}")
-        held = held or (not stale and certificate.passed("fast"))
+        held = held or (not stale and certificate.complete("fast"))
     return EXIT_OK if held else EXIT_GATE
 
 

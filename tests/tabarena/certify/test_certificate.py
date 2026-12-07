@@ -147,3 +147,22 @@ def test_the_command_starts_again_without_the_thread_variables_of_the_shell(monk
     assert (executable, argv) == (sys.executable, [sys.executable, *sys.orig_argv[1:]])
     assert "OMP_NUM_THREADS" not in env and env["KEPT"] == "yes"
     assert "OMP_NUM_THREADS" in capsys.readouterr().out
+
+
+def test_a_certificate_of_some_checks_lets_no_method_be_scheduled(tmp_path):
+    """``--only`` is for looking at one check. Its certificate holds results and passes no tier."""
+    from tabarena.certify import CheckResult, new_certificate, write_certificate
+    from tabarena.certify.certificate import gate_names, why_no_certificate
+
+    names = gate_names("fast")
+    some = [CheckResult(name=name, kind="gate", tier="fast", status="pass") for name in names[:2]]
+    partial = new_certificate("CertifyToy", (0,), modules={}, packages={}, results=some)
+    write_certificate(partial, tmp_path)
+    assert partial.passed("fast") and not partial.complete("fast")
+    assert partial.missing("fast") == list(names[2:])
+    assert valid_certificate("CertifyToy", tmp_path) is None
+    assert "only some checks were run" in why_no_certificate("CertifyToy", tmp_path)
+
+    rest = [CheckResult(name=name, kind="gate", tier="fast", status="pass") for name in names[2:]]
+    write_certificate(partial.model_copy(update={"results": rest}), tmp_path)  # merged with the first two
+    assert valid_certificate("CertifyToy", tmp_path).missing("fast") == []
