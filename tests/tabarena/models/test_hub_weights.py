@@ -1,8 +1,7 @@
-"""The Hub weights the registry's models declare (``tabarena.method.weights``).
+"""The Hub weights the registry's models and systems declare (``tabarena.method.weights``).
 
-Every model that fetches weights either declares the repository and commit a TabArena-v0.2 run reads, or is listed
-below with what its declaration waits for. The ``network`` test holds each declaration against the Hub: the commit
-exists and has every declared file.
+Every model and system that fetches weights declares the repository and commit a TabArena-v0.2 run reads. The
+``network`` test holds each declaration against the Hub: the commit exists and has every declared file.
 """
 
 from __future__ import annotations
@@ -11,41 +10,66 @@ import fnmatch
 
 import pytest
 
-from tabarena.method.settings import class_settings
+from tabarena.method.settings import class_settings, declared_weights
 from tabarena.method.weights import HubWeights, one_commit_per_ref
+from tabarena.systems._registry import get_system_registry
 
 from .smoke_configs import registry_or_fail
 
 _REGISTRY = registry_or_fail()
 
-OWN_FOLDER = "its library keeps checkpoints in a folder of its own, outside the Hub cache"
-NOT_READ = "its library's download code is not read yet"
-NOT_DECLARED = {
-    "RealTabPFN-v2.5": OWN_FOLDER,
-    "TabPFN-v2.6": OWN_FOLDER,
-    "TabPFN-3": OWN_FOLDER,
-    "TabPFN-3.5": OWN_FOLDER,
-    "TabPFN-3.5-Fast": OWN_FOLDER,
-    "iLTM": OWN_FOLDER,
-    "Nori": NOT_READ,
-    "Nori-30M": NOT_READ,
-    "TabSTAR-v1.1": NOT_READ,
-    "EXAONE-Tabular": NOT_READ,
-}
-"""The models that fetch weights and declare no commit yet, with what the declaration waits for."""
-
 
 def _declared() -> dict[str, tuple[HubWeights, ...]]:
-    return {name: class_settings(info.model_cls).weights for name, info in _REGISTRY.items()}
+    """The declarations by method: the registry's models, then its systems."""
+    models = {name: class_settings(info.model_cls).weights for name, info in _REGISTRY.items()}
+    systems = {name: declared_weights(info.system_cls) for name, info in get_system_registry().items()}
+    return {**models, **systems}
 
 
-def test_a_model_that_fetches_weights_declares_their_commit_or_is_listed():
+def _fetching() -> set[str]:
+    infos = {**_REGISTRY, **get_system_registry()}
+    return {name for name, info in infos.items() if info.prefetch_weights is not None}
+
+
+def test_a_model_or_system_that_fetches_weights_declares_their_commit():
     declared = _declared()
-    fetching = {name for name, info in _REGISTRY.items() if info.prefetch_weights is not None}
 
-    assert {name for name in fetching if not declared[name]} == set(NOT_DECLARED)
-    # A model that reads no weights declares none.
-    assert {name for name, weights in declared.items() if weights} <= fetching
+    assert {name for name in _fetching() if not declared[name]} == set()
+    # A method that reads no weights declares none.
+    assert {name for name, weights in declared.items() if weights} <= _fetching()
+
+
+def test_a_library_with_a_checkpoint_folder_of_its_own_is_declared_with_its_variable():
+    """TabPFN and iLTM download into a folder of their own; an item names the mirror's folder through it."""
+    declared = _declared()
+    by_variable = {
+        "TABPFN_MODEL_CACHE_DIR": {"RealTabPFN-v2.5", "TabPFN-v2.6", "TabPFN-3", "TabPFN-3.5", "TabPFN-3.5-Fast"},
+        "ILTM_CKPT_DIR": {"iLTM"},
+    }
+
+    for variable, names in by_variable.items():
+        assert {name for name, weights in declared.items() if any(w.folder_env == variable for w in weights)} == names
+        for name in names:
+            (only,) = declared[name]
+            assert only.refs == () and only.files  # no read through the Hub cache; the files are named
+
+
+def test_the_tabpfn_wrappers_read_the_folder_variable_when_they_build_a_checkpoint_path(tmp_path, monkeypatch):
+    """Tabpfn reads its variable once at import; an item sets it later, so the wrappers read it at each load."""
+    from tabarena.models._tabpfn_checkpoints import CACHE_DIR_ENV, checkpoint_dir, checkpoint_path
+
+    monkeypatch.setenv(CACHE_DIR_ENV, str(tmp_path / "first"))
+    assert checkpoint_dir() == tmp_path / "first"
+    monkeypatch.setenv(CACHE_DIR_ENV, str(tmp_path / "of_the_item"))
+    assert checkpoint_path("net.ckpt") == str(tmp_path / "of_the_item" / "net.ckpt")
+    assert checkpoint_path("/a/full/path.ckpt") == "/a/full/path.ckpt"
+
+
+def test_a_registered_system_states_its_weights_in_the_settings_of_its_method():
+    from tabarena.systems._method import system_method
+
+    for name, info in get_system_registry().items():
+        assert system_method(info.system_cls, name=name).settings.weights == declared_weights(info.system_cls)
 
 
 def test_the_declarations_of_the_whole_registry_fit_into_one_run_mirror():

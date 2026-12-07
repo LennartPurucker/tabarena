@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from tabarena.method import FitReport, MethodEntry, MethodSettings, SystemMethod
+from tabarena.method.settings import declared_weights
 from tabarena.pipeline import SYSTEM_PIPELINE
 
 if TYPE_CHECKING:
@@ -202,8 +203,8 @@ def system_method(
     Args:
         system_cls: An ``ExternalSystemModel`` subclass.
         name: The method's name in records; the class name when not given.
-        settings: The settings of the method. The default is the system pipeline, no seed parameter and no scorer
-            of TabArena's inside the fit.
+        settings: The settings of the method. The default is the system pipeline, no seed parameter, no scorer
+            of TabArena's inside the fit, and the Hub weights the class states as ``hub_weights``.
         remote: Whether the system calls a service on another machine; read for the default settings only.
     """
     name = name or system_cls.__name__
@@ -215,6 +216,7 @@ def system_method(
             fit_metric=None,
             warmup_modules=tuple(getattr(system_cls, "warmup_modules", ())),
             remote=remote,
+            weights=declared_weights(system_cls),
         )
     members = {"system_cls": system_cls, "settings": settings, "__doc__": f"{name}, a registered system."}
     return type(f"{system_cls.__name__}Method", (RegisteredSystem,), members)

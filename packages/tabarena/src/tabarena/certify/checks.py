@@ -22,6 +22,7 @@ from data_foundry.task import Predictions
 from tabarena.certify import cases, toys
 from tabarena.certify.probe import CountingScorer, Direct, Outcome, Probe, RunFailedError, distance, moved
 from tabarena.method import split_config
+from tabarena.method.weights import PLACED_FOLDER
 from tabarena.pipeline import (
     DEFAULT_PIPELINE,
     SYSTEM_PIPELINE,
@@ -406,7 +407,8 @@ def fetched_files(child: dict[str, Any]) -> tuple[dict[str, str], list[str], lis
             continue
         if rest[0] == "refs":
             moving.append(f"{repo}@{'/'.join(rest[1:])}")
-        elif rest[0] == "snapshots" and len(rest) > 2:
+        elif rest[0] in ("snapshots", PLACED_FOLDER) and len(rest) > 2:
+            # ``placed/<commit>/<file>`` is the folder a library with a checkpoint folder of its own reads.
             files[f"{repo}@{rest[1]}/{'/'.join(rest[2:])}"] = facts["sha256"]
         elif rest[0] == "blobs":
             files[f"{repo}/blobs/{'/'.join(rest[1:])}"] = facts["sha256"]

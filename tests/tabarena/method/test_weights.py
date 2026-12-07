@@ -11,6 +11,7 @@ from tabarena.method import HubWeights, MethodSettings, class_settings
 from tabarena.method.weights import (
     WeightsUnavailableError,
     fetch_weights,
+    folder_environment,
     hub_environment,
     one_commit_per_ref,
     pinned,
@@ -106,3 +107,34 @@ def test_the_pinned_block_reads_one_cache_offline_and_sets_everything_back(tmp_p
             huggingface_hub.hf_hub_download("toy/net", "not-fetched.ckpt")
     assert os.environ["HF_HUB_CACHE"] == "/somewhere/else" and "HF_HUB_OFFLINE" not in os.environ
     assert before == (constants.HF_HUB_CACHE, constants.HF_HUB_OFFLINE)
+
+
+def test_a_library_with_a_folder_of_its_own_finds_the_declared_files_by_name(tmp_path, hub, monkeypatch):
+    """``folder_env``: the mirror holds the declared files in one folder, and the variable names it in an item."""
+    own = HubWeights("toy/net", COMMIT, files=("*.ckpt",), refs=(), folder_env="TOY_CKPT_DIR")
+    monkeypatch.setenv("TOY_CKPT_DIR", "/the/machine's/folder")
+    fetch_weights([own], tmp_path)
+    placed = own.placed(tmp_path)
+
+    assert sorted(path.name for path in placed.iterdir()) == ["net-v1.ckpt"]  # the declared files, nothing else
+    assert (placed / "net-v1.ckpt").read_bytes() == b"weights"
+    assert not os.path.isabs(os.readlink(placed / "net-v1.ckpt"))  # a mirror that is moved or shipped still reads
+    assert fetch_weights([own], tmp_path) and len(hub.calls) == 1
+    with pinned([own], tmp_path):
+        assert os.environ["TOY_CKPT_DIR"] == str(placed)
+    assert os.environ["TOY_CKPT_DIR"] == "/the/machine's/folder"
+
+
+def test_a_folder_variable_names_one_folder_and_the_mirror_has_to_hold_it(tmp_path, hub):
+    own = HubWeights("toy/net", COMMIT, files=("*.ckpt",), refs=(), folder_env="TOY_CKPT_DIR")
+    other = HubWeights("toy/other", COMMIT, refs=(), folder_env="TOY_CKPT_DIR")
+    fetch_weights([own, other], tmp_path)
+
+    assert folder_environment([WEIGHTS], tmp_path) == {}
+    assert folder_environment([own], tmp_path) == {"TOY_CKPT_DIR": str(own.placed(tmp_path))}
+    with pytest.raises(ValueError, match="names one folder"):
+        folder_environment([own, other], tmp_path)
+    # A fetch made for a declaration without the folder leaves none; the item says what makes it.
+    fetch_weights([WEIGHTS], tmp_path / "plain")
+    with pytest.raises(WeightsUnavailableError, match="prepare"):
+        folder_environment([own], tmp_path / "plain")

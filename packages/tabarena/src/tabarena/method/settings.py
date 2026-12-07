@@ -180,6 +180,16 @@ def _autogluon_facts(model_cls: type) -> dict[str, Any]:
     return facts
 
 
+def declared_weights(cls: type) -> tuple[HubWeights, ...]:
+    """The Hub weights a model or system class states as ``hub_weights``.
+
+    A class states them as plain data (dicts with the fields of :class:`HubWeights`), so its module imports nothing
+    of the benchmark.
+    """
+    declared = getattr(cls, "hub_weights", ()) or ()
+    return tuple(w if isinstance(w, HubWeights) else HubWeights(**w) for w in declared)
+
+
 def class_settings(method_cls: type) -> MethodSettings:
     """The settings a class states, before any config: its own object, or AutoGluon's facts plus the table above."""
     for name in ("settings", "ag_spec"):
@@ -189,9 +199,9 @@ def class_settings(method_cls: type) -> MethodSettings:
     facts = _autogluon_facts(method_cls)
     known = {f.name for f in dataclasses.fields(MethodSettings)}
     extra = dict(AUTOGLUON_MODELS.get(facts.get("key") or "", {}))
-    declared = getattr(method_cls, "hub_weights", ()) or ()
-    if declared:  # a wrapper states them as plain data, so its module imports nothing of the benchmark
-        extra["weights"] = tuple(w if isinstance(w, HubWeights) else HubWeights(**w) for w in declared)
+    weights = declared_weights(method_cls)
+    if weights:
+        extra["weights"] = weights
     return MethodSettings(**{k: v for k, v in {**facts, **extra}.items() if k in known})
 
 

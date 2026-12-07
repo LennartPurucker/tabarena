@@ -127,6 +127,18 @@ def test_declared_weights_are_read_from_the_cache_of_the_run_with_the_hub_offlin
     assert pinned.detail["moving_references"] == pinned.detail["undeclared"] == []
 
 
+def test_a_file_read_from_the_folder_of_a_declaration_states_its_commit():
+    """A library with a checkpoint folder of its own reads ``placed/<commit>/<file>`` of the run's cache."""
+    from tabarena.certify.checks import fetched_files
+
+    child = {
+        "roots": ["/run/hub"],
+        "files": {f"/run/hub/{HUB_REPO}/placed/{COMMIT}/net.ckpt": {"sha256": "abc", "bytes": 3}},
+    }
+
+    assert fetched_files(child) == ({f"{HUB_REPO}@{COMMIT}/net.ckpt": "abc"}, [], [])
+
+
 def test_a_call_to_a_host_inside_fit_or_predict_needs_its_declaration(tmp_path):
     quiet = check(tmp_path / "a", "outbound_calls")
     assert quiet.status == "pass"

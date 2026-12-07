@@ -10,6 +10,11 @@ it reads with a commit (:class:`HubWeights`, ``MethodSettings.weights``):
   resolves ``main`` to the declared commit and cannot fetch anything else.
 - Certify fails a method that reads a Hub file it did not declare (``pinned_files``).
 
+Some libraries keep their checkpoints in a folder of their own and download into it, outside the Hub cache (TabPFN,
+iLTM). Such a declaration names the environment variable the library reads the folder from (``folder_env``). The
+mirror then holds the declared files by their names in one folder, and an item runs with the variable set to it,
+so the library finds every file and downloads nothing.
+
 A run without a mirror, such as a fit on a laptop, reads the Hub as the library does.
 """
 
@@ -33,6 +38,8 @@ HUB_FOLDER = "hub"
 """The Hub cache of a run mirror: ``<mirror>/hub``."""
 FETCHED_FILE = "tabarena_fetched.json"
 """Written into a repository's cache folder after a fetch: the commits that are complete, with their files."""
+PLACED_FOLDER = "placed"
+"""In a repository's cache folder: ``placed/<commit>/<file>``, the declared files by name for ``folder_env``."""
 HUB_ENV = ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HUB_OFFLINE")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -52,6 +59,10 @@ class HubWeights:
         refs: The branch names the method's library asks for. In the mirror they resolve to ``commit``. Empty
             when the method's code names the commit in every read.
         repo_type: ``model``, ``dataset`` or ``space``.
+        folder_env: For a library that keeps the files in a folder of its own: the environment variable that names
+            the folder. An item runs with it set to :meth:`placed`. The library has to read the variable when it
+            loads a file, or the method's code has to (a library that reads it once at import keeps the folder of
+            the first import).
     """
 
     repo: str
@@ -59,6 +70,7 @@ class HubWeights:
     files: tuple[str, ...] = ()
     refs: tuple[str, ...] = ("main",)
     repo_type: str = "model"
+    folder_env: str = ""
 
     def __post_init__(self) -> None:
         if not _COMMIT.fullmatch(self.commit):
@@ -74,6 +86,21 @@ class HubWeights:
     def snapshot(self, cache: str | Path) -> Path:
         """The folder of the commit's files in a Hub cache."""
         return Path(cache) / self.folder / "snapshots" / self.commit
+
+    def placed(self, cache: str | Path) -> Path:
+        """The folder of a Hub cache that holds the declared files by their names, for ``folder_env``."""
+        return Path(cache) / self.folder / PLACED_FOLDER / self.commit
+
+    def place(self, cache: str | Path) -> Path:
+        """Link the declared files of a fetched commit into :meth:`placed`, as relative links to the snapshot."""
+        files, folder, snapshot = self.fetched(cache) or {}, self.placed(cache), self.snapshot(cache)
+        for name in files:
+            target = folder / name
+            if (self.files and not any(fnmatch.fnmatch(name, p) for p in self.files)) or target.is_symlink():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(os.path.relpath(snapshot / name, target.parent))
+        return folder
 
     def fetched(self, cache: str | Path) -> dict[str, str] | None:
         """The files of the commit a fetch completed in ``cache``, by name with their sha256; ``None`` without one."""
@@ -175,8 +202,34 @@ def fetch_weights(weights: Iterable[HubWeights], cache: str | Path) -> dict[str,
                     "repository needs a token, or its history was rewritten and the commit is gone."
                 ) from error
             files = w.mark_fetched(cache)
+        if w.folder_env:
+            w.place(cache)
         out[f"{w.repo}@{w.commit}"] = files
     return out
+
+
+def folder_environment(weights: Iterable[HubWeights], cache: str | Path) -> dict[str, str]:
+    """The folder variables of an item: each declared ``folder_env`` with the mirror's folder of its files.
+
+    Raises:
+        ValueError: Two declarations of a method name one variable. A variable names one folder.
+        WeightsUnavailableError: The mirror holds no such folder; ``prepare`` makes it.
+    """
+    env: dict[str, str] = {}
+    for w in weights:
+        if not w.folder_env:
+            continue
+        if w.folder_env in env:
+            raise ValueError(
+                f"{w.repo}: `{w.folder_env}` is named by two declarations of one method. The variable names one "
+                "folder, so one declaration can use it."
+            )
+        if not w.placed(cache).is_dir():
+            raise WeightsUnavailableError(
+                f"The run mirror holds no folder for `{w.folder_env}` ({w.repo}@{w.commit}). `prepare` makes it."
+            )
+        env[w.folder_env] = str(w.placed(cache))
+    return env
 
 
 def hub_environment(cache: str | Path) -> dict[str, str]:
@@ -187,6 +240,8 @@ def hub_environment(cache: str | Path) -> dict[str, str]:
 @contextlib.contextmanager
 def pinned(weights: Iterable[HubWeights], cache: str | Path | None) -> Iterator[None]:
     """Run a block with the Hub offline and ``cache`` as the only Hub cache, when weights are declared.
+
+    A declared ``folder_env`` names the mirror's folder of that declaration's files inside the block.
 
     Without declared weights or without a cache the block runs as it is. The environment and the settings of a
     loaded ``huggingface_hub`` are set back afterwards.
@@ -204,7 +259,7 @@ def pinned(weights: Iterable[HubWeights], cache: str | Path | None) -> Iterator[
         raise WeightsUnavailableError(
             f"The run mirror holds no complete fetch of {missing}. `prepare` fetches the weights a method declares."
         )
-    env = hub_environment(cache)
+    env = {**hub_environment(cache), **folder_environment(weights, cache)}
     held_env = {name: os.environ.get(name) for name in env}
     held_constants = _hub_constants()
     os.environ.update(env)

@@ -496,6 +496,13 @@ def test_prepare_fetches_declared_weights_and_an_item_reads_them_with_the_hub_of
     assert record.status == "ok", record.failure
     assert WeightsToy.read == [("1", TOY_WEIGHTS.commit, b"weights")]
     assert record.method.settings["weights"] == [
-        {"repo": "toy/net", "commit": TOY_WEIGHTS.commit, "files": [], "refs": ["main"], "repo_type": "model"}
+        {
+            "repo": "toy/net",
+            "commit": TOY_WEIGHTS.commit,
+            "files": [],
+            "refs": ["main"],
+            "repo_type": "model",
+            "folder_env": "",
+        }
     ]
     assert os.environ["HF_HUB_CACHE"] == str(tmp_path / "cache_of_the_machine") and "HF_HUB_OFFLINE" not in os.environ
