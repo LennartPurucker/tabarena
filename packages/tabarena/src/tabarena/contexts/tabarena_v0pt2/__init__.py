@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from tabarena.contexts.tabarena_v0pt2.bridge import bridge_agreement, bridge_panel, shared_datasets
 from tabarena.contexts.tabarena_v0pt2.budget import N_CONFIGS, POLICY
 from tabarena.contexts.tabarena_v0pt2.context import CertificateError, TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
@@ -33,9 +34,12 @@ __all__ = [
     "Subset",
     "TabArenaV0pt2Context",
     "against_board",
+    "bridge_agreement",
+    "bridge_panel",
     "method_facts",
     "post_effect",
     "seed_spread",
+    "shared_datasets",
     "website_leaderboard",
     "write_website_grid",
     "write_website_leaderboard",

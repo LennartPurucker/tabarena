@@ -83,7 +83,7 @@ name that is gone.
 | R-FAIL-4 | A method has one of three states: complete, complete with exclusions, incomplete. An incomplete method enters no leaderboard. A dataset whose build the release a method ran on does not hold counts for no state: the method is partial, it is evaluated on the datasets it has, no value is imputed on the others, and its leaderboard row is marked. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::method_state` |
 | R-FAIL-5 | Imputation happens only in evaluation. Working values: the random forest default stands in, an entry with more than 5% imputed cells leaves the headline, and a dataset with more than a third of failed splits is imputed whole. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::EvaluationSettings` |
 | R-FAIL-6 | A size limit is data on the method's class, depends only on size and is known before the run. A task beyond it is unsupported input, checked against the largest single fit. | `tabarena/method/settings.py::largest_fit_rows` |
-| R-FAIL-7 | Not allowed: thresholds placed around the failing datasets, extra time or other hardware for some tasks. | planned |
+| R-FAIL-7 | Not allowed: thresholds placed around the failing datasets, extra time or other hardware for some tasks. A budget follows from the size of the task alone. | `tabarena/run/budget.py::BudgetPolicy` |
 
 ### Seeds
 
@@ -129,7 +129,7 @@ name that is gone.
 |---|---|---|
 | R-METHOD-1 | A method states everything about itself in one settings object on its class. | `tabarena/method/settings.py::MethodSettings` |
 | R-METHOD-2 | Settings resolve in this order, lowest first: the defaults, the class, the `pipe.` keys of a config, a study override. | `tabarena/method/settings.py::settings_of` |
-| R-METHOD-3 | A study override is an ablation under its own name and never replaces the headline entry of the method. | planned |
+| R-METHOD-3 | A study override is an ablation under its own name and never replaces the headline entry of the method. | `tabarena/store/layout.py::study_arena` |
 | R-METHOD-4 | An element is seeded by its seed argument alone, cannot tell which task it runs on, and has parameters that are constants or functions of size. | `tabarena/pipeline/checks.py::check_validation_splitter` |
 | R-METHOD-5 | A system is a method that tunes, selects and ensembles inside one budget. It runs through `run_item` and writes the same record as a model. | `tabarena/method/system.py::SystemMethod` |
 | R-METHOD-6 | A registered system of the legacy interface runs on the v0.2 path through one bridge, with the inputs that module lists. | `tabarena/systems/_method.py::system_method` |
@@ -171,7 +171,7 @@ name that is gone.
 | R-STORE-1 | Every upload goes to a new prefix with its own upload id, and no key is written twice. | `tabarena/store/r2.py::put_if_absent` |
 | R-STORE-2 | A prefix with a manifest is a complete upload, and the manifest is written last. | `tabarena/store/r2.py::upload` |
 | R-STORE-3 | A reader checks what it reads against the hashes of the manifest. | `tabarena/store/result_store.py::mismatches` |
-| R-STORE-4 | The bucket lock, the two tokens and the delete alert are settings of the bucket. They are decided and not yet applied to the real bucket. | planned |
+| R-STORE-4 | The bucket lock, the two tokens and the delete alert are settings of the bucket. They are decided and not yet applied to the real bucket. | `tabarena/store/r2.py::lock_rules` |
 | R-STORE-5 | A folder can stand for the bucket. The same upload writes it under the same write-once rule, so a run is verified and evaluated in a folder before anything is written to R2. | `tabarena/store/folder.py::folder_bucket` |
 | R-STORE-6 | Results are read for a release. A record counts when it is of the dataset build the release holds (the same fit key), with scores under the release's scorer (the same score fingerprint): the stored ones, or the ones a rescore of the upload wrote. Any other record is no record of its planned item. | `tabarena/store/source.py::for_release` |
 | R-STORE-7 | A study is a plan that departs from the arena: other settings of a method, another budget policy, a seed replicate other than 0. It needs a name, its items and records state the name, and its results are stored under `<arena>.study/<name>`, beside the board results of the method and never as their live upload. | `tabarena/store/layout.py::study_arena` |
@@ -182,13 +182,14 @@ name that is gone.
 | Id | Rule | Held by |
 |---|---|---|
 | R-ARENA-1 | The v0.2 run path and the code that only the legacy arenas need do not import each other. The converter of hosted legacy results is the one exception. | `tests/integration/test_import_contract.py::test_import_linter_keeps_both_contracts` |
-| R-ARENA-2 | Legacy results never enter a v0.2 aggregate, and the legacy arenas keep their seeds and their protocol. | planned |
+| R-ARENA-2 | Legacy results never enter a v0.2 aggregate, and the legacy arenas keep their seeds and their protocol. The two are read together in one place, the bridge panel, which compares the order of methods and no error. | `tabarena/contexts/tabarena_v0pt2/bridge.py::bridge_panel` |
 | R-ARENA-3 | An Elo is valid within one release. A leaderboard anchors it: the first reference entry has 1,000 on every board that holds it. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::Evaluation` |
 | R-ARENA-4 | The full set is the reference until an official default subset is chosen after the reference panel. Lite is no official protocol. | `tabarena/contexts/tabarena_v0pt2/subsets.py::SUBSETS` |
 | R-ARENA-5 | The website output of v0.2 is one table per entrant pool and dataset filter in the folder layout of the BeyondArena tab, with the pages the Space embeds packed into `pages.sqlite`. A table is of one tuning view: the default, the tuned and the ensembled entry of every method. | `tabarena/contexts/tabarena_v0pt2/website.py::write_website_grid` |
 | R-ARENA-6 | A website row computed on a part of the datasets of its table says so in its name, and the table page marks it. | `tabarena/website/website_format.py::partial_tag` |
 | R-ARENA-7 | A tuning trajectory is the ensembled entry of a method over config counts, from its default to the count it runs. Its Elo is on one board of every point. | `tabarena/contexts/tabarena_v0pt2/website_pages.py::trajectory_points` |
 | R-ARENA-8 | The overview figures of an entrant pool have one column for its unfiltered table and one per table with a single filter on the split, the size or the features. A model is in the family its registry entry states, and a system is drawn once, as its strongest entry. | `tabarena/contexts/tabarena_v0pt2/website_pages.py::overview_frame` |
+| R-ARENA-9 | A dataset is shared by a legacy arena and v0.2 when an alias says so or when its two names are equal apart from case, punctuation and the build id at the end of a BeyondArena name. On a shared dataset the bridge panel ranks the methods that have a value in both arenas, within each arena. | `tabarena/contexts/tabarena_v0pt2/bridge.py::shared_datasets` |
 
 ## Glossary
 
@@ -208,7 +209,7 @@ name that is gone.
 | Gate, property | A check that fails a certificate, and a check that is only recorded. |
 | Study | A plan that differs from the board in an element, a seed replicate or a budget policy. Its results carry its name. |
 | Triage | Grouping failure records by signature and deciding, per group, a class and a fix. |
-| Bridge panel | A few reference methods run under the legacy protocol and under v0.2 on the shared datasets. It is the published statement on comparability. |
+| Bridge panel | A few reference methods run under the legacy protocol and under v0.2 on the shared datasets. Each arena ranks them per dataset, and the share of method pairs both order the same way is the published statement on comparability (R-ARENA-9). |
 | Working value | A number the code uses today that the pilot may change before the freeze. |
 
 ## Decisions
