@@ -2,7 +2,7 @@
 through the result store and the simulation.
 
 The tests read the dev release of Data Foundry, which is built from a private Hub repo on first use, so they are
-marked ``network`` and skipped where the release cannot be opened. They take about three minutes.
+marked ``network`` and skipped where the release cannot be opened. They take about five minutes.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from tests.tabarena.store.conftest import host
 
 pytestmark = pytest.mark.network
 
-RELEASE = "TabArena-v0.2-dev-tiny-hub@2026.12.0-rc4"
+RELEASE = "TabArena-v0.2-dev-tiny-hub@2026.12.0-rc5"
 METHODS = ("tiny_LightGBM", "tiny_RandomForest", "tiny_HistGB")
 
 
@@ -128,7 +128,7 @@ def ran(tiny):
 
 def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny, ran):
     specs, _, env = tiny
-    assert len(specs) == 9
+    assert len(specs) == 16
     failed = []
     for item, record in ran:
         if record.status != "ok":
@@ -146,7 +146,8 @@ def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny, ran):
             assert record.scores.val_error is None
             assert record.pipeline == SYSTEM_PIPELINE.refs()
         else:
-            assert record.method.n_children == len(arrays.children) >= 5
+            fewest = 5 if facts.n_groups is None else min(5, facts.n_groups)  # a group is in one inner fold
+            assert record.method.n_children == len(arrays.children) >= fewest
             assert np.isfinite(record.scores.val_error)
             assert record.method.fit_metric_used == "task"
             assert len(arrays.validation.oof) == record.method.repeats_done
@@ -181,4 +182,4 @@ def test_the_simulation_of_one_config_has_the_errors_of_its_record_on_every_rele
             assert alone["metric_error_raw"] == pytest.approx(record.scores.test_error_raw, rel=1e-6), (method, name)
             assert alone["metric_error_val"] == pytest.approx(record.scores.val_error, rel=1e-6), (method, name)
             simulated += 1
-    assert simulated == 2 * len(by_name) == 18, "the two models report validation on every released task"
+    assert simulated == 2 * len(by_name) == 32, "the two models report validation on every released task"
