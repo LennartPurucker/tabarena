@@ -272,6 +272,34 @@ def test_stop_rows_come_from_the_fit_side():
     assert all(time[f.stop].min() >= np.sort(time[np.concatenate([f.fit, f.stop])])[-len(f.stop)] for f in splits.folds)
 
 
+def test_the_sides_of_a_fold_name_its_stop_rows_as_positions_among_the_kept_rows():
+    train = toy_train(300, problem="multiclass")
+    plain, stopped = DefaultValidation()(train, seed=1), DefaultValidation(stop_fraction=0.2)(train, seed=1)
+
+    assert {len(side) for side in plain.sides()} == {2}
+    assert {len(side) for side in stopped.sides()} == {3}
+    for (fit, validate, stop), fold in zip(stopped.sides(), stopped.folds, strict=True):
+        assert all(np.array_equal(given, held) for given, held in ((fit, fold.fit), (validate, fold.validate)))
+        assert np.array_equal(stop, fold.stop)
+    assert all(
+        np.array_equal(a, b)
+        for pair, side in zip(stopped.pairs(), stopped.sides(), strict=False)
+        for a, b in zip(pair, side, strict=False)
+    )
+
+    dropped = dataclasses.replace(
+        stopped,
+        dropped=np.array([0, 1]),
+        folds=tuple(
+            Fold(fold.fit[fold.fit > 1], fold.validate[fold.validate > 1], fold.stop[fold.stop > 1])
+            for fold in stopped.folds
+        ),
+    )
+    for (fit, validate, stop), fold in zip(dropped.sides(), dropped.folds, strict=True):
+        assert np.array_equal(stop, fold.stop - 2), "two dropped rows in front move every position by two"
+        assert np.array_equal(fit, fold.fit - 2) and np.array_equal(validate, fold.validate - 2)
+
+
 def test_check_inner_splits_refuses_broken_folds():
     train = toy_train(100, groups=10)
     good = DefaultValidation()(train, seed=1)

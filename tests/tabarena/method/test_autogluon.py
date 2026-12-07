@@ -20,8 +20,8 @@ pytest.importorskip("lightgbm")
 from autogluon.tabular.models import LGBModel
 
 from tabarena.method import MethodEntry, MethodSettings, register_method, settings_of
-from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class
-from tabarena.pipeline import FeatureSteps, Holdout, NoValidation, Refit, check_validation
+from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class, takes_stop_rows
+from tabarena.pipeline import DefaultValidation, FeatureSteps, Holdout, NoValidation, Refit, check_validation
 from tabarena.run import read_arrays, run_item
 from tabarena.run.machine import ENV_CPUS, ENV_GPUS
 from tabarena.utils.ray_utils import DISABLE_RAY_WARMUP_ENV
@@ -184,6 +184,30 @@ def test_a_fit_without_validation_reports_the_rounds_it_trained(tmp_path):
     study = {"validation": NoValidation()}
     _, _, _, _, fitted = fit_method(LGBModel, task, {"num_boost_round": 17}, study=study)
     assert fitted.report().trained["num_boost_round"] == 17
+
+
+def test_folds_with_stop_rows_of_their_own_need_an_autogluon_that_takes_them(tmp_path):
+    task = toy_task(tmp_path, n=900)
+    study = {"validation": DefaultValidation(stop_fraction=0.2)}
+    hp = {"log": str(tmp_path / "log")}
+    if not takes_stop_rows():
+        with pytest.raises(NotImplementedError, match="third array per split"):
+            fit_method(SpyModel, task, hp, study=study)
+        return
+    _, train, seeds, method, fitted = fit_method(SpyModel, task, hp, study=study)
+    splits = method.settings.pipeline.validation(train, seed=seeds.data)
+    fits = logs(tmp_path / "log")
+
+    assert len(fits) == len(splits.folds) == 8
+    for fit, fold in zip(fits, splits.folds, strict=True):
+        assert sorted(fit["rows"]) == _rows(train, fold.fit), "a child is fitted without its stop rows"
+        assert fit["val_rows"] == _rows(train, fold.stop), "and stops on them"
+    validation = fitted.validation
+    check_validation(validation, train)
+    assert sorted(validation.oof[0].index) == sorted(train.y.index), "every row is validated by a child"
+    assert np.array_equal(validation.fold_of, splits.fold_of())
+    assert [mask.sum() for mask in validation.fit_mask] == [len(fold.fit) for fold in splits.folds]
+    assert fitted.report().child_fit_rows == [len(fold.fit) for fold in splits.folds]
 
 
 def test_a_fit_reports_the_most_memory_one_of_its_models_estimated(tmp_path):

@@ -254,6 +254,13 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def takes_stop_rows() -> bool:
+    """Whether the installed AutoGluon lets a split of ``custom_splits`` name the rows its child stops early on."""
+    from autogluon.core.models.ensemble import fold_fitting_strategy
+
+    return hasattr(fold_fitting_strategy, "fold_sides")
+
+
 # ---------------------------------------------------------------------------------------------- the method
 class AutoGluonMethod:
     """One config of an AutoGluon model class, fitted with the elements of its pipeline.
@@ -369,7 +376,13 @@ class AutoGluonMethod:
                 f"model {type(pipe.final).__name__} asks for on {splits.kind} validation."
             )
         if splits is not None and any(fold.stop is not None for fold in splits.folds):
-            raise NotImplementedError("A fold with its own early-stopping rows needs an AutoGluon that takes them.")
+            if len(splits.folds) == 1:
+                raise NotImplementedError("One held-out fold has no early-stopping rows of its own: use folds.")
+            if not takes_stop_rows():
+                raise NotImplementedError(
+                    "A fold with its own early-stopping rows needs an AutoGluon whose custom_splits take a third "
+                    "array per split; the installed one does not."
+                )
         self._check_limits(train, splits, refit)
 
         kept = train.without(None if splits is None else splits.dropped)
@@ -515,7 +528,8 @@ class _Work:
         k, pairs, settings = splits.n_folds, splits.pairs(), self.settings
         vary = bool(settings.seed_per_child)
         ensemble = {
-            "custom_splits": [(np.asarray(fit), np.asarray(val)) for fit, val in pairs[r * k : (r + 1) * k]],
+            # A fold with early-stopping rows of its own names them as a third array.
+            "custom_splits": [tuple(np.asarray(rows) for rows in fold) for fold in splits.sides()[r * k : (r + 1) * k]],
             "oof_per_fold": True,
             "model_random_seed": self.ctx.seeds.children(len(pairs), vary=vary)[r * k],
             "vary_seed_across_folds": vary,

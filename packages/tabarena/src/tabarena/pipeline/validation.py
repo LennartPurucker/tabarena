@@ -54,14 +54,22 @@ class InnerSplits:
     dropped: np.ndarray | None = None
     """Rows in no fit and no validation side: a rare class under the default rule."""
 
+    def sides(self) -> list[tuple[np.ndarray, ...]]:
+        """``(fit, validate)`` per fold, with the stop rows as a third array for a fold that has them.
+
+        The rows are positions into ``train.without(dropped)``: the form AutoGluon takes as ``custom_splits``.
+        """
+        position = np.arange(self.n_rows)
+        if self.dropped is not None and len(self.dropped):
+            kept = np.ones(self.n_rows, dtype=bool)
+            kept[self.dropped] = False
+            position = np.cumsum(kept) - 1
+        folds = [(fold.fit, fold.validate, *(() if fold.stop is None else (fold.stop,))) for fold in self.folds]
+        return [tuple(position[rows] for rows in fold) for fold in folds]
+
     def pairs(self) -> list[tuple[np.ndarray, np.ndarray]]:
-        """``(fit, validate)`` per fold as positions into ``train.without(dropped)``: the form AutoGluon takes."""
-        if self.dropped is None or len(self.dropped) == 0:
-            return [(fold.fit, fold.validate) for fold in self.folds]
-        kept = np.ones(self.n_rows, dtype=bool)
-        kept[self.dropped] = False
-        position = np.cumsum(kept) - 1
-        return [(position[fold.fit], position[fold.validate]) for fold in self.folds]
+        """``(fit, validate)`` per fold as positions into ``train.without(dropped)``."""
+        return [fold[:2] for fold in self.sides()]
 
     def fold_of(self) -> np.ndarray:
         """Per repeat and train row, the position in ``folds`` of the fold that validates the row; -1 for none."""
