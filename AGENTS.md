@@ -187,6 +187,8 @@ context.write_website_grid(store, evaluation, folder, trajectories=curves)
 
 `folder` then holds `entrants_<pool>/split_*/size_*/features_*/tasks_*/website_leaderboard.csv` for every entrant pool and dataset filter, `n_datasets.json` and `pages.sqlite` with the pages the Space embeds (table, overview, Pareto front, win rates, tuning trajectories, and the per-dataset browser of the unfiltered cell), and `entrants_<pool>/result_plots/*.png.zip`, the static overview figures of a pool across the filters. The layout is the one of the BeyondArena tab. On a release whose task specs state no category counts, `count_categories=True` counts them in the data, which the `high-cardinality` filter needs. `TRAJECTORY_KS` is in `tabarena.contexts.tabarena_v0pt2.tuning`.
 
+Results of a legacy arena never enter a v0.2 leaderboard. To state how far a legacy arena and v0.2 agree, `bridge_panel(evaluation.results, legacy_results, methods=...)` ranks the same methods on the datasets both hold, within each arena, and `bridge_agreement` counts the pairs of methods both order the same way (`tabarena.contexts.tabarena_v0pt2.bridge`). It takes the legacy results as a table, which the legacy context loads.
+
 ### Systems
 
 A **model** is one method run under TabArena's shared tuning protocol. A **system** manages its own budget, model selection and ensembling; benchmarking it means handing it the data and the constraints and recording what comes back.
