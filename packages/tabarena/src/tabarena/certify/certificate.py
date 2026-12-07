@@ -27,7 +27,7 @@ CERTIFY_VERSION = 2
 """Changes when the checks change what they accept, so every certificate is made again."""
 ENV_CERTIFICATES = "TABARENA_CERTIFICATES"
 """The folder certificates are kept in; ``<TabArena cache>/certificates`` when not set."""
-TIERS = ("fast", "large")
+TIERS = ("fast", "large", "contamination")
 PASSING = ("pass", "skip")
 """The statuses of a gate that let a method be scheduled."""
 
@@ -97,7 +97,7 @@ class CheckResult(BaseModel):
 
     name: str
     kind: Literal["gate", "property"]
-    tier: Literal["fast", "large"]
+    tier: Literal["fast", "large", "contamination"]
     status: Literal["pass", "fail", "skip", "error", "recorded"]
     value: Any = None
     detail: dict[str, Any] = Field(default_factory=dict)

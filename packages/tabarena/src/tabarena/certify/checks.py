@@ -77,7 +77,7 @@ class Check:
 
     name: str
     kind: Literal["gate", "property"]
-    tier: Literal["fast", "large"]
+    tier: Literal["fast", "large", "contamination"]
     run: Callable[[Session], Verdict]
     about: str
 
@@ -104,6 +104,10 @@ class Session:
         large_task: The task of the large tier; a wide toy task when ``None``.
         short_budget_s: The fit budget of the time-limit check.
         limit_configs: Further configs the time-limit check runs.
+        release: The release whose tasks the contamination tier probes, as ``name@version``.
+        release_store: Where the release is read from; Data Foundry's default when ``None``.
+        datasets: The tasks of the release the contamination tier probes; every plain one when ``None``.
+        contamination_options: Options of the contamination probe, such as ``n_random_orders``.
     """
 
     def __init__(
@@ -113,8 +117,14 @@ class Session:
         large_task: Task | None = None,
         short_budget_s: float = 30.0,
         limit_configs: tuple[int, ...] = (),
+        release: str | None = None,
+        release_store: str | None = None,
+        datasets: tuple[str, ...] | None = None,
+        contamination_options: dict[str, Any] | None = None,
     ):
         self.probe, self.large_task = probe, large_task
+        self.release, self.release_store, self.datasets = release, release_store, datasets
+        self.contamination_options = dict(contamination_options or {})
         self.short_budget_s, self.limit_configs = short_budget_s, limit_configs
         self.settings: MethodSettings = probe.own_settings
         stated = self.settings.problem_types
@@ -768,6 +778,28 @@ def memory(s: Session) -> Verdict:
     return Verdict("recorded", value=value, detail=detail)
 
 
+def contamination(s: Session) -> Verdict:
+    """Gate: the published column order of a test table of the release buys the model nothing.
+
+    The probe of :mod:`tabarena.tools.audit_contamination` on the plain tasks of the session's release
+    (:func:`tabarena.certify.contamination.probe_release`). It fits the model class of the registry, so a method
+    that is no model of the registry is skipped, and so is a session without a release.
+    """
+    from tabarena.certify.contamination import probe_release
+    from tabarena.tools.audit_contamination import resolve_model
+
+    if s.release is None:
+        return Verdict("skip", note="the tier probes the tasks of a release: name one")
+    try:
+        resolve_model(s.probe.method)
+    except ValueError:
+        return Verdict("skip", note="the probe fits a model class of the registry, which this method is not")
+    status, detail, note = probe_release(
+        s.probe.method, s.release, store=s.release_store, datasets=s.datasets, **s.contamination_options
+    )
+    return Verdict(status, value=detail["failed"], detail=detail, note=note)
+
+
 CHECKS: tuple[Check, ...] = (
     Check("ignores_test_labels", "gate", "fast", ignores_test_labels, "test labels do not reach the predictions"),
     Check("validation_report", "gate", "fast", validation_report, "validation predictions are held out"),
@@ -789,6 +821,13 @@ CHECKS: tuple[Check, ...] = (
     Check("limits", "gate", "large", limits, "a fit at each declared limit works"),
     Check("inference_profile", "property", "large", inference_profile, "prediction seconds by batch size"),
     Check("memory", "property", "large", memory, "peak memory at the row budget, next to the method's estimate"),
+    Check(
+        "contamination",
+        "gate",
+        "contamination",
+        contamination,
+        "the published column order of a test table buys nothing",
+    ),
 )
 """Every check, in the order a certificate lists them."""
 

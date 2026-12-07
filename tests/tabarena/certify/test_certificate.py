@@ -120,7 +120,7 @@ def test_a_failing_gate_fails_the_tier_and_the_command(tmp_path, capsys):
 def test_unknown_checks_and_tiers_are_refused(tmp_path):
     with pytest.raises(ValueError, match="are no checks"):
         certify("CertifyToy", only=["ignores_labels"], work=tmp_path)
-    with pytest.raises(ValueError, match="tiers are fast and large"):
+    with pytest.raises(ValueError, match="tiers are fast, large, contamination"):
         certify("CertifyToy", tier="slow", work=tmp_path)
 
 

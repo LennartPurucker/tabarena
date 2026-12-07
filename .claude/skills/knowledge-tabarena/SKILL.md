@@ -45,6 +45,7 @@ name that is gone.
 | R-ACCESS-5 | A method's predictions do not move when the test labels are shuffled, beyond its own run-to-run noise. | `tabarena/certify/checks.py::ignores_test_labels` |
 | R-ACCESS-6 | A method never keys behaviour on a dataset's identity. Certify fits on copies with renamed and permuted columns and records a method that reads column names. | `tabarena/certify/checks.py::column_names` |
 | R-ACCESS-7 | A fit and a predict call a host on another machine only when the method states `remote=True` in its settings, as an API method does. A download belongs in the warm-up, and no phase calls a host that serves public datasets. | `tabarena/certify/checks.py::called_hosts` |
+| R-ACCESS-8 | A pretrained model does not predict the test rows of a release better in their published column order than in another one. Certify asks this in its `contamination` tier, on the tasks of a release with numeric and categorical features only, for a model of the registry. The arena does not require the tier yet. | `tabarena/certify/checks.py::contamination` |
 
 ### Tasks and releases
 

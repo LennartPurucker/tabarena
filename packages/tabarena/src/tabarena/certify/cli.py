@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tabarena.certify.certificate import read_certificates
+from tabarena.certify.certificate import TIERS, read_certificates
 from tabarena.certify.run import certify
 from tabarena.run.environment import THREAD_ENV
 
@@ -72,14 +72,15 @@ def restart_without_thread_limits() -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tabarena.certify", description=__doc__.split("\n", 1)[0])
     parser.add_argument("method", help="The registered method.")
-    parser.add_argument("--tier", choices=("fast", "large"), default="fast")
+    parser.add_argument("--tier", choices=TIERS, default="fast")
     parser.add_argument("--config", type=int, default=0, help="The config the checks run.")
     parser.add_argument("--only", nargs="+", help="Names of the checks to run.")
     parser.add_argument("--out", type=Path, help="The folder certificates are kept in.")
     parser.add_argument("--work", type=Path, help="A folder for tasks, results and logs.")
     parser.add_argument("--inner-folds", type=int, default=3, help="Inner folds of a run; 0 keeps the method's own.")
     parser.add_argument("--task", help="Large tier: a dataset of --release.")
-    parser.add_argument("--release", help="Large tier: the release of --task.")
+    parser.add_argument("--release", help="The release of --task (large tier) or of the contamination tier.")
+    parser.add_argument("--datasets", nargs="+", help="Contamination tier: the tasks of --release to probe.")
     parser.add_argument("--task-path", type=Path, help="Large tier: a local task folder.")
     parser.add_argument("--short-budget", type=float, default=30.0, help="The fit budget of the time-limit check.")
     parser.add_argument("--limit-configs", type=int, nargs="+", default=[], help="More configs for the time limit.")
@@ -126,6 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         large_task=large,
         short_budget_s=args.short_budget,
         limit_configs=args.limit_configs,
+        release=args.release,
+        datasets=args.datasets,
         progress=lambda result: print(_line(result), flush=True),
     )
     print(summary(certificate))
