@@ -72,6 +72,7 @@ name that is gone.
 | R-TIME-9 | Time per 1,000 rows is computed in evaluation from stored seconds and row counts, never while a run is timed. The fit seconds are per 1,000 rows a fit gets by default on the split, the predict seconds per 1,000 predicted rows, and a board states both next to the seconds. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::PER_1K` |
 | R-TIME-10 | A feature step read from the cache counts on a clock with the seconds its entry stored, and the seconds its read took are on no clock. The record, the time left a method is told, the deadline of the clock and a cap on the feature steps all count this way. | `tabarena/run/recorder.py::Recorder` |
 | R-TIME-11 | The warm-up of an item knows the problem type of its task, and an AutoGluon model class is then fitted once on made-up rows of that kind, with the config and the method's cheap settings, as on the legacy arenas. The random state is the same after it. `prepare` warms without a problem type and runs no such fit. | `tabarena/method/autogluon.py::AutoGluonMethod` |
+| R-TIME-12 | A board holds the clocks of every finished record against the arena's budget for its task. A record whose fit or predict clock is past the deadline ran under another budget and is no record of its planned item, so its method is incomplete. A study store is not held against the arena's budgets. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::method_state` |
 
 ### Failures
 
