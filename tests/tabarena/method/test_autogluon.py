@@ -235,7 +235,9 @@ def test_a_fit_reports_the_rules_that_changed_its_folds(tmp_path):
         gap=300,
         gap_unit="steps",
     )
-    _, train, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")})
+    # The default keeps no gap; the folds of the ablation that keeps it drop this one, which is as long as the rows.
+    study = {"validation": DefaultValidation(gap=True)}
+    _, train, seeds, method, fitted = fit_method(SpyModel, task, {"log": str(tmp_path / "log")}, study=study)
 
     splits = method.settings.pipeline.validation(train, seed=seeds.data)
     assert splits.kind == "blocked" and splits.rules == (TINY, GAP_DROPPED)

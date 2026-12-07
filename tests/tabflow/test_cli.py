@@ -110,11 +110,11 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     plan = ["plan", "--release", RELEASE, "--method", "ToySystem", "--configs", "1", "--arena", "tabarena-v0.2"]
     plan += ["--uncertified", "a smoke run"]
 
-    assert main([*plan, "--study", "temporal-no-gap", "--store", str(tmp_path / "no-gap")]) == 0
+    assert main([*plan, "--study", "temporal-gap", "--store", str(tmp_path / "gap")]) == 0
     capsys.readouterr()
-    planned = RunStore.open(tmp_path / "no-gap").batch().items
-    assert {(item.task.name, item.study_name) for item in planned} == {("toy_time_gap", "temporal-no-gap")}
-    assert {item.study["validation"]["params"]["gap"] for item in planned} == {False}
+    planned = RunStore.open(tmp_path / "gap").batch().items
+    assert {(item.task.name, item.study_name) for item in planned} == {("toy_time_gap", "temporal-gap")}
+    assert {item.study["validation"]["params"]["gap"] for item in planned} == {True}
 
     assert main([*plan, "--study", "temporal-entities-together", "--store", str(tmp_path / "none")]) == 2
     assert "runs on no task" in capsys.readouterr().err

@@ -409,7 +409,7 @@ def parser() -> argparse.ArgumentParser:
         "--study",
         default="",
         help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
-        "arena names (temporal-forward-windows, temporal-no-gap, temporal-entities-together) is planned with its "
+        "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together) is planned with its "
         "change, on the tasks it runs on",
     )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")

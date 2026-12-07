@@ -68,9 +68,9 @@ STUDY_PLANS: dict[str, StudyPlan] = {
             _temporal,
         ),
         StudyPlan(
-            "temporal-no-gap",
+            "temporal-gap",
             "What does repeating the outer gap around each validation block change?",
-            {"validation": DefaultValidation(gap=False)},
+            {"validation": DefaultValidation(gap=True)},
             _temporal_with_gap,
         ),
         StudyPlan(

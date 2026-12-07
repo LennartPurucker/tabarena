@@ -102,7 +102,7 @@ name that is gone.
 | Id | Rule | Held by |
 |---|---|---|
 | R-VAL-1 | TabArena builds every inner split and hands AutoGluon explicit row positions. | `tabarena/pipeline/validation.py::DefaultValidation` |
-| R-VAL-2 | The default is 8 stratified folds, or 5 folds with 5 repeats at or below 500 rows. Grouped tasks keep a group on one side. Temporal tasks get blocked folds with the outer gap around each validation block, and entities stay apart where the outer split keeps them apart. | `tabarena/pipeline/validation.py::DefaultValidation` |
+| R-VAL-2 | The default is 8 stratified folds, or 5 folds with 5 repeats at or below 500 rows. Grouped tasks keep a group on one side. Temporal tasks get blocked folds without the outer gap, as on BeyondArena, and entities stay apart where the outer split keeps them apart. | `tabarena/pipeline/validation.py::DefaultValidation` |
 | R-VAL-3 | By default the rows of a class with fewer than two rows, or fewer than two groups, are dropped from every fit. This holds for now and is revisited per model and tuning case. | `tabarena/pipeline/validation.py::rare_class_rows` |
 | R-VAL-4 | No method is handed folds. A model's adapter builds them from the splitter in its settings, and a system validates on its own. | `tabarena/method/system.py::SystemMethod` |
 | R-VAL-5 | A method reports its validation as a typed object or reports none. The run checks the report: the rows are train rows, every validated row has one prediction per repeat, and no group or unit is spread over two folds. | `tabarena/pipeline/post.py::check_validation` |
@@ -110,7 +110,7 @@ name that is gone.
 | R-VAL-7 | The sampler, the inner splits and the final model are fixed per method version. A config may set feature steps, calibration and the decision rule through `pipe.` keys, and nothing else. | `tabarena/method/settings.py::CONFIG_ELEMENTS` |
 | R-VAL-8 | Tuning and ensembling simulations combine only configs that validated the same rows. | `tabarena/contexts/tabarena_v0pt2/tuning.py::Tuner` |
 | R-VAL-9 | A bag child stops training on its validation fold, as in the legacy arenas. A fold can name a third row set for early stopping as an ablation; the adapter passes it on when the installed AutoGluon takes a third array per split, and refuses such folds otherwise. | `tabarena/method/autogluon.py::takes_stop_rows` |
-| R-VAL-10 | When the gap of a temporal task costs a fold, or leaves a fold less than a tenth of the rows it fits on without the gap (`GAP_MIN_FIT_SHARE`), the built-in splitters cut the same folds without the gap. The folds name the rule, the record lists it in `size_rules_fired`, and the entry gets the tag `gap dropped`. Built on a recommendation; the maintainer's answer to Q10 is open. | `tabarena/pipeline/validation.py::GAP_DROPPED` |
+| R-VAL-10 | The built-in splitters keep no gap. The ablation that keeps it (`DefaultValidation(gap=True)`, the study `temporal-gap`) drops it again when it costs a fold, or leaves a fold less than a tenth of the rows it fits on without the gap (`GAP_MIN_FIT_SHARE`). The folds then name the rule, the record lists it in `size_rules_fired`, and the entry gets the tag `gap dropped`. | `tabarena/pipeline/validation.py::GAP_DROPPED` |
 
 ### Scoring and post-processing
 
@@ -235,7 +235,7 @@ Each row is a decision of the design board with the id it has there.
 | D24 | A remote call that fits and predicts at once is allowed and tagged. |
 | D25 | The interactive explorers stay in the website code. |
 | D30, D49 | One settings object on the model or system class. AutoGluon's base class reads it, and TabArena adds the fields only the benchmark reads. |
-| D31 | Temporal validation: blocked folds with the gap. Forward windows, the gap and the entity rule are ablations. |
+| D31, Q10 | Temporal validation: blocked folds. The maintainer's note on Q10 (2026-12-07): the default ignores the gap for now, as BeyondArena's folds never had one. Forward windows, keeping the gap and the entity rule are ablations. |
 | D33 | A cached feature step is charged its stored seconds. |
 | D34 | The feature cache is its own Hugging Face dataset repo. |
 | D35, D42 | A certificate is required for the gates, with a recorded override. The large tier and the GPU checks run as a scheduled job on the benchmark's machine types. |

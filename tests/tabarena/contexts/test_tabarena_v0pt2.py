@@ -133,8 +133,8 @@ def test_a_study_the_arena_names_is_planned_with_its_change_on_the_tasks_it_runs
     assert WorkBatch.load(tmp_path / "batch.json") == forward
     assert settings_of(ToySystem, {}, stored).pipeline.validation == DefaultValidation(temporal="forward")
 
-    no_gap = context.plan_study("temporal-no-gap", ["ToySystem"], **options)
-    assert {item.task.name for item in no_gap.items} == {"toy_time_gap"}, "without a gap the change changes nothing"
+    with_gap = context.plan_study("temporal-gap", ["ToySystem"], **options)
+    assert {item.task.name for item in with_gap.items} == {"toy_time_gap"}, "without a gap the change changes nothing"
     one = context.plan_study("temporal-forward-windows", ["ToySystem"], datasets=["toy_time", "toy_reg"], **options)
     assert {item.task.name for item in one.items} == {"toy_time"}
 

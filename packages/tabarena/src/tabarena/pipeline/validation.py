@@ -33,8 +33,8 @@ SplitKind = Literal["kfold", "blocked", "forward", "holdout", "model_oof"]
 TINY = "tiny"
 """The rule of a small train side: 5 folds and 5 repeats (:func:`tiny_rule`)."""
 GAP_DROPPED = "gap_dropped"
-"""The rule of a temporal train side whose gap leaves a fold too few rows to fit on: the folds are cut without the
-gap (:data:`GAP_MIN_FIT_SHARE`)."""
+"""The rule of a splitter that keeps the gap (``DefaultValidation(gap=True)``) on a temporal train side whose gap
+leaves a fold too few rows to fit on: the folds are cut without the gap (:data:`GAP_MIN_FIT_SHARE`)."""
 GAP_MIN_FIT_SHARE = 0.1
 """The gap is kept while every fold keeps this share of the rows it fits on without the gap, and every fold stays
 a fold. Below it a fold validates a fit on a sliver of the rows, which says little about the method."""
@@ -114,8 +114,9 @@ class DefaultValidation:
     folds: int = 8
     temporal: Literal["blocked", "forward"] = "blocked"
     """BeyondArena's blocked folds; forward windows as an ablation."""
-    gap: bool = True
-    """Leave the outer gap out around each validation block."""
+    gap: bool = False
+    """Leave the outer gap out around each validation block. The default does not, as BeyondArena's blocked
+    folds never did: a validation block sits next to its fit rows in time. Keeping the gap is an ablation."""
     keep_entities_apart: bool = True
     """Repeat the outer rule that keeps test entities out of train."""
     rare: Literal["drop", "fit_only", "validate"] = "drop"
@@ -135,9 +136,9 @@ class DefaultValidation:
     def split(self, train: TrainData, *, k: int, repeats: int, seed: int) -> InnerSplits:
         """The folds of the task's regime with ``k`` folds and ``repeats`` repeats (one repeat on temporal tasks).
 
-        On a temporal task whose gap leaves a fold too few rows to fit on (:data:`GAP_MIN_FIT_SHARE`), the
-        folds are cut without the gap, and they name the rule :data:`GAP_DROPPED`. A gap as long as the train
-        side is such a case: every method with these folds would fail on the task otherwise.
+        With :attr:`gap`, on a temporal task whose gap leaves a fold too few rows to fit on
+        (:data:`GAP_MIN_FIT_SHARE`), the folds are cut without the gap, and they name the rule
+        :data:`GAP_DROPPED`. A gap as long as the train side is such a case.
         """
         cols, outer = train.info.column_roles, train.info.outer
         entity = cols.entity if self.keep_entities_apart else None
@@ -168,7 +169,7 @@ class DefaultValidation:
         return _with_stop_rows(splits, train, fraction=self.stop_fraction, seed=seed)
 
 
-@element("kfold", version=1)
+@element("kfold", version=2)
 @dataclass(frozen=True)
 class KFold:
     """``k`` folds and ``repeats`` repeats, cut by the task's regime and with the rules of the default."""
@@ -180,12 +181,12 @@ class KFold:
         return DefaultValidation().split(train, k=self.k, repeats=self.repeats, seed=seed)
 
 
-@element("holdout", version=1)
+@element("holdout", version=2)
 @dataclass(frozen=True)
 class Holdout:
     """One validation side of about ``fraction`` of the rows: the newest rows on temporal tasks, whole
-    groups on grouped ones, stratified rows otherwise. Rare classes and a gap that leaves no row to fit on
-    follow the default rules.
+    groups on grouped ones, stratified rows otherwise. Rare classes follow the default rule, and as in the
+    default no gap is left between the fit rows and the validated ones.
     """
 
     fraction: float
@@ -196,11 +197,8 @@ class Holdout:
         cols, n = train.info.column_roles, len(train.y)
         lone = rare_class_rows(train)
         if cols.time is not None:
-            windows = _gap_where_it_fits(
-                lambda gap: forward_windows(
-                    train, n=1, test_fraction=self.fraction, gap=gap, keep_apart=cols.entity, drop=lone
-                ),
-                cols.gap,
+            windows = forward_windows(
+                train, n=1, test_fraction=self.fraction, gap=None, keep_apart=cols.entity, drop=lone
             )
             return dataclasses.replace(windows, n_folds=1, kind="holdout")
         usable, rows = _split_rows(n, None, lone)
