@@ -166,6 +166,11 @@ def test_a_signed_off_failure_is_imputed_and_decides_the_views(ran):
     assert {"time_train_s", "time_train_s_per_1k", "time_infer_s", "median_time_infer_s_per_1k"} <= set(board.columns)
     assert board.loc[REFERENCE, ["kind", "tags"]].tolist() == ["system", ""]
     assert board.loc["ToyTuned (tuned@2)", "tags"] == "calibration: temperature"
+    assert board.loc[[REFERENCE, "ToyTuned (default)"], "imputed"].tolist() == [0.0, 0.25], "one of four cells"
+    by_dataset = evaluation.view("headline").groupby(["method", "dataset"]).metric_error.mean().unstack("method")
+    low, middle = by_dataset.min(axis=1), by_dataset.median(axis=1)
+    normalized = ((by_dataset[REFERENCE] - low) / (middle - low)).clip(0, 1).mean()
+    assert board.loc[REFERENCE, "normalized-error"] == pytest.approx(normalized)
     assert set(evaluation.leaderboard(include_elo=False, kinds=["system"]).index) == set(board.index)
 
     working = context.evaluate(

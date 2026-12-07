@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tabarena.contexts.tabarena_v0pt2.budget import N_CONFIGS, POLICY
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
@@ -315,6 +315,26 @@ class TabArenaV0pt2Context:
         at = pd.MultiIndex.from_frame(entries[["dataset", "fold"]])
         entries = entries[at.isin(pd.MultiIndex.from_frame(cells[["dataset", "fold"]]))]
         return evaluate(entries, states, cells, settings)
+
+    def website_leaderboard(
+        self, store: ResultStore, evaluation: Evaluation, view: str = "headline", **options: Any
+    ) -> pd.DataFrame:
+        """The leaderboard of a view as the table the leaderboard Space reads.
+
+        The descriptor facts of a method come from its registry entry, and whether its results are verified
+        from the pointer of its upload in ``store``.
+
+        Args:
+            store: The result store the evaluation was read from.
+            evaluation: The evaluation (:meth:`evaluate`).
+            view: The view.
+            **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.website_leaderboard`.
+        """
+        from tabarena.contexts.tabarena_v0pt2.website import website_leaderboard
+
+        evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
+        verified = {name: store.verified(name) for name in evaluated}
+        return website_leaderboard(evaluation, view, verified=verified, **options)
 
     def certificate(self, method: str) -> Certificate | None:
         """The certificate a plan schedules ``method`` under: the newest one that holds for the installed code

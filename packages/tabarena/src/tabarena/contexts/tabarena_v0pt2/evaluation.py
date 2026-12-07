@@ -313,9 +313,13 @@ class Evaluation:
         """The leaderboard bencheval computes of some rows, with the Elo anchored to the first reference entry.
 
         The board has the seconds of an entry and, when the rows state them, its seconds per 1,000 rows, each
-        aggregated as bencheval does, and the ``kind`` and the ``tags`` of the entry.
+        aggregated as bencheval does, the ``kind`` and the ``tags`` of the entry, ``imputed`` (the share of the
+        entry's cells among ``rows`` that hold an imputed value) and ``normalized-error``: the entry's mean
+        error on a dataset between the best and the median entry of the dataset, averaged over the datasets,
+        as the boards of TabArena-v0.1 and BeyondArena state it.
         """
         from bencheval.evaluator import BenchmarkEvaluator
+        from bencheval.metrics import normalized_error_per_task
 
         options = dict(options)
         elo = dict(options.pop("elo_kwargs", None) or {})
@@ -329,11 +333,15 @@ class Evaluation:
         )
         board = evaluator.leaderboard(rows[["method", *CELL, "metric_error", *times]], elo_kwargs=elo, **options)
         described = self.entries.set_index("method")
+        on_dataset = rows.groupby(["method", "dataset"], as_index=False).metric_error.mean()
+        on_dataset["normalized"] = normalized_error_per_task(on_dataset, "dataset").to_numpy()
         board = board.assign(
             kind=described.kind.reindex(board.index).to_numpy(),
             tags=described.tags.reindex(board.index).to_numpy(),
             partial=False,
             n_datasets=rows.dataset.nunique(),
+            imputed=rows.groupby("method").imputed.mean().reindex(board.index).to_numpy(),
+            **{"normalized-error": on_dataset.groupby("method").normalized.mean().reindex(board.index).to_numpy()},
         )
         board.attrs["elo_anchor"] = anchor
         return board
@@ -358,7 +366,8 @@ class Evaluation:
                 bencheval's ``leaderboard``.
 
         Returns:
-            bencheval's leaderboard with ``kind``, ``tags``, ``partial`` and ``n_datasets``.
+            bencheval's leaderboard with ``kind``, ``tags``, ``partial``, ``n_datasets``, ``imputed`` and
+            ``normalized-error``.
         """
         chosen = {name: options.pop(name) for name in ("methods", "kinds", "eligible_for") if name in options}
         rows = self.view(view, **chosen)

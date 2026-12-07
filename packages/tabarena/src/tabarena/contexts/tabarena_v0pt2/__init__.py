@@ -7,6 +7,7 @@ from tabarena.contexts.tabarena_v0pt2.context import CertificateError, TabArenaV
 from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
 from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS, StudyPlan, against_board, post_effect, seed_spread
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
+from tabarena.contexts.tabarena_v0pt2.website import method_facts, website_leaderboard, write_website_leaderboard
 
 __all__ = [
     "N_CONFIGS",
@@ -21,6 +22,9 @@ __all__ = [
     "Subset",
     "TabArenaV0pt2Context",
     "against_board",
+    "method_facts",
     "post_effect",
     "seed_spread",
+    "website_leaderboard",
+    "write_website_leaderboard",
 ]
