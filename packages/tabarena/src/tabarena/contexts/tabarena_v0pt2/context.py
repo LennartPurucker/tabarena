@@ -125,6 +125,10 @@ class TabArenaV0pt2Context:
         the two. K is the config count of the arena, and T is the fit budget a system gets on the task. A
         method with one config has its default entry only.
 
+        A config-system (:attr:`MethodEntry.config_system`) has one entry: the ensemble of its first K configs,
+        with the ``kind`` of a system. Its configs are a portfolio no model may search, so its default and its
+        tuned config are no entries of the board.
+
         Args:
             store: The result store of the arena.
             method: The method.
@@ -146,15 +150,19 @@ class TabArenaV0pt2Context:
         import pandas as pd
 
         from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner
+        from tabarena.method import method_entry
         from tabarena.store import RecordSource
 
-        planned, specs = self.configs_of(method), self.specs()
+        planned, specs, entry = self.configs_of(method), self.specs(), method_entry(method)
+        how = {"kind": entry.board_kind, "default": entry.default_pipeline}
         ran = set(store.records(method, upload=upload, governs=True, seed_replicate=seed_replicate).dataset)
 
         def of(spec: TaskSpec) -> list[pd.DataFrame]:
             source = RecordSource(store, method, upload=upload, specs=specs, release=self.release, dataset=spec.name)
-            tuner = Tuner(source, specs, planned=planned, seed_replicate=seed_replicate)
+            tuner = Tuner(source, specs, planned=planned, seed_replicate=seed_replicate, **how)
             found = [tuner.entries(k=planned)]
+            if entry.config_system:
+                return [found[0][found[0].variant == "tuned_ensemble"]]
             if planned > 1:
                 by_time = tuner.entries(budget_s={spec.name: self.policy.budget(spec, system=True).fit_s})
                 found.append(by_time[by_time.variant != "default"])
@@ -187,19 +195,23 @@ class TabArenaV0pt2Context:
 
     def cells(self, subset: str | Subset = "full") -> pd.DataFrame:
         """The outer splits of a subset: ``dataset``, ``repeat``, ``outer_fold``, and ``fold``, the position of
-        the split among the splits of its task, which is the seed column of a leaderboard.
+        the split among the splits of its task, which is the seed column of a leaderboard. ``n_train`` and
+        ``n_test`` are the rows of the split that a fit gets by default and that are predicted: an evaluation
+        states the seconds of an entry per 1,000 of them.
         """
         import pandas as pd
 
         from tabarena.contexts.tabarena_v0pt2.tuning import split_position
 
         chosen = self.subset(subset)
-        rows = [
-            {"dataset": spec.name, "repeat": repeat, "outer_fold": fold, "fold": split_position(spec, repeat, fold)}
-            for spec in self.tasks(chosen)
-            for repeat, fold in chosen.pairs(spec)
-        ]
-        return pd.DataFrame(rows, columns=["dataset", "repeat", "outer_fold", "fold"])
+        rows = []
+        for spec in self.tasks(chosen):
+            for repeat, fold in chosen.pairs(spec):
+                facts = spec.split_address(repeat, fold)
+                position = split_position(spec, repeat, fold)
+                split = {"dataset": spec.name, "repeat": repeat, "outer_fold": fold, "fold": position}
+                rows.append(split | {"n_train": facts.n_train, "n_test": facts.n_test})
+        return pd.DataFrame(rows, columns=["dataset", "repeat", "outer_fold", "fold", "n_train", "n_test"])
 
     def state(
         self,

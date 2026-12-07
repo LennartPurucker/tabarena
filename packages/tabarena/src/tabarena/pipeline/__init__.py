@@ -15,7 +15,14 @@ from tabarena.pipeline.features import (
     rows_hash,
 )
 from tabarena.pipeline.final import Auto, FinalModel, FoldModels, Refit
-from tabarena.pipeline.pipeline import DEFAULT_FEATURES, DEFAULT_PIPELINE, NO_FEATURES, SYSTEM_PIPELINE, Pipeline
+from tabarena.pipeline.pipeline import (
+    DEFAULT_FEATURES,
+    DEFAULT_PIPELINE,
+    NO_FEATURES,
+    SYSTEM_PIPELINE,
+    Pipeline,
+    departures,
+)
 from tabarena.pipeline.post import (
     Calibrator,
     DecisionRule,
@@ -93,6 +100,7 @@ __all__ = [
     "check_inner_splits",
     "check_validation",
     "default_splits",
+    "departures",
     "element",
     "forward_windows",
     "from_ref",

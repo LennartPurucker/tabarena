@@ -6,10 +6,13 @@ import importlib
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from tabarena.method.settings import MethodSettings, largest_fit_rows, settings_of, split_config
 from tabarena.method.system import SystemMethod
+
+if TYPE_CHECKING:
+    from tabarena.pipeline import Pipeline
 
 _METHODS: dict[str, MethodEntry] = {}
 ENV_METHOD_MODULES = "TABARENA_METHOD_MODULES"
@@ -26,11 +29,26 @@ class MethodEntry:
     """An AutoGluon model class, or a :class:`SystemMethod` subclass."""
     configs: Sequence[dict[str, Any]] | Callable[[int], dict[str, Any]] = ({},)
     """The ordered config list, or a function from a position to its config. Position 0 is the default."""
+    config_system: bool = False
+    """The config list is a portfolio that stands for the search of a model. The method runs its configs like
+    a model, and a board shows one entry of it: the ensemble over them, as a system."""
 
     @property
     def kind(self) -> Literal["model", "system"]:
         """Whether the class is a system or a model that AutoGluon fits."""
         return "system" if isinstance(self.cls, type) and issubclass(self.cls, SystemMethod) else "model"
+
+    @property
+    def board_kind(self) -> Literal["model", "system"]:
+        """What the method is on a board: a system, a config-system included, or a model."""
+        return "system" if self.config_system else self.kind
+
+    @property
+    def default_pipeline(self) -> Pipeline:
+        """The pipeline a method of this kind has when it states nothing."""
+        from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
+
+        return SYSTEM_PIPELINE if self.kind == "system" else DEFAULT_PIPELINE
 
     def config(self, position: int) -> dict[str, Any]:
         """The config at ``position``.

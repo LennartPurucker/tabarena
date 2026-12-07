@@ -6,14 +6,19 @@ from tabarena.method.registry import MethodEntry
 
 
 def entry_from_model_registry(name: str) -> MethodEntry | None:
-    """The model ``name`` of the model registry with its ordered config list, or ``None`` when it has none."""
-    from tabarena.models.utils import get_configs_generator_from_name
+    """The model ``name`` of the model registry with its ordered config list, or ``None`` when it has none.
+
+    A model whose registry entry is a config-system (``MethodMetadata.config_system``) is one in the entry.
+    """
+    from tabarena.models.utils import get_model_info_from_name
 
     try:
-        generator = get_configs_generator_from_name(name)
+        info = get_model_info_from_name(name)
     except (KeyError, ValueError):
         return None
-    return MethodEntry(name=name, cls=generator.model_cls, configs=_Configs(generator))
+    generator, metadata = info.search_space, info.method_metadata
+    portfolio = metadata is not None and metadata.is_config_system
+    return MethodEntry(name=name, cls=generator.model_cls, configs=_Configs(generator), config_system=portfolio)
 
 
 def entry_from_registries(name: str) -> MethodEntry | None:

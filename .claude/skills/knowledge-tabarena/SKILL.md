@@ -68,7 +68,7 @@ name that is gone.
 | R-TIME-6 | The launcher enforces every deadline from outside the item's process. A method's own handling of its time limit only decides whether it stops in time. | `tabflow/launcher.py::watch` |
 | R-TIME-7 | `warmup` sees no data and `prepare_predict` sees no test rows. Both are untimed and have the set-up limit as their deadline. A timed fit imports nothing the warm-up missed. | `tabarena/certify/checks.py::warmup` |
 | R-TIME-8 | A bag that finishes its first repeat in time counts with the repeats it finished, and the record says how many. | `tabarena/method/report.py::FitReport` |
-| R-TIME-9 | Time per 1,000 rows is computed in evaluation from stored seconds and row counts, never while a run is timed. | planned |
+| R-TIME-9 | Time per 1,000 rows is computed in evaluation from stored seconds and row counts, never while a run is timed. The fit seconds are per 1,000 rows a fit gets by default on the split, the predict seconds per 1,000 predicted rows, and a board states both next to the seconds. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::PER_1K` |
 | R-TIME-10 | A feature step read from the cache counts on a clock with the seconds its entry stored, and the seconds its read took are on no clock. The record, the time left a method is told, the deadline of the clock and a cap on the feature steps all count this way. | `tabarena/run/recorder.py::Recorder` |
 | R-TIME-11 | The warm-up of an item knows the problem type of its task, and an AutoGluon model class is then fitted once on made-up rows of that kind, with the config and the method's cheap settings, as on the legacy arenas. The random state is the same after it. `prepare` warms without a problem type and runs no such fit. | `tabarena/method/autogluon.py::AutoGluonMethod` |
 
@@ -132,7 +132,7 @@ name that is gone.
 | R-METHOD-5 | A system is a method that tunes, selects and ensembles inside one budget. It runs through `run_item` and writes the same record as a model. | `tabarena/method/system.py::SystemMethod` |
 | R-METHOD-6 | A registered system of the legacy interface runs on the v0.2 path through one bridge, with the inputs that module lists. | `tabarena/systems/_method.py::system_method` |
 | R-METHOD-7 | A method that does not take sample weights has the fit side of each inner fold resampled by them. | `tabarena/pipeline/weighting.py::PassOrResample` |
-| R-METHOD-8 | An entry with an element that is not the default carries a tag that names it. | planned |
+| R-METHOD-8 | An entry with an element that is not the default carries a tag that names it (`validation: holdout`, `features.text: none`), read from its records, and `refit` when one refit predicted the test rows. A model is held against the pipeline of a model, a system against the one of a system, and an ensembled entry has the tags of its members. | `tabarena/pipeline/pipeline.py::departures` |
 | R-METHOD-9 | A registered system is handed the task's own scorer as an option (`task_scorer`), next to the metric's name. Using it is the system's choice, and a system that optimises it reports `fit_metric_used = "task"`. | `tabarena/systems/_method.py::RegisteredSystem` |
 | R-METHOD-10 | A method declares each Hub repository it reads with a commit (`weights` in its settings, `hub_weights` on a model class). `prepare` fetches the declared commits into the run mirror, and an item of a run with a mirror reads that cache with the Hub offline, so a library that asks for a file by name gets the declared commit. One mirror resolves a branch name of a repository to one commit; a method whose code names the commit in every read declares `refs=()`, and two commits of a repository then fit into one mirror. | `tabarena/method/weights.py::HubWeights` |
 | R-METHOD-11 | Every registry model and registered system that fetches weights declares their commit. A declared commit is a commit (the Hub also serves the id of a tag, which a cache files under the commit) and holds every declared file; the `network` test checks both against the Hub. | `tests/tabarena/models/test_hub_weights.py::test_a_model_or_system_that_fetches_weights_declares_their_commit` |
@@ -146,6 +146,7 @@ name that is gone.
 | R-TUNE-2 | Two tuned views come from the same records: a fixed number of configs, and a fixed time per dataset that uses the configs of the prefix in order. | `tabarena/contexts/tabarena_v0pt2/tuning.py::tune` |
 | R-TUNE-3 | The time view charges every second on the method's clock, and a config that hit a deadline is charged the full deadline. | `tabarena/store/source.py::charged_seconds` |
 | R-TUNE-4 | A custom tuning algorithm is a system. | `tabarena/method/system.py::SystemMethod` |
+| R-TUNE-5 | A config-system is a portfolio of configs that stands for the search of a model. It runs the first configs of its portfolio like a model, the arena's count, and has one entry on a board: the ensemble over them, with the kind of a system. Its default and its tuned config are no entries. | `tabarena/method/registry.py::MethodEntry` |
 
 ### Certify
 

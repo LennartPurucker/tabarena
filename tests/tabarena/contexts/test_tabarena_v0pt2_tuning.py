@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from tabarena.contexts import TabArenaV0pt2Context
-from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, tried, tune
+from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, split_tags, tried, tune
+from tabarena.method import MethodEntry, method_entry, register_method
+from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
 from tabarena.store import RecordSource
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 from tests.tabarena.store.helpers import RELEASE, TUNED_CONFIGS
@@ -153,3 +157,40 @@ def test_the_context_gives_the_five_entries_of_a_method(hosted, context):
     one = context.entries(hosted.store(), "ToyTuned", datasets=["toy_f1"])
     assert set(one.dataset) == {"toy_f1"} and len(one) == 5
     pd.testing.assert_frame_equal(context.entries(hosted.store(), "ToyTuned", workers=4), entries)
+
+
+def test_an_entry_names_its_kind_and_the_elements_that_are_not_the_default_ones(hosted, context):
+    source, entry = RecordSource(hosted.store(), "ToyTuned"), method_entry("ToyTuned")
+    assert (entry.kind, entry.board_kind, entry.default_pipeline) == ("system", "system", SYSTEM_PIPELINE)
+
+    how = {"kind": entry.board_kind, "default": entry.default_pipeline}
+    entries = Tuner(source, context.specs(), planned=PLANNED, **how).entries(k=PLANNED)
+    assert set(entries.kind) == {"system"}
+    assert set(entries.tags) == {"calibration: temperature"}, "the toy calibrates, which no system does by default"
+    assert set(source.attempts(SYSTEM_PIPELINE).tags) == {("calibration: temperature",)}, "the failed config too"
+
+    as_model = Tuner(source, context.specs(), planned=PLANNED).entries(k=PLANNED)
+    assert set(as_model.kind) == {"model"}
+    tags = split_tags(as_model.tags.iloc[0])
+    assert {"decision: none", "features.types: none"} <= set(tags) and tags == sorted(tags)
+    of_context = context.entries(hosted.store(), "ToyTuned")
+    assert set(of_context.kind) == {"system"} and set(of_context.tags) == {"calibration: temperature"}
+
+
+def test_a_config_system_has_one_entry_the_ensemble_of_its_first_configs_as_a_system(hosted, context):
+    portfolio = MethodEntry(name="Portfolio", cls=object, configs=({}, {}), config_system=True)
+    assert (portfolio.kind, portfolio.board_kind, portfolio.default_pipeline) == ("model", "system", DEFAULT_PIPELINE)
+    assert MethodEntry(name="Model", cls=object).board_kind == "model"
+
+    five, registered = context.entries(hosted.store(), "ToyTuned"), method_entry("ToyTuned")
+    register_method(dataclasses.replace(registered, config_system=True), replace=True)
+    try:
+        one = context.entries(hosted.store(), "ToyTuned")
+        assert context.configs_of("ToyTuned") == PLANNED, "it runs the configs of a model"
+    finally:
+        register_method(registered, replace=True)
+
+    assert set(one.method) == {entry_name("ToyTuned", "tuned_ensemble", "7")} and len(one) == len(TUNED_DATASETS)
+    assert set(one.kind) == {"system"}
+    by_count = five[(five.variant == "tuned_ensemble") & (five.view == "7")]
+    pd.testing.assert_frame_equal(one.reset_index(drop=True), by_count.reset_index(drop=True))

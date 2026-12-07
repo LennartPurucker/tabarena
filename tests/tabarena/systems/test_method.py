@@ -12,7 +12,7 @@ from sklearn.linear_model import LogisticRegression, Ridge
 
 from tabarena.benchmark.exec_models import ExternalSystemModel
 from tabarena.method import FitContext, MethodEntry, method_entry, register_method
-from tabarena.pipeline import SYSTEM_PIPELINE
+from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
 from tabarena.run import Seeds, read_arrays, run_item
 from tabarena.systems import get_system_registry
 from tabarena.systems._method import DEFAULT_FIT_METRIC, RegisteredSystem, fit_scorer, handed_roles, system_method
@@ -228,6 +228,21 @@ def test_every_registered_system_is_a_method_by_the_name_of_its_generator():
         assert settings.remote == ("closed-source-api" in info.method_metadata.tags)
     with pytest.raises(KeyError, match="No method"):
         method_entry("no-such-system")
+
+
+def test_a_config_system_of_the_model_registry_runs_as_a_model_and_is_a_system_on_a_board():
+    pytest.importorskip("autogluon.tabular")
+    from tabarena.models import get_model_registry
+
+    portfolios = {
+        info.method_metadata.method for info in get_model_registry().values() if info.method_metadata.is_config_system
+    }
+    assert "LightGBM-Prep-FTE25" in portfolios
+    for name in portfolios:
+        entry = method_entry(name)
+        assert (entry.kind, entry.config_system, entry.board_kind) == ("model", True, "system")
+        assert entry.default_pipeline == DEFAULT_PIPELINE and entry.config(0) != entry.config(1)
+    assert not method_entry("LightGBM").config_system
 
 
 @pytest.mark.models

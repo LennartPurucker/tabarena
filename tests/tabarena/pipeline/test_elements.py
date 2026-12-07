@@ -8,10 +8,14 @@ import pandas as pd
 import pytest
 
 from tabarena.pipeline import (
+    DEFAULT_PIPELINE,
+    SYSTEM_PIPELINE,
     ContainerSample,
     DefaultValidation,
     Holdout,
     StratifiedSubsample,
+    Temperature,
+    departures,
     element,
     from_ref,
     ref_of,
@@ -30,6 +34,39 @@ def test_a_reference_rebuilds_its_element():
     assert from_ref({"id": "holdout", "version": 1, "params": {"fraction": 0.25}}) == Holdout(0.25)
     with pytest.raises(ValueError, match="No element"):
         from_ref({"id": "holdout", "version": 99, "params": {}})
+
+
+def test_the_elements_that_are_not_the_default_ones_are_named_as_tags():
+    assert departures(DEFAULT_PIPELINE.refs()) == ()
+    assert departures(SYSTEM_PIPELINE.refs(), SYSTEM_PIPELINE) == ()
+    assert departures({}) == (), "a failure a launcher wrote states no pipeline"
+
+    own = DEFAULT_PIPELINE.replace(
+        sampler=StratifiedSubsample(1_000),
+        validation=Holdout(0.25),
+        calibration=None,
+        features=DEFAULT_PIPELINE.features.without("text"),
+    )
+    assert departures(own.refs()) == (
+        "sampler: stratified_subsample",
+        "validation: holdout",
+        "features.text: none",
+        "calibration: none",
+    )
+    five = DEFAULT_PIPELINE.with_params({"validation.folds": 5, "features.text.n_components": 8})
+    assert departures(five.refs()) == (
+        "validation: default_validation (folds=5)",
+        "features.text: text_tfidf (n_components=8)",
+    )
+    # what a record holds after it was written and read: plain data, and lists where a tuple was
+    stored = {
+        name: {"id": ref.id, "version": ref.version + 1, "params": ref.params} for name, ref in five.refs().items()
+    }
+    assert departures(stored) == departures(five.refs()), "another version of an element is no other element"
+
+    calibrated = SYSTEM_PIPELINE.replace(calibration=Temperature(min_rows=50))
+    assert departures(calibrated.refs(), SYSTEM_PIPELINE) == ("calibration: temperature",)
+    assert "decision: none" in departures(calibrated.refs()), "a system is held against the pipeline of a system"
 
 
 def test_an_element_is_a_frozen_dataclass_with_a_unique_id():

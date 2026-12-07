@@ -9,6 +9,10 @@ Each view has two entries. The tuned entry is the tried config with the lowest v
 of its own record. The ensembled entry is a greedy ensemble of the tried configs, selected and scored by
 :class:`~tabarena.simulation.task_scored.TaskScoredEnsembleScorer`. Only configs that validated the same rows
 are compared: those of the array group of the lowest config on the split.
+
+An entry states its ``kind``, a model or a system, and its ``tags``: the pipeline elements of its records that are
+not the default ones, and ``refit`` when one refit predicted the test rows. An ensembled entry has the tags of
+its members.
 """
 
 from __future__ import annotations
@@ -21,9 +25,11 @@ import pandas as pd
 from tabarena.store.source import RecordSource, repository_of, sides_of
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from data_foundry.task import TaskSpec
+
+    from tabarena.pipeline import Pipeline
 
 ENSEMBLE_SIZE = 40
 """The greedy selection steps of an ensembled entry, as in TabArena-v0.1."""
@@ -33,6 +39,7 @@ COLUMNS = (
     "base_method",
     "variant",
     "view",
+    "kind",
     "dataset",
     "fold",
     "repeat",
@@ -51,8 +58,21 @@ COLUMNS = (
     "n_other_group",
     "n_members",
     "exit_causes",
+    "tags",
 )
 """The columns of :meth:`Tuner.entries`: bencheval's result columns, then what the entry was made of."""
+TAG_SEPARATOR = "; "
+"""What stands between the tags of an entry."""
+
+
+def join_tags(tags: Iterable[Iterable[str]]) -> str:
+    """The tags of some records as one sorted text, each tag once."""
+    return TAG_SEPARATOR.join(sorted({tag for held in tags for tag in held}))
+
+
+def split_tags(tags: str) -> list[str]:
+    """The tags of an entry, from the text :func:`join_tags` made."""
+    return [tag for tag in tags.split(TAG_SEPARATOR) if tag]
 
 
 def view_name(k: int | None) -> str:
@@ -128,6 +148,7 @@ def _row(method: str, variant: str, view: str, split: dict, rows: pd.DataFrame, 
         "n_other_group": 0,
         "n_members": 0,
         "exit_causes": ",".join(sorted(set(rows.exit_cause.dropna()))),
+        "tags": join_tags(rows.tags),
     }
     return name | split | facts | values
 
@@ -141,6 +162,7 @@ def _own(record: pd.Series) -> dict:
         "config": int(record.config),
         "n_members": 1,
         "status": "ok",
+        "tags": join_tags([record.tags]),
     }
 
 
@@ -175,6 +197,7 @@ def _tuned(
         "config": int(compared[compared.framework == mixed["post_of"]].config.iloc[0]),
         "n_members": len(used),
         "status": "ok",
+        "tags": join_tags(used.tags),
     }
     return [
         _row(method, "tuned", view, split, rows, missing, **picked),
@@ -191,6 +214,9 @@ class Tuner:
         planned: The configs the method runs on every split, counted from the default.
         ensemble_size: The greedy selection steps of an ensembled entry.
         seed_replicate: The seed replicate of the records; 0 on the board.
+        kind: What the method is on a board, ``model`` or ``system`` (:attr:`MethodEntry.board_kind`).
+        default: The pipeline of a method that states nothing, which the tags of an entry are held against;
+            the one of a model when ``None``.
     """
 
     def __init__(
@@ -201,11 +227,13 @@ class Tuner:
         planned: int,
         ensemble_size: int = ENSEMBLE_SIZE,
         seed_replicate: int = 0,
+        kind: str = "model",
+        default: Pipeline | None = None,
     ):
         from tabarena.simulation.task_scored import TaskScoredEnsembleScorer
 
-        self.method, self.specs, self.planned = source.method, specs, planned
-        attempts = source.attempts()
+        self.method, self.specs, self.planned, self.kind = source.method, specs, planned, kind
+        attempts = source.attempts(default)
         self.attempts = attempts[attempts.seed_replicate == seed_replicate]
         main = source.in_group(0)
         held = main.rows[main.rows.seed_replicate == seed_replicate]
@@ -241,6 +269,7 @@ class Tuner:
             :data:`COLUMNS`. ``status`` is ``ok``, ``failed`` (no tried config finished) or ``missing`` (no
             record yet), and ``complete`` says whether every config of the entry has a record. The default
             entry is the same under every view, and a method with one planned config has no other entry.
+            ``tags`` is one text (:func:`split_tags` gives the list).
 
         Raises:
             ValueError: Neither or both of ``k`` and ``budget_s`` are given.
@@ -257,7 +286,9 @@ class Tuner:
                 kept, missing = tried(rows, self.planned, k=k, budget_s=limit)
                 group = self._in_group.get((dataset, int(repeat), int(fold)), set())
                 out += _tuned(self.method, view, split, kept, len(missing), group, self._ensemble)
-        return pd.DataFrame(out, columns=list(COLUMNS))
+        return pd.DataFrame(out, columns=[name for name in COLUMNS if name != "kind"]).assign(kind=self.kind)[
+            list(COLUMNS)
+        ]
 
 
 def tune(

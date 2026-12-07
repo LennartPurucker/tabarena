@@ -10,6 +10,11 @@ settings of an evaluation and change without a rerun.
 A release can hold a dataset that the release a method ran on did not: an added one, or one that was built
 again. Such a dataset does not make the method incomplete. The method is partial: it keeps its place with the
 datasets it has, takes no imputed value on the others, and is in the Elo of no headline entry.
+
+The seconds of an entry are stated per 1,000 rows here, from the stored seconds and the row counts of the split:
+the fit seconds per 1,000 rows a fit gets by default, the predict seconds per 1,000 predicted rows. Nothing is
+divided while a run is timed. An entry that fitted fewer rows through a sampler of its own keeps the task's
+count and has the sampler among its tags.
 """
 
 from __future__ import annotations
@@ -31,6 +36,8 @@ CELL = ["dataset", "fold"]
 UNSUPPORTED = "unsupported_input"
 """The triage class of a cell outside a method's declared limits."""
 VIEWS = ("headline", "common_support", "eligible")
+PER_1K = {"time_train_s": ("time_train_s_per_1k", "n_train"), "time_infer_s": ("time_infer_s_per_1k", "n_test")}
+"""Per time column of a result: the column of its seconds per 1,000 rows, and the row count it is divided by."""
 
 
 @dataclass(frozen=True)
@@ -221,11 +228,13 @@ class Evaluation:
     """The entries of some methods, imputed, with what decides the views.
 
     Attributes:
-        results: One row per entry and cell (:func:`impute`), of the methods that are not incomplete. A
-            partial method has no row on a dataset it lacks.
-        entries: One row per entry: ``method``, ``base_method``, ``state``, ``cells``, ``imputed`` (cells),
-            ``imputed_share``, ``unimputable`` (cells no reference has), ``partial`` (its method lacks datasets
-            of the release) and ``headline``.
+        results: One row per entry and cell (:func:`impute`), of the methods that are not incomplete, with the
+            seconds per 1,000 rows (:data:`PER_1K`) when the cells state the rows of a split. A partial
+            method has no row on a dataset it lacks.
+        entries: One row per entry: ``method``, ``base_method``, ``kind`` (``model`` or ``system``), ``tags``
+            (the elements of its runs that are not the default ones, as one text), ``state``, ``cells``,
+            ``imputed`` (cells), ``imputed_share``, ``unimputable`` (cells no reference has), ``partial`` (its
+            method lacks datasets of the release) and ``headline``.
         states: The state of every method, incomplete ones included.
         settings: The settings of the evaluation.
     """
@@ -238,7 +247,12 @@ class Evaluation:
     """The datasets on which a method has a cell outside its declared limits."""
 
     def view(
-        self, name: str = "headline", *, methods: Sequence[str] | None = None, eligible_for: Sequence[str] = ()
+        self,
+        name: str = "headline",
+        *,
+        methods: Sequence[str] | None = None,
+        kinds: Sequence[str] | None = None,
+        eligible_for: Sequence[str] = (),
     ) -> pd.DataFrame:
         """The rows of one view of the board: one per entry and cell, as :func:`impute` gives them.
 
@@ -255,14 +269,15 @@ class Evaluation:
         Args:
             name: ``headline``, ``common_support`` or ``eligible``.
             methods: The methods in view; every evaluated method when ``None``.
+            kinds: The kinds of entry in view, ``model`` or ``system``: the pool of the board. A config-system
+                is a system. Every kind when ``None``.
             eligible_for: The methods whose limits decide the datasets of the ``eligible`` view.
 
         Raises:
             ValueError: An unknown view, or an ``eligible`` view without a method.
         """
-        results, entries = self.results, self.entries
-        if methods is not None:
-            results, entries = results[results.base_method.isin(methods)], entries[entries.base_method.isin(methods)]
+        entries = self._pool(methods, kinds)
+        results = self.results[self.results.method.isin(entries.method)]
         if name == "headline":
             rows = results[results.method.isin(entries[entries.headline].method)]
         elif name == "common_support":
@@ -280,13 +295,26 @@ class Evaluation:
         unscored = set(rows[rows.metric_error.isna()].method)
         return rows[~rows.method.isin(unscored)].reset_index(drop=True)
 
+    def _pool(self, methods: Sequence[str] | None, kinds: Sequence[str] | None) -> pd.DataFrame:
+        """The entries of some methods and kinds; ``None`` leaves a choice open."""
+        entries = self.entries
+        if methods is not None:
+            entries = entries[entries.base_method.isin(methods)]
+        if kinds is not None:
+            entries = entries[entries.kind.isin(kinds)]
+        return entries
+
     def _lacked(self, methods: Iterable[str]) -> set[str]:
         """The datasets that one of ``methods`` is evaluated without."""
         states = [self.states[name] for name in methods if name in self.states]
         return {dataset for state in states if state.partial for dataset in state.lacks}
 
     def _board(self, rows: pd.DataFrame, options: dict[str, Any]) -> pd.DataFrame:
-        """The leaderboard bencheval computes of some rows, with the Elo anchored to the first reference entry."""
+        """The leaderboard bencheval computes of some rows, with the Elo anchored to the first reference entry.
+
+        The board has the seconds of an entry and, when the rows state them, its seconds per 1,000 rows, each
+        aggregated as bencheval does, and the ``kind`` and the ``tags`` of the entry.
+        """
         from bencheval.evaluator import BenchmarkEvaluator
 
         options = dict(options)
@@ -295,10 +323,18 @@ class Evaluation:
         if anchor is None and first and first[0] in set(rows.method):
             anchor = first[0]
             elo.update(calibration_framework=anchor, calibration_elo=self.settings.anchor_elo)
-        evaluator = BenchmarkEvaluator(method_col="method", task_col="dataset", seed_column="fold")
-        columns = ["method", *CELL, "metric_error", "time_train_s", "time_infer_s"]
-        board = evaluator.leaderboard(rows[columns], elo_kwargs=elo, **options)
-        board = board.assign(partial=False, n_datasets=rows.dataset.nunique())
+        times = [name for seconds, (per_1k, _) in PER_1K.items() for name in (seconds, per_1k) if name in rows]
+        evaluator = BenchmarkEvaluator(
+            method_col="method", task_col="dataset", seed_column="fold", columns_to_agg_extra=times
+        )
+        board = evaluator.leaderboard(rows[["method", *CELL, "metric_error", *times]], elo_kwargs=elo, **options)
+        described = self.entries.set_index("method")
+        board = board.assign(
+            kind=described.kind.reindex(board.index).to_numpy(),
+            tags=described.tags.reindex(board.index).to_numpy(),
+            partial=False,
+            n_datasets=rows.dataset.nunique(),
+        )
         board.attrs["elo_anchor"] = anchor
         return board
 
@@ -318,23 +354,20 @@ class Evaluation:
         Args:
             view: The view.
             partial: Whether the headline has the rows of partial methods.
-            **options: ``methods`` and ``eligible_for`` of :meth:`view`; every other one goes to bencheval's
-                ``leaderboard``.
+            **options: ``methods``, ``kinds`` and ``eligible_for`` of :meth:`view`; every other one goes to
+                bencheval's ``leaderboard``.
 
         Returns:
-            bencheval's leaderboard with ``partial`` and ``n_datasets``.
+            bencheval's leaderboard with ``kind``, ``tags``, ``partial`` and ``n_datasets``.
         """
-        chosen = {name: options.pop(name) for name in ("methods", "eligible_for") if name in options}
+        chosen = {name: options.pop(name) for name in ("methods", "kinds", "eligible_for") if name in options}
         rows = self.view(view, **chosen)
         if view != "headline" or not partial:
             return self._board(rows, options)
-        entries = self.entries[
-            self.entries.partial
-            & (self.entries.imputed_share <= self.settings.max_imputed_share)
-            & (self.entries.unimputable == 0)
+        entries = self._pool(chosen.get("methods"), chosen.get("kinds"))
+        entries = entries[
+            entries.partial & (entries.imputed_share <= self.settings.max_imputed_share) & (entries.unimputable == 0)
         ]
-        if chosen.get("methods") is not None:
-            entries = entries[entries.base_method.isin(chosen["methods"])]
         own = self.results[self.results.method.isin(entries.method)]
         by_datasets: dict[frozenset[str], list[str]] = {}
         for method, held in own.groupby("method", sort=False):
@@ -360,14 +393,27 @@ def evaluate(
     they are not in the headline.
 
     Args:
-        entries: The entries of every method (:meth:`TabArenaV0pt2Context.entries`).
+        entries: The entries of every method (:meth:`TabArenaV0pt2Context.entries`). Entries without a ``kind``
+            are models, and entries without ``tags`` have none.
         states: The state of every method by name (:func:`method_state`).
         cells: The cells of the evaluation: ``dataset``, ``repeat``, ``outer_fold`` and ``fold`` (the position).
+            With ``n_train`` and ``n_test`` (:meth:`TabArenaV0pt2Context.cells`) the results state the seconds
+            per 1,000 rows.
         settings: The settings; the working values when ``None``.
     """
+    from tabarena.contexts.tabarena_v0pt2.tuning import join_tags, split_tags
+
     settings = settings or EvaluationSettings()
     done = [name for name, state in states.items() if state.state != "incomplete"]
+    entries = entries.assign(kind=entries.get("kind", "model"), tags=entries.get("tags", ""))
+    kinds = entries.groupby("method", sort=False).kind.first()
+    tags = entries.groupby("method", sort=False).tags.agg(lambda held: join_tags(split_tags(text) for text in held))
     results = impute(entries[entries.base_method.isin(done)], cells, settings)
+    if {"n_train", "n_test"} <= set(cells.columns):
+        counts = cells.drop_duplicates(CELL).set_index(CELL)
+        at = pd.MultiIndex.from_frame(results[CELL])
+        for seconds, (per_1k, count) in PER_1K.items():
+            results[per_1k] = results[seconds].to_numpy() / counts[count].reindex(at).to_numpy() * 1000.0
     lacked = [(name, dataset) for name in done for dataset in states[name].lacks]
     if lacked:  # a partial method has no value on a dataset it lacks, and none is imputed
         at = pd.MultiIndex.from_frame(results[["base_method", "dataset"]])
@@ -381,6 +427,8 @@ def evaluate(
             {
                 "method": method,
                 "base_method": base,
+                "kind": kinds[method],
+                "tags": tags[method],
                 "state": "complete_with_exclusions" if held.imputed.any() else "complete",
                 "cells": len(held),
                 "imputed": int(held.imputed.sum()),
@@ -393,6 +441,8 @@ def evaluate(
     columns = [
         "method",
         "base_method",
+        "kind",
+        "tags",
         "state",
         "cells",
         "imputed",

@@ -85,6 +85,8 @@ def test_a_method_with_an_open_failure_or_a_planned_item_without_a_record_is_inc
         "repeat": [0, 0, 0, 0],
         "outer_fold": [0, 1, 0, 1],
         "fold": [0, 1, 0, 1],
+        "n_train": [160, 160, 120, 120],
+        "n_test": [80, 80, 60, 60],
     }
 
     untriaged = context.state(_store(tmp, "untriaged"), "ToyTuned", subset=TWO_SPLITS)
@@ -150,6 +152,21 @@ def test_a_signed_off_failure_is_imputed_and_decides_the_views(ran):
     ]
     assert entries.loc[REFERENCE, ["state", "imputed", "headline"]].tolist() == ["complete", 0, True]
     assert len(evaluation.view("headline")) == 10 * 4, "five entries per method on four cells"
+
+    assert entries.loc[REFERENCE, ["kind", "tags"]].tolist() == ["system", ""]
+    assert set(entries[entries.base_method == "ToyTuned"].tags) == {"calibration: temperature"}
+    assert len(evaluation.view("headline", kinds=["system"])) == 10 * 4 and evaluation.view(kinds=["model"]).empty
+    rows = context.cells(TWO_SPLITS).set_index(["dataset", "fold"])
+    at = pd.MultiIndex.from_frame(evaluation.results[["dataset", "fold"]])
+    for seconds, count in (("time_train_s", "n_train"), ("time_infer_s", "n_test")):
+        per_1k = evaluation.results[seconds].to_numpy() / rows[count].reindex(at).to_numpy() * 1000
+        assert evaluation.results[f"{seconds}_per_1k"].to_numpy() == pytest.approx(per_1k)
+    assert cell.time_infer_s_per_1k == reference.time_infer_s_per_1k, "an imputed cell has the reference's seconds"
+    board = evaluation.leaderboard(include_elo=False)
+    assert {"time_train_s", "time_train_s_per_1k", "time_infer_s", "median_time_infer_s_per_1k"} <= set(board.columns)
+    assert board.loc[REFERENCE, ["kind", "tags"]].tolist() == ["system", ""]
+    assert board.loc["ToyTuned (tuned@2)", "tags"] == "calibration: temperature"
+    assert set(evaluation.leaderboard(include_elo=False, kinds=["system"]).index) == set(board.index)
 
     working = context.evaluate(
         store, ["ToySystem", "ToyTuned"], subset=TWO_SPLITS, settings=EvaluationSettings(reference=(REFERENCE,))

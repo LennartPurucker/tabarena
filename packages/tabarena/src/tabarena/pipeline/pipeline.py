@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,8 @@ from tabarena.pipeline.validation import DefaultValidation, ValidationSplitter
 from tabarena.pipeline.weighting import PassOrResample, Weighting
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from data_foundry.task import TaskInfo, TrainData
 
     from tabarena.method import Validation
@@ -106,3 +109,49 @@ DEFAULT_PIPELINE = Pipeline()
 """The pipeline of a model that states nothing else."""
 SYSTEM_PIPELINE = Pipeline(features=NO_FEATURES, calibration=None, decision=None)
 """The pipeline of a system: it does its own feature work and its own post-processing."""
+
+
+def _other(name: str, ref: dict | None, default: dict | None) -> str | None:
+    """The tag of one element against the default of its place, or ``None`` when it is the default.
+
+    Two elements are the same when their id and their parameters are. A version says how one element changed
+    over time, which is a matter of the method's version and no choice of the method.
+    """
+    if ref is not None and ref["id"] == NONE_REF.id:
+        ref = None
+    if default is not None and default["id"] == NONE_REF.id:
+        default = None
+    if ref is None:
+        return None if default is None else f"{name}: none"
+    if default is None or ref["id"] != default["id"]:
+        return f"{name}: {ref['id']}"
+    plain = {key: json.dumps(value, sort_keys=True, default=str) for key, value in ref["params"].items()}
+    usual = {key: json.dumps(value, sort_keys=True, default=str) for key, value in default["params"].items()}
+    changed = [f"{key}={json.loads(value)}" for key, value in sorted(plain.items()) if usual.get(key) != value]
+    return f"{name}: {ref['id']} ({', '.join(changed)})" if changed else None
+
+
+def departures(refs: Mapping[str, ElementRef | dict], default: Pipeline = DEFAULT_PIPELINE) -> tuple[str, ...]:
+    """The elements of a recorded pipeline that are not the ones of ``default``, each as a tag that names it.
+
+    A tag is ``<stage>: <element id>``, with the changed parameters in brackets when the element is the default
+    one under other parameters, and ``<stage>: none`` for a stage that is switched off. A feature step is named
+    as ``features.<step>``. A stage the record does not state counts as the default.
+
+    Args:
+        refs: The elements of a run as its record stores them (:meth:`Pipeline.refs`).
+        default: The pipeline a method has when it states nothing: the one of a model, or the one of a system.
+    """
+    usual = {name: dataclasses.asdict(ref) for name, ref in default.refs().items()}
+    tags = []
+    for name, ref in refs.items():
+        ref = dataclasses.asdict(ref) if isinstance(ref, ElementRef) else dict(ref)
+        if name not in usual:
+            tags.append(f"{name}: {ref['id']}")
+        elif name == "features" and ref["id"] == usual[name]["id"]:
+            steps = dict(ref["params"]["steps"])
+            known = dict(usual[name]["params"]["steps"])
+            tags += [_other(f"features.{step}", steps.get(step), known.get(step)) for step in [*known, *steps]]
+        else:
+            tags.append(_other(name, ref, usual[name]))
+    return tuple(dict.fromkeys(tag for tag in tags if tag is not None))
