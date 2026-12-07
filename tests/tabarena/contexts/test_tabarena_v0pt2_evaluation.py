@@ -187,6 +187,13 @@ def test_a_signed_off_failure_is_imputed_and_decides_the_views(ran):
     shares = working.entries.set_index("method")
     assert shares.loc["ToyTuned (default)", ["imputed_share", "headline"]].tolist() == [0.5, False]
     assert set(working.view("headline").base_method) == {"ToySystem"}, "half of the cells are above the allowed share"
+    on_binary = working.on(["toy_binary"])
+    assert set(on_binary.results.dataset) == {"toy_binary"}
+    described = on_binary.entries.set_index("method")
+    assert described.loc["ToyTuned (default)", ["cells", "imputed_share", "headline"]].tolist() == [2, 0.0, True]
+    assert set(on_binary.view("headline").base_method) == {"ToySystem", "ToyTuned"}, "nothing failed on this dataset"
+    assert working.on(["toy_reg"]).entries.set_index("method").loc["ToyTuned (default)", "imputed_share"] == 1.0
+    assert set(working.view("headline", entries=[REFERENCE, "ToyTuned (default)"]).method) == {REFERENCE}
     common = working.view("common_support")
     assert set(common.dataset) == {"toy_binary"} and set(common.base_method) == {"ToySystem", "ToyTuned"}
     assert not common.imputed.any()

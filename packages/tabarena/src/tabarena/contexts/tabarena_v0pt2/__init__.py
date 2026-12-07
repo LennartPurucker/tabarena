@@ -7,9 +7,18 @@ from tabarena.contexts.tabarena_v0pt2.context import CertificateError, TabArenaV
 from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
 from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS, StudyPlan, against_board, post_effect, seed_spread
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
-from tabarena.contexts.tabarena_v0pt2.website import method_facts, website_leaderboard, write_website_leaderboard
+from tabarena.contexts.tabarena_v0pt2.website import (
+    GRID_AXES,
+    grid_cells,
+    method_facts,
+    pool_entries,
+    website_leaderboard,
+    write_website_grid,
+    write_website_leaderboard,
+)
 
 __all__ = [
+    "GRID_AXES",
     "N_CONFIGS",
     "POLICY",
     "STUDY_PLANS",
@@ -26,5 +35,6 @@ __all__ = [
     "post_effect",
     "seed_spread",
     "website_leaderboard",
+    "write_website_grid",
     "write_website_leaderboard",
 ]

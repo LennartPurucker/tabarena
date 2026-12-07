@@ -19,6 +19,7 @@ count and has the sampler among its tags.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -252,6 +253,7 @@ class Evaluation:
         *,
         methods: Sequence[str] | None = None,
         kinds: Sequence[str] | None = None,
+        entries: Iterable[str] | None = None,
         eligible_for: Sequence[str] = (),
     ) -> pd.DataFrame:
         """The rows of one view of the board: one per entry and cell, as :func:`impute` gives them.
@@ -271,12 +273,13 @@ class Evaluation:
             methods: The methods in view; every evaluated method when ``None``.
             kinds: The kinds of entry in view, ``model`` or ``system``: the pool of the board. A config-system
                 is a system. Every kind when ``None``.
+            entries: The entries in view by name, such as those of an entrant pool; every entry when ``None``.
             eligible_for: The methods whose limits decide the datasets of the ``eligible`` view.
 
         Raises:
             ValueError: An unknown view, or an ``eligible`` view without a method.
         """
-        entries = self._pool(methods, kinds)
+        entries = self._pool(methods, kinds, entries)
         results = self.results[self.results.method.isin(entries.method)]
         if name == "headline":
             rows = results[results.method.isin(entries[entries.headline].method)]
@@ -295,13 +298,39 @@ class Evaluation:
         unscored = set(rows[rows.metric_error.isna()].method)
         return rows[~rows.method.isin(unscored)].reset_index(drop=True)
 
-    def _pool(self, methods: Sequence[str] | None, kinds: Sequence[str] | None) -> pd.DataFrame:
-        """The entries of some methods and kinds; ``None`` leaves a choice open."""
+    def on(self, datasets: Iterable[str]) -> Evaluation:
+        """The evaluation on some of its datasets, such as the classification tasks.
+
+        The rows are those of the datasets, and every entry is described anew: its share of imputed cells, and
+        with it whether it is in the headline, is the one on these datasets. A method that lacks a dataset of
+        the release stays partial only when it lacks one of these.
+        """
+        kept = set(datasets)
+        results = self.results[self.results.dataset.isin(kept)].reset_index(drop=True)
+        states = {
+            name: dataclasses.replace(state, lacks=tuple(d for d in state.lacks if d in kept))
+            for name, state in self.states.items()
+        }
+        entries = self.entries.set_index("method")
+        return Evaluation(
+            results=results,
+            entries=_describe(results, states, entries.kind, entries.tags, self.settings),
+            states=states,
+            settings=self.settings,
+            unsupported=self.unsupported[self.unsupported.dataset.isin(kept)].reset_index(drop=True),
+        )
+
+    def _pool(
+        self, methods: Sequence[str] | None, kinds: Sequence[str] | None, names: Iterable[str] | None = None
+    ) -> pd.DataFrame:
+        """The entries of some methods and kinds, or with some names; ``None`` leaves a choice open."""
         entries = self.entries
         if methods is not None:
             entries = entries[entries.base_method.isin(methods)]
         if kinds is not None:
             entries = entries[entries.kind.isin(kinds)]
+        if names is not None:
+            entries = entries[entries.method.isin(set(names))]
         return entries
 
     def _lacked(self, methods: Iterable[str]) -> set[str]:
@@ -362,18 +391,19 @@ class Evaluation:
         Args:
             view: The view.
             partial: Whether the headline has the rows of partial methods.
-            **options: ``methods``, ``kinds`` and ``eligible_for`` of :meth:`view`; every other one goes to
-                bencheval's ``leaderboard``.
+            **options: ``methods``, ``kinds``, ``entries`` and ``eligible_for`` of :meth:`view`; every other one
+                goes to bencheval's ``leaderboard``.
 
         Returns:
             bencheval's leaderboard with ``kind``, ``tags``, ``partial``, ``n_datasets``, ``imputed`` and
             ``normalized-error``.
         """
-        chosen = {name: options.pop(name) for name in ("methods", "kinds", "eligible_for") if name in options}
+        names = ("methods", "kinds", "entries", "eligible_for")
+        chosen = {name: options.pop(name) for name in names if name in options}
         rows = self.view(view, **chosen)
         if view != "headline" or not partial:
             return self._board(rows, options)
-        entries = self._pool(chosen.get("methods"), chosen.get("kinds"))
+        entries = self._pool(chosen.get("methods"), chosen.get("kinds"), chosen.get("entries"))
         entries = entries[
             entries.partial & (entries.imputed_share <= self.settings.max_imputed_share) & (entries.unimputable == 0)
         ]
@@ -388,6 +418,53 @@ class Evaluation:
         out = pd.concat(boards) if len(boards) > 1 else boards[0]
         out.attrs = dict(boards[0].attrs)
         return out
+
+
+def _describe(
+    results: pd.DataFrame,
+    states: Mapping[str, MethodState],
+    kinds: Mapping[str, str],
+    tags: Mapping[str, str],
+    settings: EvaluationSettings,
+) -> pd.DataFrame:
+    """One row per entry of some results: its cells, how many are imputed, and whether it is in the headline.
+
+    An entry is partial when its method lacks a dataset; its rows are then on fewer datasets than the others.
+    """
+    rows = []
+    for (method, base), held in results.groupby(["method", "base_method"], sort=False):
+        share = float(held.imputed.mean())
+        unimputable = int(held.metric_error.isna().sum())
+        partial = states[base].partial
+        rows.append(
+            {
+                "method": method,
+                "base_method": base,
+                "kind": kinds[method],
+                "tags": tags[method],
+                "state": "complete_with_exclusions" if held.imputed.any() else "complete",
+                "cells": len(held),
+                "imputed": int(held.imputed.sum()),
+                "imputed_share": share,
+                "unimputable": unimputable,
+                "partial": partial,
+                "headline": share <= settings.max_imputed_share and unimputable == 0 and not partial,
+            }
+        )
+    columns = [
+        "method",
+        "base_method",
+        "kind",
+        "tags",
+        "state",
+        "cells",
+        "imputed",
+        "imputed_share",
+        "unimputable",
+        "partial",
+        "headline",
+    ]
+    return pd.DataFrame(rows, columns=columns)
 
 
 def evaluate(
@@ -427,39 +504,7 @@ def evaluate(
     if lacked:  # a partial method has no value on a dataset it lacks, and none is imputed
         at = pd.MultiIndex.from_frame(results[["base_method", "dataset"]])
         results = results[~at.isin(lacked)].reset_index(drop=True)
-    rows = []
-    for (method, base), held in results.groupby(["method", "base_method"], sort=False):
-        share = float(held.imputed.mean())
-        unimputable = int(held.metric_error.isna().sum())
-        partial = states[base].partial
-        rows.append(
-            {
-                "method": method,
-                "base_method": base,
-                "kind": kinds[method],
-                "tags": tags[method],
-                "state": "complete_with_exclusions" if held.imputed.any() else "complete",
-                "cells": len(held),
-                "imputed": int(held.imputed.sum()),
-                "imputed_share": share,
-                "unimputable": unimputable,
-                "partial": partial,
-                "headline": share <= settings.max_imputed_share and unimputable == 0 and not partial,
-            }
-        )
-    columns = [
-        "method",
-        "base_method",
-        "kind",
-        "tags",
-        "state",
-        "cells",
-        "imputed",
-        "imputed_share",
-        "unimputable",
-        "partial",
-        "headline",
-    ]
+    described = _describe(results, states, kinds, tags, settings)
     position = cells.set_index(["dataset", "repeat", "outer_fold"]).fold
     limited = []
     for name in done:
@@ -471,7 +516,7 @@ def evaluate(
         limited += [{"base_method": name, "dataset": dataset} for dataset in sorted({key[0] for key in known})]
     return Evaluation(
         results=results,
-        entries=pd.DataFrame(rows, columns=columns),
+        entries=described,
         states=dict(states),
         settings=settings,
         unsupported=pd.DataFrame(limited, columns=["base_method", "dataset"]),

@@ -8,10 +8,16 @@ given by the caller (:meth:`tabarena.store.ResultStore.verified`).
 
 The columns and their rounding are those of the tables of TabArena-v0.1 and BeyondArena
 (:func:`tabarena.website.website_format.format_columns`), so the Space reads a table of v0.2 with the code it has.
+
+The Space filters a leaderboard by choosing a folder: one table per entrant pool and per cell of a grid of
+dataset filters (:data:`GRID_AXES`). :func:`write_website_grid` writes that folder. Which datasets a cell holds is
+read from the catalog of the release (``data_foundry.release.datasets_table``), so no dataset is named here.
 """
 
 from __future__ import annotations
 
+import itertools
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -19,8 +25,7 @@ import pandas as pd
 from tabarena.contexts.tabarena_v0pt2.evaluation import PER_1K
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
-    from pathlib import Path
+    from collections.abc import Callable, Iterable, Mapping
 
     from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation
 
@@ -39,6 +44,40 @@ FACTS = (
     "LeakageDatasets",
 )
 """The columns of :func:`method_facts`."""
+Cell = tuple[str, ...]
+"""One key per axis of a grid, in the order of the axes."""
+GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
+    "split": {
+        "all": None,
+        "random": lambda catalog: catalog.split_kind == "iid",
+        "temporal": lambda catalog: catalog.split_kind == "temporal",
+        "grouped": lambda catalog: catalog.split_kind == "grouped",
+    },
+    "size": {
+        "all": None,
+        "tiny": lambda catalog: catalog.n_train_max <= 1_000,
+        "small": lambda catalog: catalog.n_train_max.between(1_001, 10_000),
+        "medium": lambda catalog: catalog.n_train_max.between(10_001, 100_000),
+        "large": lambda catalog: catalog.n_train_max > 100_000,
+    },
+    "features": {
+        "all": None,
+        "low-dim": lambda catalog: catalog.n_features <= 100,
+        "high-dim": lambda catalog: catalog.n_features > 100,
+        "text": lambda catalog: catalog.feature_kinds.str.contains(r"\btext:"),
+    },
+    "tasks": {
+        "all": None,
+        "classification": lambda catalog: catalog.problem_type != "regression",
+        "regression": lambda catalog: catalog.problem_type == "regression",
+        "binary": lambda catalog: catalog.problem_type == "binary",
+        "multiclass": lambda catalog: catalog.problem_type == "multiclass",
+    },
+}
+"""The filters of the leaderboard: per axis, the keys a reader chooses from and the datasets of the catalog a key
+keeps (every dataset for ``None``). The size is the largest number of rows a fit gets on a split of the dataset.
+The axes, their keys and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout."""
+N_DATASETS_FILE = "n_datasets.json"
 WEBSITE_TIMES = {"time_train_s": "median_time_train_s_per_1K", "time_infer_s": "median_time_infer_s_per_1K"}
 """Per time column of a result, the column of a website table that holds its median seconds per 1,000 rows."""
 
@@ -158,9 +197,145 @@ def website_leaderboard(
 
 def write_website_leaderboard(table: pd.DataFrame, folder: str | Path) -> Path:
     """Write a website table into ``folder`` under the name the Space reads; returns the file."""
-    from pathlib import Path
-
     path = Path(folder) / LEADERBOARD_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(path, index=False)
     return path
+
+
+def cell_path(cell: Cell, axes: Mapping[str, Any] = GRID_AXES) -> Path:
+    """The folder of one cell inside the folder of a pool, such as ``split_all/size_tiny/features_all/tasks_all``."""
+    return Path(*(f"{axis}_{key}" for axis, key in zip(axes, cell, strict=True)))
+
+
+def grid_cells(
+    catalog: pd.DataFrame,
+    axes: Mapping[str, Mapping[str, Callable[[pd.DataFrame], pd.Series] | None]] = GRID_AXES,
+) -> dict[Cell, list[str]]:
+    """The datasets of every cell of a grid, by cell, the unfiltered cell first.
+
+    Args:
+        catalog: One row per dataset with its ``name`` and the columns the filters read: the datasets table of
+            the release, or the rows of it that are evaluated.
+        axes: The grid.
+
+    Returns:
+        The names of the datasets that every key of a cell keeps, sorted. A cell without a dataset is left out.
+    """
+    kept = {
+        (axis, key): pd.Series(True, index=catalog.index) if keep is None else keep(catalog).astype(bool)
+        for axis, keys in axes.items()
+        for key, keep in keys.items()
+    }
+    cells = {}
+    for cell in itertools.product(*axes.values()):
+        inside = pd.Series(True, index=catalog.index)
+        for axis, key in zip(axes, cell, strict=True):
+            inside &= kept[axis, key]
+        if inside.any():
+            cells[cell] = sorted(catalog.name[inside])
+    return cells
+
+
+def pool_entries(evaluation: Evaluation, facts: pd.DataFrame | None = None) -> dict[str, list[str]]:
+    """The entries of an evaluation that compete in each entrant pool, by the key of the pool.
+
+    An entry competes as what the board calls it, so the entry of a config-system needs a pool with systems. Its
+    tags and its leakage warning are those of its method in the registry.
+
+    Args:
+        evaluation: The evaluation.
+        facts: The descriptor facts by method (:func:`method_facts`); read from the registries when ``None``.
+
+    Returns:
+        Per key of :data:`tabarena.evaluation.entrants.ENTRANT_POOLS`, in its order, the names of the entries.
+    """
+    from tabarena.evaluation.entrants import ENTRANT_POOLS, has_leakage_warning
+
+    entries = evaluation.entries
+    facts = method_facts(entries.base_method.unique()) if facts is None else facts
+    tags = {name: [tag for tag in text.split(";") if tag] for name, text in facts.Tags.items()}
+    leaks = {name: has_leakage_warning(text) for name, text in facts.Leakage.items()}
+    return {
+        pool.key: [
+            entry.method
+            for entry in entries.itertuples()
+            if pool.admits(entry.kind, tags[entry.base_method], leakage=leaks[entry.base_method])
+        ]
+        for pool in ENTRANT_POOLS
+    }
+
+
+def write_website_grid(
+    evaluation: Evaluation,
+    catalog: pd.DataFrame,
+    folder: str | Path,
+    view: str = "headline",
+    *,
+    verified: Mapping[str, bool] | None = None,
+    facts: pd.DataFrame | None = None,
+    axes: Mapping[str, Mapping[str, Callable[[pd.DataFrame], pd.Series] | None]] = GRID_AXES,
+    min_datasets: int = 1,
+    **options: Any,
+) -> dict[Path, int]:
+    """Write the leaderboard of every entrant pool and every cell of a grid, as the leaderboard Space reads them.
+
+    The table of a pool and a cell is ``entrants_<pool>/<cell>/website_leaderboard.csv``
+    (:func:`cell_path`). It is the leaderboard of the pool's entries on the cell's datasets
+    (:meth:`Evaluation.on`), so the headline of a cell holds the entries with few enough imputed cells on its
+    datasets. ``n_datasets.json`` states the datasets of every table written, by its folder. A cell is not
+    written for a pool with fewer than two entries in the view, and pools with the same entries on the same
+    datasets are computed once.
+
+    Args:
+        evaluation: The evaluation.
+        catalog: The datasets table of the release (:meth:`TabArenaV0pt2Context.catalog`). Datasets that are
+            not evaluated are ignored.
+        folder: The folder to write into; tables it holds under other names are kept.
+        view: The view of every table.
+        verified: Per method, whether a maintainer has verified its upload.
+        facts: The descriptor facts by method; read from the registries when ``None``.
+        axes: The grid.
+        min_datasets: The fewest datasets of a cell that is written.
+        **options: Passed to :func:`website_leaderboard`.
+
+    Returns:
+        The number of datasets of every table written, by its folder relative to ``folder``.
+    """
+    from tabarena.website.process_artifacts_to_website import write_n_datasets_index
+
+    folder = Path(folder)
+    facts = method_facts(evaluation.entries.base_method.unique()) if facts is None else facts
+    evaluated = catalog[catalog.name.isin(set(evaluation.results.dataset))]
+    cells = {cell: names for cell, names in grid_cells(evaluated, axes).items() if len(names) >= min_datasets}
+    pools = pool_entries(evaluation, facts)
+    restricted = {frozenset(names): None for names in cells.values()}
+    tables: dict[tuple[frozenset[str], frozenset[str]], pd.DataFrame | None] = {}
+    counts: dict[Path, int] = {}
+    for pool, names in pools.items():
+        for cell, datasets in cells.items():
+            key = (frozenset(names), frozenset(datasets))
+            if key not in tables:
+                if restricted[key[1]] is None:
+                    restricted[key[1]] = evaluation.on(datasets)
+                on_cell = restricted[key[1]]
+                shown = on_cell.view(view, entries=names, **_view_options(options))
+                tables[key] = (
+                    website_leaderboard(on_cell, view, verified=verified, facts=facts, entries=names, **options)
+                    if shown.method.nunique() >= 2
+                    else None
+                )
+            table = tables[key]
+            if table is None:
+                continue
+            path = Path(f"entrants_{pool}") / cell_path(cell, axes)
+            write_website_leaderboard(table, folder / path)
+            counts[path] = table.attrs["n_datasets"]
+    folder.mkdir(parents=True, exist_ok=True)
+    write_n_datasets_index(folder, counts)
+    return counts
+
+
+def _view_options(options: Mapping[str, Any]) -> dict[str, Any]:
+    """The options of a leaderboard that choose its view (:meth:`Evaluation.view`)."""
+    return {name: options[name] for name in ("methods", "kinds", "eligible_for") if name in options}
