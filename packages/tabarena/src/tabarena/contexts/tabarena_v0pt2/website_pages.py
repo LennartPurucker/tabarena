@@ -8,6 +8,9 @@ they are built for a table of one tuning view (:func:`tabarena.contexts.tabarena
 Two more pages read a second evaluation, the one of the tuning trajectories
 (:meth:`TabArenaV0pt2Context.evaluate` with ``ks``): the trajectory page, and the trajectory chart of the
 per-dataset browser. The trajectory of a method is its ensembled entry over the config counts, from its default.
+
+An entrant pool also has static figures across the filters of the grid (:func:`overview_figures`): the best
+model of every family and every model, one column per filter.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping, Sequence
 
     from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation
 
@@ -37,6 +40,10 @@ SPLIT_NAMES = {"iid": "random"}
 VARIANT_LABELS = {"default": "Default", "tuned": "Tuned", "tuned_ensemble": "Tuned + Ens."}
 """Per variant of an entry, how the charts label it."""
 API_TAG = "closed-source-api"
+OVERVIEW_FOLDER = "result_plots"
+"""The folder of an entrant pool that holds its overview figures."""
+OVERVIEW_AXES = ("split", "size", "features")
+"""The axes of the grid that an overview figure walks, one filter at a time."""
 
 
 def pareto_points(rows: pd.DataFrame) -> pd.DataFrame:
@@ -210,7 +217,7 @@ def trajectory_points(
 
     Returns:
         The columns of :func:`pareto_points` without the variant, and ``n_configs``. Empty when the view holds
-        fewer than two points.
+        fewer than two points. ``attrs["n_datasets"]`` is the number of datasets of the board.
     """
     from tabarena.contexts.tabarena_v0pt2.website import _view_options, website_rows
 
@@ -224,7 +231,9 @@ def trajectory_points(
     rows = website_rows(trajectories, board, facts=facts)
     points = pareto_points(rows).drop(columns="variant")
     points["n_configs"] = rows.entry.map(chosen.set_index("entry").n_configs).to_numpy()
-    return points.sort_values(["method", "n_configs"], ignore_index=True)
+    points = points.sort_values(["method", "n_configs"], ignore_index=True)
+    points.attrs["n_datasets"] = int(board.n_datasets.max())
+    return points
 
 
 def per_dataset_trajectories(
@@ -387,3 +396,109 @@ def per_dataset_page(
         size_buckets=BEYONDARENA_SIZE_BUCKETS,  # the sizes of GRID_AXES
         page_title=f"{arena} per-dataset results" + (f" — {label}" if label else ""),
     )
+
+
+def overview_label(cell: Sequence[str], axes: Iterable[str]) -> str | None:
+    """The column of the overview figures that a cell of the grid is.
+
+    Returns:
+        ``full`` for the cell without a filter, the key of a cell with one filter on an axis of
+        :data:`OVERVIEW_AXES`, such as ``temporal``, and ``None`` for every other cell.
+    """
+    filtered = [(axis, key) for axis, key in zip(axes, cell, strict=True) if key != "all"]
+    if not filtered:
+        return "full"
+    (axis, key), *more = filtered
+    return key if not more and axis in OVERVIEW_AXES else None
+
+
+def overview_frame(rows: pd.DataFrame, n_datasets: int) -> pd.DataFrame:
+    """The rows of one table as a column of the overview figures.
+
+    A method is named by its display name. A model has its variant as ``method_subtype``. A system has no
+    subtype and one row, the one of its strongest variant, because a figure draws a system once. The rows of
+    partial methods are left out: their numbers are of another board.
+
+    Args:
+        rows: The rows of the board of one tuning view
+            (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+        n_datasets: The datasets of the table.
+    """
+    strength = {"tuned_ensemble": 0, "tuned": 1, "default": 2}
+    kept = rows[~rows.partial.astype(bool)]
+    system = kept.MethodClass == "system"
+    strongest = kept[system].assign(rank=kept.variant.map(strength)).sort_values("rank", kind="stable")
+    kept = pd.concat([kept[~system], strongest.drop_duplicates("model").drop(columns="rank")], ignore_index=True)
+    system = kept.MethodClass == "system"
+    frame = pd.DataFrame(
+        {
+            "method": kept.model.to_numpy(),
+            "method_subtype": kept.variant.where(~system, None).to_numpy(),
+            "family": kept.TypeName.to_numpy(),
+            "n_datasets_total": n_datasets,
+        }
+    )
+    numbers = ("elo", "elo+", "elo-", "improvability", "improvability+", "improvability-", "imputed")
+    return frame.assign(**{name: kept[name].to_numpy() for name in numbers if name in kept})
+
+
+def overview_figures(frames: Mapping[str, pd.DataFrame], folder: str | Path) -> list[Path]:
+    """Write the overview figures of one entrant pool: its Elo and its improvability across the filters of the grid.
+
+    Per metric there are two figures (:func:`tabarena.plot.subset_results.plot_subset_results`): one line per
+    family and variant with the best model of the family, and one marker per model. The families are those of
+    the registries, so every model of the board is in a figure.
+
+    Args:
+        frames: Per column (:func:`overview_label`), the frame of its table (:func:`overview_frame`).
+        folder: The folder to write into, :data:`OVERVIEW_FOLDER` of the pool.
+
+    Returns:
+        The files written, ``<kind>_<metric>.png.zip`` each: the Space unzips a figure when it is asked for.
+    """
+    from tabarena.plot.subset_results import SYSTEM_SUBTYPE, plot_subset_results
+    from tabarena.website.process_pngs import process_png
+    from tabarena.website.website_format import Constants
+
+    drawn = {
+        Constants.foundational: ("TFM", "X"),
+        Constants.neural_network: ("MLP", "v"),
+        Constants.tree: ("GBDT", "^"),
+        Constants.baseline: ("Baseline", "o"),
+        Constants.other: ("Other", "D"),
+    }
+    every = pd.concat(list(frames.values()), ignore_index=True)
+    models = every[every.method_subtype.notna()]
+    systems = sorted(set(every.method[every.method_subtype.isna()]))
+    lines: dict[str, dict] = {}
+    markers: dict[str, dict] = {}
+    for family, (line, marker) in drawn.items():
+        names = sorted(set(models.method[models.family == family]))
+        if not names:
+            continue
+        if family == Constants.foundational:  # one line: the strongest variant a foundation model has
+            lines[line] = {"family": line, "subtype": "ICL", "methods": names}
+            markers[family] = {"methods": names, "marker": marker, "zboost": 1000}
+            continue
+        tuned, default = ([(name, variant) for name in names] for variant in ("tuned_ensemble", "default"))
+        lines[f"{line} (T+E)"] = {"family": line, "subtype": "T+E", "methods": tuned}
+        lines[f"{line} (D)"] = {"family": line, "subtype": "D", "methods": default}
+        markers[family] = {"methods": names, "marker": marker}
+    if systems:
+        of_systems = [(name, SYSTEM_SUBTYPE) for name in systems]
+        lines["System"] = {"family": "System", "subtype": "S", "methods": of_systems}
+        markers["System"] = {"methods": systems, "marker": "P"}
+    folder = Path(folder)
+    plot_subset_results(
+        dict(frames),
+        folder,
+        metrics=("elo", "improvability"),
+        systems=systems,
+        family_groups=lines,
+        marker_groups=markers,
+    )
+    for pdf in folder.glob("*.pdf"):
+        pdf.unlink()
+    for png in sorted(folder.glob("*.png")):
+        process_png(str(png))
+    return sorted(folder.glob("*.png.zip"))
