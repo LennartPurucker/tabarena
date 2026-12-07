@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from tabarena.contexts import TabArenaV0pt2Context
-from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, split_tags, tried, tune
+from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, entry_parts, split_tags, tried, tune
 from tabarena.method import MethodEntry, method_entry, register_method
 from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, SYSTEM_PIPELINE
 from tabarena.store import RecordSource
@@ -21,6 +21,15 @@ PLANNED = len(TUNED_CONFIGS)
 
 def _attempts(charged: dict[int, float]) -> pd.DataFrame:
     return pd.DataFrame({"config": list(charged), "charged_s": list(charged.values())})
+
+
+def test_the_name_of_an_entry_states_its_variant_and_its_tuning_view():
+    for variant, view in (("default", ""), ("tuned", "25"), ("tuned_ensemble", "25"), ("tuned", "T")):
+        assert entry_parts(entry_name("Real (MLP)", variant, view), "Real (MLP)") == (variant, view)
+    assert entry_name("RealMLP", "tuned_ensemble", "T") == "RealMLP (tuned@T + ensemble)"
+    for other in ("RealMLP", "RealMLP (tuned)", "TabM (default)"):
+        with pytest.raises(ValueError, match="not an entry"):
+            entry_parts(other, "RealMLP")
 
 
 def test_a_view_tries_configs_by_count_or_within_a_time_budget():

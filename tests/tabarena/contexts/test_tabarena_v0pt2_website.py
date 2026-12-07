@@ -19,11 +19,22 @@ from tabarena.contexts.tabarena_v0pt2.website import (
     grid_cells,
     method_facts,
     pool_entries,
+    view_entries,
     website_leaderboard,
+    website_rows,
     write_website_grid,
     write_website_leaderboard,
 )
+from tabarena.contexts.tabarena_v0pt2.website_pages import (
+    PAGES,
+    TABLE_PAGE,
+    WINRATE_PAGE,
+    pareto_points,
+    website_pages,
+    winrate_matrix,
+)
 from tabarena.store import ResultStore, layout, write_references
+from tabarena.website.page_pack import PAGES_FILE, read_page_pack
 from tabarena.website.website_format import Constants, format_leaderboard
 from tests.tabarena.store.conftest import host
 from tests.tabarena.store.helpers import ARENA, RELEASE, register_toys, release, run
@@ -110,8 +121,20 @@ def test_a_board_is_written_in_the_columns_the_space_reads(evaluation, tmp_path)
 
     pointer = Path(store.root) / layout.current_key(ARENA, "ToySystem")
     pointer.write_text(json.dumps(json.loads(pointer.read_text()) | {"verified": True}))
-    of_store = TabArenaV0pt2Context(RELEASE, n_configs=2).website_leaderboard(store, evaluated)
-    assert of_store.set_index("Model").Verified.to_dict() == rows.Verified.to_dict()
+    context = TabArenaV0pt2Context(RELEASE, n_configs=2)
+    every_entry = context.website_leaderboard(store, evaluated, tuning=None)
+    assert every_entry.set_index("Model").Verified.to_dict() == rows.Verified.to_dict()
+
+    assert view_entries(evaluated, "2") == [name for name in evaluated.entries.method if "@T" not in name]
+    one_view = context.website_leaderboard(store, evaluated)
+    assert sorted(one_view.Model) == sorted(
+        f"{method} ({variant})"
+        for method in ("ToySystem", "ToyTuned")
+        for variant in ("default", "tuned", "tuned + ensembled")
+    ), "the tuning view of the arena's config count, named as the Space names the variants"
+    in_time = website_leaderboard(evaluated, tuning="T").set_index("Model")
+    board_of_time = evaluated.leaderboard(entries=view_entries(evaluated, "T"))
+    assert in_time.loc["ToyTuned (tuned)", "Elo [⬆️]"] == round(board_of_time.loc["ToyTuned (tuned@T)", "elo"])
 
     facts = method_facts(["ToySystem", "ToyTuned"])
     facts.loc["ToyTuned", ["display_name", "Organization"]] = ["Toy Tuned", "Toys"]
@@ -197,12 +220,56 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
     assert whole.Model.tolist() == table.Model.tolist()
     assert whole["Elo [⬆️]"].tolist() == table["Elo [⬆️]"].tolist()
     one = pd.read_csv(tmp_path / "site" / "entrants_open" / regression / LEADERBOARD_FILE)
-    on_regression = website_leaderboard(evaluated.on(["toy_reg"]))
+    on_regression = website_leaderboard(evaluated.on(["toy_reg"]), tuning="2")
     assert one.set_index("Model")["Elo [⬆️]"].to_dict() == on_regression.set_index("Model")["Elo [⬆️]"].to_dict()
     models = pd.read_csv(tmp_path / "site" / "entrants_models" / everything / LEADERBOARD_FILE)
-    assert set(models.MethodClass) == {"model"} and len(models) == (evaluated.entries.kind == "model").sum()
+    assert set(models.MethodClass) == {"model"}
+    assert sorted(models.Model) == ["ToyTuned (default)", "ToyTuned (tuned + ensembled)", "ToyTuned (tuned)"]
+
+    version, pages = read_page_pack(tmp_path / "site" / PAGES_FILE)
+    assert version and set(pages) == {f"{path.as_posix()}/{name}" for path in counts for name in PAGES}
+    of_table = pages[f"entrants_open/{everything.as_posix()}/{TABLE_PAGE}"].decode()
+    assert "TabArena-v0.2 leaderboard table" in of_table and "ToyTuned" in of_table
+    assert "regression" in pages[f"entrants_open/{regression.as_posix()}/{WINRATE_PAGE}"].decode()
 
     few = write_website_grid(evaluated, catalog, tmp_path / "few", min_datasets=2, kinds=["system"])
     assert few and set(few.values()) == {2}
     assert {path.parts[-1] for path in few} == {"tasks_all"}, "a filter by task keeps one of the two datasets"
     assert not any(path.parts[0] == "entrants_models" for path in few), "a pool without two entries has no table"
+    assert not (tmp_path / "few" / PAGES_FILE).exists(), "the pages are of one tuning view"
+    with pytest.raises(ValueError, match="tuning view"):
+        write_website_grid(evaluated, catalog, tmp_path / "few", pages=True)
+
+
+def test_the_pages_of_a_board_have_its_points_and_its_win_rates(evaluation):
+    _, evaluated = evaluation
+    shown = view_entries(evaluated, "2")
+    board = evaluated.leaderboard(entries=shown, include_mrr=True)
+    rows = website_rows(evaluated, board, tuning="2")
+    assert rows.set_index("entry").method.to_dict() == {
+        f"{method} ({entry})": f"{method} ({name})"
+        for method in ("ToySystem", "ToyTuned")
+        for entry, name in (("default", "default"), ("tuned@2", "tuned"), ("tuned@2 + ensemble", "tuned + ensemble"))
+    }
+
+    points = pareto_points(rows).set_index(["method", "variant"])
+    assert sorted(points.index) == sorted(
+        (method, variant) for method in ("ToySystem", "ToyTuned") for variant in ("Default", "Tuned", "Tuned + Ens.")
+    )
+    by_entry = board.loc["ToyTuned (tuned@2)"]
+    point = points.loc[("ToyTuned", "Tuned")]
+    assert (point.elo, point.imp) == (by_entry.elo, pytest.approx(by_entry.improvability * 100))
+    assert (point.x_train, point.x_infer_task_mean) == (by_entry.median_time_train_s_per_1k, by_entry.time_infer_s)
+    assert not point.api and not point.imputed
+    assert not any(name.startswith("x_total") for name in points.columns), "a board of v0.2 has no total time"
+
+    results = evaluated.view("headline", entries=shown)
+    matrix = winrate_matrix(evaluated, rows, results)
+    assert sorted(matrix.index) == sorted(rows.method) and sorted(matrix.columns) == sorted(rows.method)
+    off_diagonal = matrix.loc["ToySystem (default)", "ToyTuned (default)"]
+    assert off_diagonal + matrix.loc["ToyTuned (default)", "ToySystem (default)"] == pytest.approx(1.0)
+
+    table = website_leaderboard(evaluated, tuning="2")
+    pages = website_pages(evaluated, rows, table, results, label="toys")
+    assert set(pages) == set(PAGES)
+    assert all(page.startswith(b"<!") and b"toys" in page for page in pages.values())

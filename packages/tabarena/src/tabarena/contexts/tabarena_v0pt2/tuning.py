@@ -87,6 +87,25 @@ def entry_name(method: str, variant: str, view: str = "") -> str:
     return f"{method} (tuned@{view}{' + ensemble' if variant == 'tuned_ensemble' else ''})"
 
 
+def entry_parts(entry: str, method: str) -> tuple[str, str]:
+    """The variant and the tuning view of an entry of ``method``, as :func:`entry_name` took them.
+
+    Raises:
+        ValueError: ``entry`` is not the name of an entry of ``method``.
+    """
+    if entry == f"{method} (default)":
+        return "default", ""
+    for variant, end in (("tuned_ensemble", " + ensemble)"), ("tuned", ")")):
+        start = f"{method} (tuned@"
+        if (
+            entry.startswith(start)
+            and entry.endswith(end)
+            and entry_name(method, variant, entry[len(start) : -len(end)]) == entry
+        ):
+            return variant, entry[len(start) : -len(end)]
+    raise ValueError(f"{entry!r} is not an entry of {method!r}.")
+
+
 def split_position(spec: TaskSpec, repeat: int, fold: int) -> int:
     """The position of an outer split among the splits of its task, ordered by repeat and fold."""
     return sorted((facts.repeat, facts.fold) for facts in spec.split_facts).index((repeat, fold))

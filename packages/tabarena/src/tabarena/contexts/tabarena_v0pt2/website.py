@@ -9,6 +9,12 @@ given by the caller (:meth:`tabarena.store.ResultStore.verified`).
 The columns and their rounding are those of the tables of TabArena-v0.1 and BeyondArena
 (:func:`tabarena.website.website_format.format_columns`), so the Space reads a table of v0.2 with the code it has.
 
+A method has five entries on the board of v0.2: its default, and a tuned and an ensembled entry for each of the
+two tuning views. The Space and its explorer pages know three variants of a method: default, tuned, and tuned and
+ensembled. A website table of one tuning view (``tuning``) holds the default entries and those of that view, named
+as the Space names the variants (:data:`VARIANTS`), so every page of the Space reads it. Without a tuning view a
+table holds every entry under its own name.
+
 The Space filters a leaderboard by choosing a folder: one table per entrant pool and per cell of a grid of
 dataset filters (:data:`GRID_AXES`). :func:`write_website_grid` writes that folder. Which datasets a cell holds is
 read from the catalog of the release (``data_foundry.release.datasets_table``), so no dataset is named here.
@@ -78,6 +84,8 @@ GRID_AXES: dict[str, dict[str, Callable[[pd.DataFrame], pd.Series] | None]] = {
 keeps (every dataset for ``None``). The size is the largest number of rows a fit gets on a split of the dataset.
 The axes, their keys and their order are those of the BeyondArena tab, so a folder of v0.2 has its layout."""
 N_DATASETS_FILE = "n_datasets.json"
+VARIANTS = {"default": "default", "tuned": "tuned", "tuned_ensemble": "tuned + ensemble"}
+"""Per variant of an entry, how a website table of one tuning view names it after the name of the method."""
 WEBSITE_TIMES = {"time_train_s": "median_time_train_s_per_1K", "time_infer_s": "median_time_infer_s_per_1K"}
 """Per time column of a result, the column of a website table that holds its median seconds per 1,000 rows."""
 
@@ -127,6 +135,107 @@ def method_facts(methods: Iterable[str]) -> pd.DataFrame:
     return pd.DataFrame.from_dict(rows, orient="index", columns=list(FACTS))
 
 
+def view_entries(evaluation: Evaluation, tuning: str) -> list[str]:
+    """The entries on a website of one tuning view: every default entry and the entries of that view.
+
+    Args:
+        evaluation: The evaluation.
+        tuning: The name of the tuning view (:func:`tabarena.contexts.tabarena_v0pt2.tuning.view_name`), such
+            as ``"25"`` or ``"T"``.
+    """
+    from tabarena.contexts.tabarena_v0pt2.tuning import entry_parts
+
+    entries = evaluation.entries
+    views = [entry_parts(entry, base)[1] for entry, base in zip(entries.method, entries.base_method, strict=True)]
+    return [entry for entry, view in zip(entries.method, views, strict=True) if view in ("", tuning)]
+
+
+def website_rows(
+    evaluation: Evaluation,
+    board: pd.DataFrame,
+    *,
+    verified: Mapping[str, bool] | None = None,
+    facts: pd.DataFrame | None = None,
+    tuning: str | None = None,
+) -> pd.DataFrame:
+    """The rows of a board with what a website says about each: its name, its type and the facts of its method.
+
+    Args:
+        evaluation: The evaluation the board was computed of.
+        board: A leaderboard of the evaluation (:meth:`Evaluation.leaderboard`) with the reciprocal rank.
+        verified: Per method, whether a maintainer has verified its upload; a method it does not name shows
+            ``Unknown``.
+        facts: The descriptor facts by method (:func:`method_facts`); read from the registries when ``None``.
+        tuning: The tuning view the board holds, when it holds one: the tuned entries are then named without
+            it (:data:`VARIANTS`).
+
+    Returns:
+        The board with the entry as ``entry``, and next to its numbers ``method`` (the name of the row),
+        ``model`` (the display name of its method), ``variant`` (``default``, ``tuned`` or
+        ``tuned_ensemble``), ``Type``, ``TypeName``, ``Verified``, ``MethodClass``, the other facts, and the
+        median seconds per 1,000 rows under the names of a website table.
+    """
+    from tabarena.contexts.tabarena_v0pt2.tuning import entry_parts
+    from tabarena.website.website_format import Constants, get_model_family, model_type_emoji
+
+    entries = evaluation.entries.set_index("method")
+    base = entries.base_method.reindex(board.index)
+    facts = method_facts(base.unique()) if facts is None else facts
+    held = facts.reindex(base.to_numpy())
+    rows = board.rename_axis("entry").reset_index()
+    for seconds, (per_1k, _) in PER_1K.items():
+        median = f"median_{per_1k}"  # bencheval's median over the datasets, next to its mean
+        rows[WEBSITE_TIMES[seconds]] = rows[median] if median in rows else float("nan")
+    system = (rows.kind == "system").to_numpy()
+    families = [
+        Constants.system if is_system else get_model_family(family)
+        for is_system, family in zip(system, held.family, strict=True)
+    ]
+    variants = [entry_parts(entry, name)[0] for entry, name in zip(rows.entry, base, strict=True)]
+    state = {True: "✔️", False: "➖"}
+    described = {
+        "method": [
+            f"{shown} ({VARIANTS[variant]})" if tuning is not None else entry.replace(name, shown, 1)
+            for entry, name, shown, variant in zip(rows.entry, base, held.display_name, variants, strict=True)
+        ],
+        "model": held.display_name.to_numpy(),
+        "variant": variants,
+        "Type": [model_type_emoji[family] for family in families],
+        "TypeName": families,
+        "Verified": [state.get((verified or {}).get(name), "Unknown") for name in base],
+        "MethodClass": ["system" if is_system else "model" for is_system in system],
+    }
+    kept = [name for name in FACTS if name not in ("display_name", "family", "MethodClass")]
+    return rows.assign(**described, **{name: held[name].to_numpy() for name in kept})
+
+
+def _website(
+    evaluation: Evaluation,
+    view: str,
+    *,
+    verified: Mapping[str, bool] | None,
+    facts: pd.DataFrame | None,
+    include_type: bool,
+    tuning: str | None,
+    options: Mapping[str, Any],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The rows (:func:`website_rows`) and the table (:func:`website_leaderboard`) of one view."""
+    from tabarena.website.website_format import format_columns
+
+    if not options.get("include_elo", True):
+        raise ValueError("a website table has the Elo of its entries: do not pass include_elo=False.")
+    options = {**options, "include_mrr": True}
+    if tuning is not None:
+        shown = set(view_entries(evaluation, tuning))
+        named = options.get("entries")
+        options["entries"] = sorted(shown if named is None else shown & set(named))
+    board = evaluation.leaderboard(view, **options)
+    rows = website_rows(evaluation, board, verified=verified, facts=facts, tuning=tuning)
+    table = format_columns(rows, include_type=include_type, include_imputed_in_name=True)
+    table.attrs["n_datasets"] = int(board.n_datasets[~board.partial].max()) if (~board.partial).any() else 0
+    return rows, table
+
+
 def website_leaderboard(
     evaluation: Evaluation,
     view: str = "headline",
@@ -134,14 +243,15 @@ def website_leaderboard(
     verified: Mapping[str, bool] | None = None,
     facts: pd.DataFrame | None = None,
     include_type: bool = True,
+    tuning: str | None = None,
     **options: Any,
 ) -> pd.DataFrame:
     """The leaderboard of one view as a table of the website.
 
     The name of a row is the name of its entry with the display name of its method, such as
-    ``RealMLP (tuned@25 + ensemble)``. A row is a system when the board says so, which holds for a config-system
-    too. The row of a partial method has the numbers of the board it was computed on
-    (:meth:`Evaluation.leaderboard`).
+    ``RealMLP (tuned@25 + ensemble)``, or ``RealMLP (tuned + ensemble)`` in a table of one tuning view. A row is
+    a system when the board says so, which holds for a config-system too. The row of a partial method has the
+    numbers of the board it was computed on (:meth:`Evaluation.leaderboard`).
 
     Args:
         evaluation: The evaluation.
@@ -150,6 +260,8 @@ def website_leaderboard(
             ``Unknown``.
         facts: The descriptor facts by method (:func:`method_facts`); read from the registries when ``None``.
         include_type: Whether the table has the descriptor columns the Space filters and labels by.
+        tuning: The tuning view of the table, such as ``"25"`` or ``"T"``: the board is then the one of the
+            default entries and the entries of that view (:func:`view_entries`). Every entry when ``None``.
         **options: Passed to :meth:`Evaluation.leaderboard`. The reciprocal rank is always computed, because
             the table shows the harmonic rank.
 
@@ -159,40 +271,9 @@ def website_leaderboard(
     Raises:
         ValueError: The board has no Elo, which a website table needs.
     """
-    from tabarena.website.website_format import Constants, format_columns, get_model_family, model_type_emoji
-
-    if not options.get("include_elo", True):
-        raise ValueError("a website table has the Elo of its entries: do not pass include_elo=False.")
-    board = evaluation.leaderboard(view, **{**options, "include_mrr": True})
-    entries = evaluation.entries.set_index("method")
-    base = entries.base_method.reindex(board.index)
-    facts = method_facts(base.unique()) if facts is None else facts
-    held = facts.reindex(base.to_numpy())
-    rows = board.rename_axis("method").reset_index()
-    for seconds, (per_1k, _) in PER_1K.items():
-        median = f"median_{per_1k}"  # bencheval's median over the datasets, next to its mean
-        rows[WEBSITE_TIMES[seconds]] = rows[median] if median in rows else float("nan")
-    system = (rows.kind == "system").to_numpy()
-    families = [
-        Constants.system if is_system else get_model_family(family)
-        for is_system, family in zip(system, held.family, strict=True)
-    ]
-    state = {True: "✔️", False: "➖"}
-    described = {
-        "method": [
-            entry.replace(name, shown, 1) if entry.startswith(name) else entry
-            for entry, name, shown in zip(rows.method, base, held.display_name, strict=True)
-        ],
-        "Type": [model_type_emoji[family] for family in families],
-        "TypeName": families,
-        "Verified": [state.get((verified or {}).get(name), "Unknown") for name in base],
-        "MethodClass": ["system" if is_system else "model" for is_system in system],
-    }
-    kept = [name for name in FACTS if name not in ("display_name", "family", "MethodClass")]
-    rows = rows.assign(**described, **{name: held[name].to_numpy() for name in kept})
-    table = format_columns(rows, include_type=include_type, include_imputed_in_name=True)
-    table.attrs["n_datasets"] = int(board.n_datasets[~board.partial].max()) if (~board.partial).any() else 0
-    return table
+    return _website(
+        evaluation, view, verified=verified, facts=facts, include_type=include_type, tuning=tuning, options=options
+    )[1]
 
 
 def write_website_leaderboard(table: pd.DataFrame, folder: str | Path) -> Path:
@@ -276,6 +357,8 @@ def write_website_grid(
     facts: pd.DataFrame | None = None,
     axes: Mapping[str, Mapping[str, Callable[[pd.DataFrame], pd.Series] | None]] = GRID_AXES,
     min_datasets: int = 1,
+    tuning: str | None = None,
+    pages: bool | None = None,
     **options: Any,
 ) -> dict[Path, int]:
     """Write the leaderboard of every entrant pool and every cell of a grid, as the leaderboard Space reads them.
@@ -287,6 +370,10 @@ def write_website_grid(
     written for a pool with fewer than two entries in the view, and pools with the same entries on the same
     datasets are computed once.
 
+    With ``pages`` the folder also gets ``pages.sqlite``: the pages the Space embeds for every table
+    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.website_pages`), each under the folder of its table,
+    packed into one file (:mod:`tabarena.website.page_pack`).
+
     Args:
         evaluation: The evaluation.
         catalog: The datasets table of the release (:meth:`TabArenaV0pt2Context.catalog`). Datasets that are
@@ -297,42 +384,67 @@ def write_website_grid(
         facts: The descriptor facts by method; read from the registries when ``None``.
         axes: The grid.
         min_datasets: The fewest datasets of a cell that is written.
-        **options: Passed to :func:`website_leaderboard`.
+        tuning: The tuning view of every table (:func:`website_leaderboard`); every entry when ``None``.
+        pages: Whether the pages are written. They know three variants of a method, so they need a tuning
+            view: ``None`` writes them when ``tuning`` is given.
+        **options: Passed to :meth:`Evaluation.leaderboard`.
 
     Returns:
         The number of datasets of every table written, by its folder relative to ``folder``.
+
+    Raises:
+        ValueError: Pages are asked for without a tuning view.
     """
+    from tabarena.contexts.tabarena_v0pt2.website_pages import website_pages
+    from tabarena.website.page_pack import PAGES_FILE, chunk_pages, write_page_pack
     from tabarena.website.process_artifacts_to_website import write_n_datasets_index
 
+    pages = tuning is not None if pages is None else pages
+    if pages and tuning is None:
+        raise ValueError("the pages of a table know three variants of a method: name the tuning view they show.")
     folder = Path(folder)
     facts = method_facts(evaluation.entries.base_method.unique()) if facts is None else facts
     evaluated = catalog[catalog.name.isin(set(evaluation.results.dataset))]
     cells = {cell: names for cell, names in grid_cells(evaluated, axes).items() if len(names) >= min_datasets}
     pools = pool_entries(evaluation, facts)
     restricted = {frozenset(names): None for names in cells.values()}
-    tables: dict[tuple[frozenset[str], frozenset[str]], pd.DataFrame | None] = {}
+    built: dict[tuple[frozenset[str], frozenset[str]], tuple[pd.DataFrame, dict[str, bytes]] | None] = {}
     counts: dict[Path, int] = {}
-    for pool, names in pools.items():
+    packed: dict[str, bytes] = {}
+    for pool, admitted in pools.items():
+        names = admitted if tuning is None else sorted(set(admitted) & set(view_entries(evaluation, tuning)))
         for cell, datasets in cells.items():
             key = (frozenset(names), frozenset(datasets))
-            if key not in tables:
+            if key not in built:
                 if restricted[key[1]] is None:
                     restricted[key[1]] = evaluation.on(datasets)
                 on_cell = restricted[key[1]]
-                shown = on_cell.view(view, entries=names, **_view_options(options))
-                tables[key] = (
-                    website_leaderboard(on_cell, view, verified=verified, facts=facts, entries=names, **options)
-                    if shown.method.nunique() >= 2
-                    else None
+                results = on_cell.view(view, entries=names, **_view_options(options))
+                if results.method.nunique() < 2:
+                    built[key] = None
+                    continue
+                rows, table = _website(
+                    on_cell,
+                    view,
+                    verified=verified,
+                    facts=facts,
+                    include_type=True,
+                    tuning=tuning,
+                    options={**options, "entries": names},
                 )
-            table = tables[key]
-            if table is None:
+                label = " · ".join(name for name in cell if name != "all") or "all"
+                built[key] = (table, website_pages(on_cell, rows, table, results, label=label) if pages else {})
+            if built[key] is None:
                 continue
+            table, of_table = built[key]
             path = Path(f"entrants_{pool}") / cell_path(cell, axes)
             write_website_leaderboard(table, folder / path)
             counts[path] = table.attrs["n_datasets"]
+            packed.update({f"{path.as_posix()}/{name}": page for name, page in of_table.items()})
     folder.mkdir(parents=True, exist_ok=True)
     write_n_datasets_index(folder, counts)
+    if pages:
+        write_page_pack(folder / PAGES_FILE, *chunk_pages(packed))
     return counts
 
 
