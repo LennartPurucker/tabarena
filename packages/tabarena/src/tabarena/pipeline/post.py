@@ -1,5 +1,5 @@
-"""After the fit: the check of a method's validation report, the pooled validation prediction,
-calibration and the decision rule.
+"""After the fit: the range a value prediction is held to, the check of a method's validation report, the pooled
+validation prediction, calibration and the decision rule.
 """
 
 from __future__ import annotations
@@ -22,6 +22,97 @@ CLIP = 1e-15
 """A probability is clipped to this before its logarithm is taken."""
 CHECK_FOLDS = 5
 """Folds of the kept-or-not check when the validation has a single fold."""
+BOUND_SPANS = 1.0
+"""How far a value prediction may leave the range of the train targets, in spans of that range, on a task whose
+target ships transformed (:class:`ValueBounds`)."""
+
+
+@dataclass(frozen=True)
+class ValueBounds:
+    """The range a value prediction is held to on a regression task whose target ships transformed.
+
+    Such a task is scored after the inverse of the transform (the exponential of a ``log`` target), and one
+    prediction far outside the targets overflows there: the metric has no value and the record is invalid. The
+    range is the one of the train targets, widened by ``BOUND_SPANS`` of its span on each side, on the scale the
+    target ships on. A prediction outside is moved to the nearest end, which the inverse can take. A prediction
+    that is not a number stays as it is, and fails the checks that follow. A metric that reads only the order of
+    the predictions is scored without the inverse, so its task has no range: moving values would tie them.
+    """
+
+    low: float
+    high: float
+
+    @classmethod
+    def of(cls, train: TrainData) -> ValueBounds | None:
+        """The range for the task of ``train``, from its targets; ``None`` for a task that needs none."""
+        from data_foundry.metrics import rank_only
+
+        info = train.info
+        if info.problem_type != "regression" or info.metric.target_transform == "identity" or rank_only(info.metric):
+            return None
+        targets = train.y.to_numpy(dtype=np.float64)
+        low, high = float(np.nanmin(targets)), float(np.nanmax(targets))
+        margin = BOUND_SPANS * ((high - low) or 1.0)
+        return cls(low - margin, high + margin)
+
+    def hold(self, pred: Predictions) -> tuple[Predictions, int]:
+        """``pred`` with the values outside the range moved to its ends, and how many were moved."""
+        if pred.kind != "value":
+            return pred, 0
+        values = np.asarray(pred.values)
+        moved = int(((values < self.low) | (values > self.high)).sum())
+        if not moved:
+            return pred, 0
+        return dataclasses.replace(pred, values=np.clip(values, self.low, self.high).astype(values.dtype)), moved
+
+    def hold_validation(self, validation: Validation | None) -> tuple[Validation | None, int]:
+        """A validation report with every layer and the pooled prediction held to the range, and the values moved."""
+        if validation is None:
+            return None, 0
+        layers = [self.hold(layer) for layer in validation.oof]
+        pooled, moved = (None, 0) if validation.pooled is None else self.hold(validation.pooled)
+        moved += sum(count for _, count in layers)
+        if not moved:
+            return validation, 0
+        return dataclasses.replace(validation, oof=tuple(layer for layer, _ in layers), pooled=pooled), moved
+
+
+class HeldToRange:
+    """A fitted method whose value predictions are held to a range; everything else is the method's own."""
+
+    def __init__(self, fitted: Any, bounds: ValueBounds):
+        self._fitted, self._bounds = fitted, bounds
+        self.validation, moved = bounds.hold_validation(fitted.validation)
+        self.bounds_report = {"low": bounds.low, "high": bounds.high, "validation": moved, "test": 0}
+
+    def predict(self, *args: Any, **kwargs: Any) -> Predictions:
+        """The method's prediction, held to the range."""
+        pred, moved = self._bounds.hold(self._fitted.predict(*args, **kwargs))
+        self.bounds_report["test"] += moved
+        return pred
+
+    def report(self) -> Any:
+        """The method's report with the test predictions of its children held to the range; ``None`` without one."""
+        report = self._fitted.report() if hasattr(self._fitted, "report") else None
+        children = getattr(report, "children_test", None)
+        if not children:
+            return report
+        return dataclasses.replace(report, children_test=tuple(self._bounds.hold(child)[0] for child in children))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._fitted, name)
+
+
+def hold_to_range(fitted: Any, train: TrainData) -> Any:
+    """``fitted`` as a run reads it: with its value predictions held to :class:`ValueBounds` of the task.
+
+    The validation predictions, every later prediction and the test predictions of the children are held, so
+    what a run checks, stores and scores, and what an ensemble of stored predictions averages, is within the
+    range. A task that needs no range gets
+    ``fitted`` back as it is.
+    """
+    bounds = ValueBounds.of(train)
+    return fitted if bounds is None else HeldToRange(fitted, bounds)
 
 
 class Calibrator(Protocol):

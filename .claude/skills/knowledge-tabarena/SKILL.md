@@ -126,6 +126,7 @@ name that is gone.
 | R-SCORE-5 | A method without validation gets no calibration, no decision rule, and no tuned or ensembled entry. | `tabarena/pipeline/post.py::fit_post` |
 | R-SCORE-6 | Nothing is scored through AutoGluon. `Split.score` scores the test rows. | `tabarena/run/item.py::run_item` |
 | R-SCORE-7 | Probabilities are handed over, stored and scored as an array with one column per class in the order of `TaskInfo.classes`. Columns are read by position, so a method that gets named columns orders them by name first, and `Predictions` refuses a DataFrame of probabilities. | `tabarena/systems/_method.py::_in_class_order` |
+| R-SCORE-8 | On a regression task whose target ships transformed (`target_transform` of the metric), a value prediction is held to the range of the train targets, widened by one span of that range on each side, on the scale the target ships on. The inverse of the transform then has a value for every prediction, so a method that predicts far outside gets a poor score and no invalid record. The validation predictions, the test prediction and the children's test predictions are held alike for every method, and the record counts the values moved (`post_report["bounds"]`). A task scored as it ships, or by the order of the predictions alone, has no range. | `tabarena/pipeline/post.py::ValueBounds` |
 
 ### Methods and elements
 

@@ -435,8 +435,10 @@ class Recorder:
                 train_labels_hash=arrays.labels_hash(train.y),
                 test_labels_hash=scores.test_labels_hash,
             )
+            held = getattr(fitted, "bounds_report", None)  # of a task whose value predictions are held to a range
+            post_report = {**post.report, **({"bounds": held} if isinstance(held, dict) else {})}
             predictions = PredictionRefs(
-                files=files, post_params=_jsonable(post.params), post_report=_jsonable(post.report), derived=derived
+                files=files, post_params=_jsonable(post.params), post_report=_jsonable(post_report), derived=derived
             )
             reported = _jsonable(fitted.metadata() or {})
         self.close()

@@ -11,6 +11,8 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 import pytest
+from data_foundry.metrics import METRICS
+from data_foundry.schema import MetricSpec
 from data_foundry.task import Predictions
 
 import tabarena.run.item as item_module
@@ -46,7 +48,7 @@ from tabarena.run import (
     run_item,
 )
 
-from .helpers import TOY_WEIGHTS, ToySystem, WeightsToy, register_toy, toy_env, toy_item, toy_task
+from .helpers import TOY_WEIGHTS, WILD, ToySystem, WeightsToy, register_toy, toy_env, toy_frame, toy_item, toy_task
 
 
 @pytest.fixture(autouse=True)
@@ -328,6 +330,69 @@ def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):
     record = run_item(toy_item(task, config=4), env=toy_env(tmp_path))
     assert (record.failure.exit_cause, record.failure.stage) == ("invalid", "post")
     assert "validation report" in record.failure.exception["message"]
+
+
+def _shipped_as_log(name: str) -> MetricSpec:
+    """The spec of a regression metric on a target that ships as its logarithm."""
+    registered = METRICS[name]
+    return MetricSpec(
+        name=name,
+        kind=registered.kind,
+        prediction="value",
+        greater_is_better=registered.greater_is_better,
+        origin="context",
+        params={},
+        inputs={},
+        reason="A toy price.",
+        target_transform="log",
+    )
+
+
+def _log_task(tmp_path, metric):
+    """A toy regression task with ``metric``, and a toy system whose config 0 predicts three rows far outside."""
+    register_method(MethodEntry(name="ToySystem", cls=ToySystem, configs=({"wild": 3}, {})), replace=True)
+    frame = toy_frame(300, problem="regression")
+    return toy_task(tmp_path, frame=frame, problem="regression", metric=metric)
+
+
+def test_a_prediction_far_outside_a_transformed_target_is_held_to_its_range_and_scored(tmp_path):
+    task = _log_task(tmp_path, _shipped_as_log("rmse"))
+    item, env = toy_item(task), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    assert record.status == "ok", record.failure  # the exponential of 1e6 has no value: unheld, the record is invalid
+
+    targets = task.split(0, 0).train().y.to_numpy()
+    low, high = targets.min(), targets.max()
+    held = record.predictions.post_report["bounds"]
+    arrays = read_arrays(env.item_dir(item.method, item.key))
+    assert held == {
+        "low": pytest.approx(2 * low - high),
+        "high": pytest.approx(2 * high - low),
+        "validation": 3 * len(arrays.validation.oof),  # three rows of every repeat
+        "test": 3,
+    }
+    stored = [arrays.pred_test, *arrays.children, *arrays.validation.oof]
+    assert all(np.max(pred.values) <= np.float32(held["high"]) for pred in stored)
+    assert (arrays.pred_test.values == np.float32(held["high"])).sum() == 3
+    assert np.isfinite(record.scores.test_error_raw) and np.isfinite(record.scores.val_error)
+
+    usual = run_item(
+        toy_item(task, config=1), env=env
+    )  # a method within the range is left alone, and its record says so
+    assert (usual.predictions.post_report["bounds"]["validation"], usual.predictions.post_report["bounds"]["test"]) == (
+        0,
+        0,
+    )
+
+
+@pytest.mark.parametrize("metric", ["rmse", _shipped_as_log("normalized_gini")])
+def test_a_task_scored_as_it_ships_or_by_the_order_alone_has_no_range(tmp_path, metric):
+    task = _log_task(tmp_path, metric)
+    item, env = toy_item(task), toy_env(tmp_path)
+    record = run_item(item, env=env)
+    assert record.status == "ok", record.failure
+    assert "bounds" not in record.predictions.post_report
+    assert read_arrays(env.item_dir(item.method, item.key)).pred_test.values.max() == np.float32(WILD)
 
 
 def test_the_context_states_what_is_left_of_the_fit_budget(tmp_path, monkeypatch):

@@ -21,7 +21,7 @@ from data_foundry.task import (
 
 from tabarena.method import FitContext, build, build_method
 from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
-from tabarena.pipeline import FeatureCache, check_validation
+from tabarena.pipeline import FeatureCache, check_validation, hold_to_range
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
@@ -95,7 +95,7 @@ def run_item(
                     steps, train = pipe.features.fit_transform(train, cache=record.cache)
                     record.features(steps)
                 with record.timed("model"):
-                    fitted = method.fit(train, ctx=ctx)
+                    fitted = hold_to_range(method.fit(train, ctx=ctx), train)
                 with record.timed("post", limit=budget.limit("post")):
                     _checked(fitted.validation, train)
                     post = pipe.fit_post(fitted.validation, train, seed=seeds.data)

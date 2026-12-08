@@ -142,9 +142,9 @@ class TabArenaEstimator:
         """
         prepared = self._prepare(X, y, groups, time, sample_weight, classes, outer, column_roles)
         frame, method, seeds, ctx, steps, train = prepared
-        fitted = method.fit(train, ctx=ctx)
-        from tabarena.pipeline import check_validation
+        from tabarena.pipeline import check_validation, hold_to_range
 
+        fitted = hold_to_range(method.fit(train, ctx=ctx), train)
         check_validation(fitted.validation, train)
         post = method.settings.pipeline.fit_post(fitted.validation, train, seed=seeds.data)
         fitted.prepare_predict()

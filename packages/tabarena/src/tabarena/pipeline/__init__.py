@@ -29,7 +29,9 @@ from tabarena.pipeline.post import (
     FittedPost,
     Temperature,
     Threshold,
+    ValueBounds,
     check_validation,
+    hold_to_range,
     pooled_oof,
     validation_error,
 )
