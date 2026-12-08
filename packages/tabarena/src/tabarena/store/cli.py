@@ -176,7 +176,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     cmd = commands.add_parser("pack", help="Merge the item folders of one method into the files of one upload.")
-    cmd.add_argument("--items", required=True, help="The folder that holds the item folders of the method.")
+    cmd.add_argument(
+        "--items",
+        required=True,
+        action="append",
+        help="The folder that holds the item folders of the method; repeat for the reruns of the run.",
+    )
     cmd.add_argument("--out", required=True, help="An empty folder for the upload's files.")
     cmd.add_argument("--method", help="The method, when the folder holds several.")
     cmd.add_argument("--study", help="The study, when the folder holds the board results and a study; '' is the board.")

@@ -10,8 +10,9 @@ from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import gate_names
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, STUDY_PLANS, CertificateError, Subset
+from tabarena.contexts.tabarena_v0pt2.studies import SMOKE_ROWS
 from tabarena.method import MethodEntry, register_method, settings_of
-from tabarena.pipeline import DefaultValidation
+from tabarena.pipeline import DefaultValidation, StratifiedSubsample
 from tabarena.run import BudgetPolicy, RunEnv, WorkBatch, run_item
 from tests.tabarena.run.helpers import ToySystem
 from tests.tabarena.store.helpers import RELEASE, register_toys, release
@@ -154,8 +155,10 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     assert len(batch.items) == 2 * 3, "two methods, the first split of three tasks, the default config"
     assert {(item.repeat, item.fold, item.config, item.study_name) for item in batch.items} == {(0, 0, 0, "smoke")}
     assert {item.budget.fit_s for item in batch.items} == {smoke.budget.system_multiple * 900.0}, "toys are systems"
-    assert {item.budget.predict_s for item in batch.items} == {900.0}
-    assert settings_of(ToySystem, {}, batch.items[0].study).pipeline.validation == DefaultValidation(folds=3)
+    assert {item.budget.predict_s for item in batch.items} == {1_800.0}, "the test side is the task's own"
+    pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
+    assert pipeline.validation == DefaultValidation(folds=3)
+    assert pipeline.sampler == StratifiedSubsample(max_rows=SMOKE_ROWS), "every method fits the same small sample"
 
     counts = {"ToySystem": 9, "Generated": 2}
     more = context.plan_study("smoke", ["ToySystem", "Generated"], configs=counts, subset="full", uncertified="a test")

@@ -7,6 +7,7 @@ tabflow prepare  --store RUN --mirror MIRROR
 tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
+tabflow rerun    --store RUN --cause oom_gpu --reason "a card with 48 GB" --by NAME
 tabflow triage   --store RUN --worklists triage/
 ```
 """
@@ -152,8 +153,10 @@ def _launch(args: argparse.Namespace) -> int:
         hours=args.hours,
         preemptible=not args.on_demand,
         methods=tuple(args.method or ()),
+        datasets=tuple(args.dataset or ()),
         stage_to=args.stage_to,
         instance_type=args.instance_type,
+        accelerator=args.accelerator,
         setup=setup,
         options=tuple(args.sbatch or ()),
         **shipped,
@@ -281,6 +284,7 @@ def _certify(args: argparse.Namespace) -> int:
         preemptible=not args.on_demand,
         methods=tuple(args.method),
         instance_type=args.instance_type,
+        accelerator=args.accelerator,
         setup=setup,
         options=tuple(args.sbatch or ()),
         python=python,
@@ -316,7 +320,12 @@ def _work(args: argparse.Namespace) -> int:
     store = RunStore.open(args.store)
     preemptible = None if args.preemptible is None else bool(args.preemptible)
     queue = Queue(
-        store, rank=args.rank, methods=args.method or None, preemptible=preemptible, max_attempts=args.max_attempts
+        store,
+        rank=args.rank,
+        methods=args.method or None,
+        datasets=args.dataset or None,
+        preemptible=preemptible,
+        max_attempts=args.max_attempts,
     )
     return work(
         queue,
@@ -331,6 +340,30 @@ def _status(args: argparse.Namespace) -> int:
     from tabflow.progress import progress
 
     print(progress(RunStore.open(args.store)))
+    return 0
+
+
+def _rerun_failed(args: argparse.Namespace) -> int:
+    from tabflow.triage import failures
+
+    store = RunStore.open(args.store)
+    wanted = {
+        "method": lambda f: f.item.method,
+        "dataset": lambda f: f.item.task.name,
+        "cause": lambda f: f.record.failure.exit_cause,
+        "signature": lambda f: f.signature,
+    }
+    found = [
+        failure
+        for failure in failures(store)
+        if all(not getattr(args, name) or read(failure) in getattr(args, name) for name, read in wanted.items())
+    ]
+    for failure in found:
+        cause = failure.record.failure.exit_cause
+        asked = args.dry_run or store.ask_rerun(failure.item, args.reason, by=args.by)
+        print(f"{failure.item.method}/{failure.item.key}: {cause}" + ("" if asked else " (already asked)"))
+    verb = "would run" if args.dry_run else "run"
+    print(f"{len(found):,} failed items {verb} once more. Start workers for them with `tabflow launch`.")
     return 0
 
 
@@ -458,8 +491,10 @@ def parser() -> argparse.ArgumentParser:
         "--on-demand", action="store_true", help="machines that are not preempted, for the items planned so"
     )
     sub.add_argument("--method", action="append")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of a worker with --gpus")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
     sub.add_argument(
         "--ship",
@@ -502,6 +537,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
     sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of the machine with --gpus")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
     sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
     sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")
@@ -512,6 +548,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--mirror")
     sub.add_argument("--rank", type=int, default=0, help="the worker's number in its launch")
     sub.add_argument("--method", action="append")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--preemptible", type=int, choices=(0, 1), help="only items planned for such machines")
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
@@ -521,6 +558,19 @@ def parser() -> argparse.ArgumentParser:
     )
 
     command("status", _status, "Count the planned items by status.")
+
+    sub = command(
+        "rerun",
+        _rerun_failed,
+        "Ask for one more attempt of items that failed for good, after a fix or for a machine that fits them.",
+    )
+    sub.add_argument("--reason", required=True, help="what changed since the failed attempt; kept next to it")
+    sub.add_argument("--by", required=True, help="who asks")
+    sub.add_argument("--method", action="append", help="only items of this method; repeat for more")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
+    sub.add_argument("--cause", action="append", help="only items with this exit cause; repeat for more")
+    sub.add_argument("--signature", action="append", help="only items with this failure signature; repeat for more")
+    sub.add_argument("--dry-run", action="store_true", help="print the items and ask for nothing")
 
     sub = command("triage", _triage, "Group the failures by signature into worklists; exit 1 while one is open.")
     sub.add_argument("--worklists", required=True, help="the folder of the worklists")

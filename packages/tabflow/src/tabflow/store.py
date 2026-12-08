@@ -8,6 +8,7 @@ items/<method>/<item key>/
     heartbeat.json            the claim, then the phase and progress while the item runs
     test.parquet  fit.parquet  children.parquet  info.json
     record.json               written last: its presence is the commit
+    rerun.json                next to the record of a failed attempt: the item runs once more, and why
 ```
 
 An item is claimed by creating its heartbeat, which only one worker can do. The launcher renews it while
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 BATCH_FILE, ITEMS, LAUNCHES, MACHINES = "batch.json", "items", "launches", "machines"
+RERUN_FILE = "rerun.json"
+"""Next to the record of a failed attempt: a person asked for one more attempt of the item."""
 LOG_FILE = "log.txt"
 LOG_BYTES = 1_000_000
 """The end of a failed item's log that is kept next to its record."""
@@ -51,6 +54,12 @@ class ItemState:
     cause: str | None = None
     """The exit cause of a failed attempt."""
     signature: str | None = None
+    rerun: bool = False
+    """Whether a person asked for one more attempt after this failed one (:meth:`RunStore.ask_rerun`)."""
+    since: int = 0
+    """The attempt from which the attempts that follow by themselves are counted: the attempt the item was
+    planned as (a rerun of a run is planned as the attempt after its last one), or the one after the latest
+    attempt that a person asked to run again."""
 
 
 def base_key(item: WorkItem) -> str:
@@ -183,6 +192,23 @@ class RunStore:
             record_failure(item, cause, -1, message, store=tmp)
             self.storage.create(self.key(item, RECORD_FILE), (folder / RECORD_FILE).read_bytes())
 
+    def ask_rerun(self, item: WorkItem, reason: str, *, by: str) -> bool:
+        """Ask for one more attempt of an item whose latest attempt failed for good.
+
+        The next worker that reaches the item runs it as its next attempt, whatever the cause and the count of
+        attempts before it. The failed attempt and its record stay, so the run keeps what was tried.
+
+        Args:
+            item: The failed attempt.
+            reason: What changed since the attempt: the fix, or the machine the next attempt runs on.
+            by: Who asked.
+
+        Returns:
+            ``False`` when the attempt was already asked to run again.
+        """
+        asked = {"reason": reason, "by": by, "time": self.now()}
+        return self.write_json(self.key(item, RERUN_FILE), asked, once=True)
+
     # ------------------------------------------------------------------- scan
     def scan(self, items: Iterable[WorkItem]) -> list[ItemState]:
         """The latest attempt of each planned item and its status, from one listing per method and dataset.
@@ -201,23 +227,30 @@ class RunStore:
                 folder, _, name = key[len(f"{ITEMS}/{method}/") :].rpartition("/")
                 files[folder].add(name)
             attempts: dict[str, int] = {}
-            for folder in files:
+            asked: dict[str, int] = {}
+            for folder, names in files.items():
                 found = _ATTEMPT.search(folder)
                 if found:
-                    base = folder[: found.start()]
-                    attempts[base] = max(attempts.get(base, 0), int(found.group(1)))
-            states += [self._state(item, attempts.get(base_key(item)), files) for item in group]
+                    base, number = folder[: found.start()], int(found.group(1))
+                    attempts[base] = max(attempts.get(base, 0), number)
+                    if RERUN_FILE in names:
+                        asked[base] = max(asked.get(base, 0), number + 1)
+            for item in group:
+                base = base_key(item)
+                states.append(self._state(item, attempts.get(base), files, since=max(item.attempt, asked.get(base, 0))))
         return states
 
-    def _state(self, planned: WorkItem, attempt: int | None, files: dict[str, set[str]]) -> ItemState:
+    def _state(self, planned: WorkItem, attempt: int | None, files: dict[str, set[str]], *, since: int) -> ItemState:
         if attempt is None:
-            return ItemState(planned, "missing")
+            return ItemState(planned, "missing", since=since)
         item = planned if attempt == planned.attempt else WorkItem.from_dict({**planned.to_dict(), "attempt": attempt})
         names = files[item.key]
         if RECORD_FILE in names and TEST_FILE in names:
-            return ItemState(item, "done")
+            return ItemState(item, "done", since=since)
         if RECORD_FILE in names:
             record = self.record(item)
             if record is not None and record.failure is not None:
-                return ItemState(item, "failed", record.failure.exit_cause, record.failure.signature)
-        return ItemState(item, self.status(item))
+                failure = record.failure
+                asked = RERUN_FILE in names
+                return ItemState(item, "failed", failure.exit_cause, failure.signature, rerun=asked, since=since)
+        return ItemState(item, self.status(item), since=since)

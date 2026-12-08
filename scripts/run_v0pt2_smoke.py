@@ -1,9 +1,10 @@
 """The smoke run of TabArena-v0.2: a small roster through every stage, from a plan to a leaderboard.
 
 The arena names a study ``smoke`` (:data:`tabarena.contexts.tabarena_v0pt2.STUDY_PLANS`): the first split of every
-task of a release, three inner folds, 15 minutes for a fit and for a prediction, 30 minutes for the fit of a system.
-This script plans a roster under it and turns the finished run stores into a leaderboard. The stages between the
-two are those of a real run, and the plan prints their commands.
+task of a release, at most 10,000 train rows drawn with the seed all methods share, three inner folds, 15 minutes
+for a fit, 30 minutes for the fit of a system and for a prediction. This script plans a roster under it and turns
+the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
+prints their commands.
 
     # 1. Plan: one run store per machine kind below --store, and the commands of the next steps.
     python -P scripts/run_v0pt2_smoke.py plan --release TabArena-v0.2-dev-hub@2026.12.0-rc5 \
@@ -11,27 +12,33 @@ two are those of a real run, and the plan prints their commands.
 
     # 2. Certify, prepare and launch with tabflow, as the plan prints them, and copy the run stores back.
 
-    # 3. Triage: one worklist per method with a failure. A method is on the board once every entry of its
-    #    worklist is closed (a class, a status and who decided it).
-    tabflow triage --store smoke/cpu --worklists smoke/triage
-    tabflow triage --store smoke/gpu --worklists smoke/triage
-
-    # 4. Evaluate: pack and upload the run stores into a folder that stands for the results bucket, then
+    # 3. Evaluate: pack and upload the run stores into a folder that stands for the results bucket, then
     #    write the leaderboard, a figure of it and the website output.
     python -P scripts/run_v0pt2_smoke.py evaluate --release TabArena-v0.2-dev-hub@2026.12.0-rc5 \
-        --run smoke/cpu --run smoke/gpu --triage smoke/triage --out smoke/evaluation
+        --run smoke/cpu --run smoke/gpu --out smoke/evaluation
+
+A smoke run passes when every planned item of every method finished. ``evaluate`` lists the failed items and
+exits with 1 while there is one, and no cell of the board is imputed. A failure of a smoke run is something to
+fix, never something to sign off:
+
+* a crash outside the method (the machine, Ray, a network read): ``tabflow rerun --store <run> --cause exception
+  --reason ... --by ...`` asks for one more attempt, and ``tabflow launch`` starts workers for it;
+* a fit that needs a larger machine: the same, with workers of that machine (``--accelerator``, ``--memory-gb``,
+  ``--dataset``);
+* a bug in the method or the run path: fix it, close the entries of ``tabflow triage`` as ``fixed_in_version_N``,
+  plan the reruns into a new run store (``tabflow triage --rerun-store``), and pass both stores as ``--run``;
+* a limit of the study that a method of the roster cannot meet: change the study.
 
 The default roster holds one method of every kind the run path treats differently: three CPU models with a second
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation
 models. ``--method NAME`` or ``--method NAME=CONFIGS`` names another roster. The results are those of a study, so
-they are in no leaderboard of the arena, and the numbers are never published: a fit that stops after 15 minutes
-says that the run path works, and little about the method.
+they are in no leaderboard of the arena, and the numbers are never published: a fit on 10,000 rows that stops
+after 15 minutes says that the run path works, and little about the method.
 
-The board of a smoke run is wider than a board of the arena in two ways, and prints both. Every method's default
-is a reference for imputation, in the order of the roster, and a dataset on which none of them has a result is
-left out. An entry stays on the board whatever share of its cells is imputed (``--max-imputed-share``), as the
-short limits fail more fits than a real run would accept; the column ``imputed`` states the share, and the figure
-draws an entry above the arena's limit hollow.
+Every method's default is a reference of the board, in the order of the roster, and the first one anchors the
+Elo. ``--allow-failures`` writes a board while items are still failed, to look at a run that is not finished: a
+missing cell then takes a reference value, the column ``imputed`` states the share per entry, and the figure
+draws an entry with an imputed cell hollow. Such a board is no result of a smoke run.
 """
 
 from __future__ import annotations
@@ -125,6 +132,7 @@ def _plan(args: argparse.Namespace) -> int:
                 f"--method {name} --workers <n> --hours 4"
             )
     print(f"Then copy every run store into a folder and run: {Path(__file__).name} evaluate --run <folder> ...")
+    print("A failed item is fixed and run again (tabflow rerun, or tabflow triage --rerun-store after a fix).")
     return 0
 
 
@@ -138,10 +146,10 @@ def _counts(run: Path) -> dict[str, int]:
     return counts
 
 
-def _figure(board, path: Path, title: str, *, limit: float) -> None:
+def _figure(board, path: Path, title: str) -> None:
     """The Elo of every entry of a leaderboard with its interval, best on top.
 
-    An entry with a larger share of imputed cells than ``limit`` is drawn hollow.
+    An entry with an imputed cell is drawn hollow; a smoke run that passed has none.
     """
     import matplotlib
     import numpy as np
@@ -153,12 +161,12 @@ def _figure(board, path: Path, title: str, *, limit: float) -> None:
     figure, axis = plt.subplots(figsize=(8, 0.32 * len(rows) + 1.4))
     spread = [rows["elo-"].to_numpy(), rows["elo+"].to_numpy()] if {"elo-", "elo+"} <= set(rows.columns) else None
     axis.errorbar(rows["elo"], range(len(rows)), xerr=spread, fmt="none", ecolor="#1f4e79", capsize=3)
-    over = (rows["imputed"] > limit).to_numpy()
+    over = (rows["imputed"] > 0).to_numpy()
     at = np.arange(len(rows))
-    axis.scatter(rows["elo"][~over], at[~over], color="#1f4e79", zorder=3, label=f"at most {limit:.0%} imputed")
+    axis.scatter(rows["elo"][~over], at[~over], color="#1f4e79", zorder=3, label="every cell is the entry's own")
     if over.any():
         axis.scatter(rows["elo"][over], at[over], facecolors="white", edgecolors="#1f4e79", zorder=3,
-                     label=f"more than {limit:.0%} imputed")  # fmt: skip
+                     label="has imputed cells")  # fmt: skip
         axis.legend(loc="lower right", fontsize=8, frameon=False)
     axis.set_yticks(at, [str(name) for name in rows.index])
     axis.set_xlabel("Elo")
@@ -169,12 +177,50 @@ def _figure(board, path: Path, title: str, *, limit: float) -> None:
     plt.close(figure)
 
 
-def _worklist(folder: str | None, method: str) -> Path | None:
-    """The triage worklist of a method below the folder of ``tabflow triage``; ``None`` for a method without one."""
-    found = sorted((Path(folder) / method).glob("*.yaml")) if folder else []
-    if len(found) > 1:
-        raise SystemExit(f"{method} has {len(found)} worklists below {folder}; a smoke run holds one version of it.")
-    return found[0] if found else None
+def _unfinished(runs: list[Path], method: str) -> list[str]:
+    """The planned items of a method whose latest attempt over the run stores did not finish, each with its cause."""
+    from tabarena.run import WorkBatch
+    from tabarena.store.pack import find_items
+
+    def slot(item) -> tuple:
+        return (item.dataset, item.repeat, item.fold, item.config)
+
+    planned = set()
+    for run in runs:
+        for item in WorkBatch.load(run / "batch.json").items:
+            if item.method == method:
+                planned.add((item.task.name, item.repeat, item.fold, item.config))
+    last: dict[tuple, object] = {}
+    for found in find_items([run / "items" for run in runs if (run / "items" / method).is_dir()], method, STUDY):
+        record = found.record
+        if slot(record.item) not in last or record.item.attempt > last[slot(record.item)].item.attempt:
+            last[slot(record.item)] = record
+    lines = []
+    for at in sorted(planned):
+        record = last.get(at)
+        if record is None:
+            lines.append(f"{method} {at[0]} r{at[1]}_f{at[2]} c{at[3]}: no record")
+        elif record.status != "ok":
+            failure = record.failure
+            cause = "failed" if failure is None else f"{failure.exit_cause} in {failure.stage}"
+            lines.append(f"{method} {at[0]} r{at[1]}_f{at[2]} c{at[3]} a{record.item.attempt}: {cause}")
+    return lines
+
+
+def _packed(runs: list[Path], methods: list[str], bucket: Path, packs: Path, release: str) -> bool:
+    """Pack every method over its run stores and upload it into the folder that stands for the bucket."""
+    from tabarena.store.cli import main as store_cli
+
+    for method in methods:
+        pack = packs / method
+        packed = ["pack", "--out", str(pack), "--method", method, "--study", STUDY]
+        for run in runs:
+            if (run / "items" / method).is_dir():
+                packed += ["--items", str(run / "items")]
+        uploaded = ["upload", "--run", str(pack), "--arena", ARENA, "--method", method, "--root", str(bucket)]
+        if store_cli(packed) or store_cli([*uploaded, "--no-dry-run"]):
+            return False
+    return not store_cli(["references", "--release", release, "--out", str(bucket)])
 
 
 def _evaluate(args: argparse.Namespace) -> int:
@@ -183,41 +229,43 @@ def _evaluate(args: argparse.Namespace) -> int:
     from tabarena.contexts import TabArenaV0pt2Context
     from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings
     from tabarena.store import ResultStore
-    from tabarena.store.cli import main as store_cli
 
     out = Path(args.out)
     bucket, packs = out / "bucket", out / "packs"
     shutil.rmtree(out, ignore_errors=True)
     packs.mkdir(parents=True)
+    runs = [Path(run) for run in args.run]
     counts: dict[str, int] = {}
-    for run in map(Path, args.run):
+    for run in runs:
         for method, count in _counts(run).items():
-            counts[method] = count
-            pack = packs / method
-            packed = ["pack", "--items", str(run / "items"), "--out", str(pack), "--method", method, "--study", STUDY]
-            worklist = _worklist(args.triage, method)
-            if worklist is not None:
-                packed += ["--triage", str(worklist)]
-            uploaded = ["upload", "--run", str(pack), "--arena", ARENA, "--method", method, "--root", str(bucket)]
-            if store_cli(packed) or store_cli([*uploaded, "--no-dry-run"]):
-                return 1
-    if store_cli(["references", "--release", args.release, "--out", str(bucket)]):
+            counts[method] = max(counts.get(method, 0), count)
+    unfinished = [line for method in counts for line in _unfinished(runs, method)]
+    if unfinished:
+        print(f"{len(unfinished):,} planned items did not finish:", file=sys.stderr)
+        print("\n".join(f"  {line}" for line in unfinished), file=sys.stderr)
+        if not args.allow_failures:
+            print(
+                "A smoke run passes when every item finished. Fix what failed and run it again: `tabflow rerun` "
+                "for a crash outside the method or for a larger machine, `tabflow triage --rerun-store` after a "
+                "fix in the code. --allow-failures writes a board of what is there.",
+                file=sys.stderr,
+            )
+            return 1
+    if not _packed(runs, list(counts), bucket, packs, args.release):
         return 1
 
     context = TabArenaV0pt2Context(args.release).of_study(STUDY, n_configs=counts)
     store = ResultStore(bucket, ARENA).of_study(STUDY)
     first = [args.reference] if args.reference else []
     reference = tuple(f"{name} (default)" for name in dict.fromkeys([*first, *counts]))
-    settings = EvaluationSettings(reference=reference, max_imputed_share=args.max_imputed_share)
+    # With failures allowed, an entry stays on the board whatever share of its cells is imputed.
+    settings = EvaluationSettings(reference=reference, max_imputed_share=1.0 if unfinished else 0.0)
     evaluation = context.evaluate(store, list(counts), subset="pilot", settings=settings, workers=args.workers)
     for method, state in evaluation.states.items():
         print(f"{method}: {state.state}. {state.why}")
-    if all(state.state == "incomplete" for state in evaluation.states.values()):
-        print(
-            "No method is on the board. Run the missing items, close the entries of the triage worklists and "
-            "pass their folder as --triage.",
-            file=sys.stderr,
-        )
+    states = {state.state for state in evaluation.states.values()}
+    if states == {"incomplete"} or (states != {"complete"} and not unfinished):
+        print("No board: a method is not complete, as the lines above say.", file=sys.stderr)
         return 1
     results = evaluation.results
     unfilled = sorted(set(results[results.metric_error.isna()].dataset))
@@ -229,15 +277,15 @@ def _evaluate(args: argparse.Namespace) -> int:
     pd.set_option("display.width", 200, "display.max_columns", 20)
     columns = ("elo", "elo+", "elo-", "improvability", "imputed", "n_datasets", "time_total_s")
     print(board[[name for name in columns if name in board]].to_string())
-    limit = EvaluationSettings().max_imputed_share
-    over = sorted(board.index[board.imputed > limit])
-    if over:
-        print(f"A board of the arena holds no entry with more than {limit:.0%} imputed cells: {', '.join(over)}.")
-    _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}", limit=limit)
+    _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}")
     if not args.no_website:
         tables = context.write_website_grid(store, evaluation, out / "site", count_categories=True)
         print(f"{len(tables):,} website tables written below {out / 'site'}.")
     print(f"The leaderboard is {out / 'leaderboard.csv'}, its figure {out / 'leaderboard.png'}.")
+    if unfinished:
+        print("This board has imputed cells and is no result of a smoke run.", file=sys.stderr)
+        return 1
+    print("The smoke run passed: every planned item of every method finished, and no cell is imputed.")
     return 0
 
 
@@ -253,15 +301,15 @@ def main(argv: list[str] | None = None) -> int:
     plan.set_defaults(run_command=_plan)
     evaluate = commands.add_parser("evaluate", help="Turn finished run stores into a leaderboard.")
     evaluate.add_argument("--release", required=True)
-    evaluate.add_argument("--run", action="append", required=True, help="a local copy of a run store; repeat")
-    evaluate.add_argument("--triage", help="the folder of the triage worklists, as tabflow triage wrote them")
+    evaluate.add_argument(
+        "--run", action="append", required=True, help="a local copy of a run store; repeat, also for a rerun store"
+    )
     evaluate.add_argument("--out", required=True, help="a folder for the bucket stand-in and the outputs; replaced")
     evaluate.add_argument("--reference", help="the method whose default anchors the Elo; the first one when absent")
     evaluate.add_argument(
-        "--max-imputed-share",
-        type=float,
-        default=1.0,
-        help="the largest share of imputed cells of an entry on the board",
+        "--allow-failures",
+        action="store_true",
+        help="write a board while items are failed, with imputed cells; the command still exits with 1",
     )
     evaluate.add_argument("--workers", type=int, default=1)
     evaluate.add_argument("--no-website", action="store_true", help="leave out the website output")

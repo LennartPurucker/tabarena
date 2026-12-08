@@ -108,6 +108,21 @@ def test_pack_refuses_what_is_not_the_run(hosted, tmp_path):
         pack(hosted.items / "ToySystem", tmp_path / "again")
 
 
+def test_a_run_and_its_rerun_pack_into_one_upload_in_which_the_last_attempt_governs(toys, tmp_path):
+    run(toys, "ToySystem", "toy_binary", config=0)
+    run(toys, "ToySystem", "toy_binary", config=2)  # raises
+    rerun = tmp_path / "rerun"
+    run(rerun, "ToySystem", "toy_binary", config=2, attempt=1)  # the same failure, as the attempt after it
+    run(rerun, "ToySystem", "toy_binary", config=1, attempt=1)
+    first = toys / "items" / "ToySystem"
+
+    manifest = pack([first, rerun / "items" / "ToySystem"], tmp_path / "both")
+
+    assert (manifest["records"], manifest["items"], manifest["ok"]) == (4, 3, 2)
+    with pytest.raises(PackError, match="two records name the attempt"):
+        pack([first, first], tmp_path / "twice")
+
+
 def test_the_raw_info_of_a_method_is_kept_compressed(toys):
     from tabarena.run import recorder as recorder_module
 

@@ -6,14 +6,15 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from tabflow.worker import MAX_ATTEMPTS, RETRIED
+from tabflow.worker import MAX_ATTEMPTS, runs_again
 
 if TYPE_CHECKING:
     from tabarena.run import WorkBatch
     from tabflow.store import RunStore
 
 STATES = ("done", "running", "stale", "retry", "missing", "failed")
-"""``retry`` is a failed attempt whose item runs again by itself; ``failed`` is one that waits for triage."""
+"""``retry`` is a failed attempt whose item runs again, by itself or because someone asked (``tabflow rerun``);
+``failed`` is one that waits for triage."""
 
 
 @dataclass
@@ -62,7 +63,7 @@ def progress(store: RunStore, batch: WorkBatch | None = None, *, max_attempts: i
     result = Progress()
     for state in store.scan(batch.items):
         method, status = state.item.method, state.status
-        if status == "failed" and state.cause in RETRIED and state.item.attempt + 1 < max_attempts:
+        if status == "failed" and runs_again(state, max_attempts):
             status = "retry"
         result.counts.setdefault(method, Counter())[status] += 1
         if status == "failed":
