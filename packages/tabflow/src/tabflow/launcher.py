@@ -39,6 +39,10 @@ if TYPE_CHECKING:
     from tabarena.run import Budget, WorkItem
     from tabflow.store import RunStore
 
+HIGH_MEMORY = 0.9
+"""The share of its memory limit from which a host counts as nearly out of memory."""
+HIGH_MEMORY_RECENT_S = 30.0
+"""A worker that is told to end within this many seconds of such a reading was ended for memory."""
 POLL_S = 1.0
 """Seconds between two looks at an item's process and heartbeat."""
 TERM_GRACE_S = 10.0
@@ -266,6 +270,29 @@ def overdue(beat: dict[str, Any] | None, now: float, *, grace_s: float = GRACE_S
     return None
 
 
+class MemoryWatch:
+    """A memory reader that remembers when the host was last nearly out of memory.
+
+    A scheduler with a memory monitor of its own ends a job before the launcher's guard acts: the Ray of a
+    SkyPilot node kills the job's process above 95 percent of the host's memory and starts it again. The worker
+    is then told to end as for a preemption, and a recent reading near the limit tells the two apart.
+    """
+
+    def __init__(self, read: Callable[[], tuple[float, float]], wall: Callable[[], float] = time.time):
+        self.read, self.wall = read, wall
+        self.high_at: float | None = None
+
+    def __call__(self) -> tuple[float, float]:
+        used, limit = self.read()
+        if used >= HIGH_MEMORY * limit:
+            self.high_at = self.wall()
+        return used, limit
+
+    def recently_high(self) -> bool:
+        """Whether a reading of the last :data:`HIGH_MEMORY_RECENT_S` seconds was near the limit."""
+        return self.high_at is not None and self.wall() - self.high_at <= HIGH_MEMORY_RECENT_S
+
+
 def watch(
     proc: Process,
     folder: Path,
@@ -441,7 +468,8 @@ def launch(
     An item that failed by the time its worker was told to end is recorded as preempted, whatever its own
     record says. What ends a worker often ends what the item runs on first, such as the processes of Ray, and
     the item then reports the error it saw, which says nothing about the method. That error ends the message of
-    the record.
+    the record. When the host was nearly out of memory just before, the item is recorded as out of memory
+    instead: a memory monitor of the scheduler ended the worker, and another attempt would end the same way.
 
     Args:
         item: The claimed attempt.
@@ -476,6 +504,10 @@ def launch(
     }
     work.spec.write_text(json.dumps(spec))
     kills_before = oom_kills()
+    read_memory = watching.get("memory", memory_use)
+    seen = None if read_memory is None else MemoryWatch(read_memory, watching.get("wall", time.time))
+    if seen is not None:
+        watching = {**watching, "memory": seen}
     tree = Tree()
     proc = start(work, child_env(work, lock_hash=lock_hash, machine=machine))
     try:
@@ -495,12 +527,16 @@ def launch(
         # the error it saw then (Ray turns the request into a SystemExit inside the fit), and that error is the
         # effect of the request, so the launcher's reason is the one that is recorded.
         ended_for = "preempted" if stop is not None and stop.is_set() else cause
+        why = "its worker was told to end" if ended_for == "preempted" else f"it was ended ({ended_for})"
+        if ended_for == "preempted" and seen is not None and seen.recently_high():
+            ended_for = cause = "oom_host"
+            why = "its worker was told to end while the host was nearly out of memory"
+            said = f"\nThe item is recorded as out of memory, as {why}."
         if ended_for is not None and record.is_file():
             own = json.loads(record.read_text())
             if own["status"] != "ok":
-                seen = (own.get("failure") or {}).get("exception") or {}
-                why = "its worker was told to end" if ended_for == "preempted" else f"it was ended ({ended_for})"
-                said = f"\nThe item failed as {why}: {seen.get('type')}: {seen.get('message')}"
+                error = (own.get("failure") or {}).get("exception") or {}
+                said = f"\nThe item failed as {why}: {error.get('type')}: {error.get('message')}"
                 record.unlink()
                 cause = ended_for
         if not record.is_file():
