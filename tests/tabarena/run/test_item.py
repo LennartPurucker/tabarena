@@ -1,18 +1,19 @@
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import os
+import pickle
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
 import pandas as pd
 import pytest
-from data_foundry.metrics import METRICS
-from data_foundry.schema import MetricSpec
 from data_foundry.task import Predictions
 
 import tabarena.run.item as item_module
@@ -24,8 +25,11 @@ from tabarena.pipeline import (
     FeatureSteps,
     Holdout,
     StratifiedSubsample,
+    ValueBounds,
     build_split_entries,
     element,
+    held_scorer,
+    hold_to_range,
     pooled_oof,
     ref_of,
 )
@@ -49,7 +53,18 @@ from tabarena.run import (
     run_item,
 )
 
-from .helpers import TOY_WEIGHTS, WILD, ToySystem, WeightsToy, register_toy, toy_env, toy_frame, toy_item, toy_task
+from .helpers import (
+    TOY_WEIGHTS,
+    WILD,
+    ToySystem,
+    WeightsToy,
+    register_toy,
+    shipped_as_log,
+    toy_env,
+    toy_frame,
+    toy_item,
+    toy_task,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -323,7 +338,7 @@ def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp
     assert record.timing.feature_cache == {"slow": "hit"}
 
 
-def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path):
+def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path, monkeypatch):
     register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({}, {})), replace=True)
     task = toy_task(tmp_path, n=600)
     sampled = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=200)))}
@@ -336,7 +351,11 @@ def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_re
     written = build_features(batch, mirror, say=said.append)
     # one entry for the sample both configs fit on, one for the rows of the item of another split, without the study
     assert len(written) == 2 and len(said) == 2 and "split steps" in said[0]
-    assert build_features(batch, mirror) == []  # an entry that exists is left as it is
+    fits = []
+    monkeypatch.setattr(_SlowDouble, "fit", lambda self, X, info, y=None: fits.append(len(X)))
+    assert build_features(batch, mirror) == []  # an entry that exists is left as it is,
+    assert fits == []  # and read, not computed again: building again costs what is still missing
+    monkeypatch.undo()
     for item in batch.items:
         record = run_item(item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch"))
         assert record.status == "ok", record.failure
@@ -361,6 +380,16 @@ def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_re
     with pytest.raises(ValueError, match="No cache is behind"):
         FeatureCache(None, mirror / "features").publish()
 
+    # a folder nobody has published to yet holds nothing, and a publish creates it
+    new = tmp_path / "not" / "there"
+    unpublished = RunEnv(out=out, feature_cache=str(new))
+    assert (
+        prepare(WorkBatch(items=(items[1],), release="none", lock_hash="", code_sha=""), later, env=unpublished) == []
+    )
+    empty = FeatureCache(str(new), tmp_path / "empty")
+    assert empty.prefetch(["slow@1-*/step.json"]) == [] and empty._fetch(written[0]) is None
+    assert len(FeatureCache(str(new), mirror / "features").publish()) == 3 and new.is_dir()
+
 
 def _item_dirs(out: Path) -> list[Path]:
     return sorted(path.parent for path in out.rglob("record.json"))
@@ -368,24 +397,42 @@ def _item_dirs(out: Path) -> list[Path]:
 
 def test_a_cache_on_the_hub_can_be_a_branch_of_a_repository(tmp_path, monkeypatch):
     huggingface_hub = pytest.importorskip("huggingface_hub")
-    not_found = pytest.importorskip("huggingface_hub.errors").RevisionNotFoundError
-    missing = not_found.__new__(not_found)  # as the Hub answers for a branch nobody created; built without a response
+    errors = pytest.importorskip("huggingface_hub.errors")
+    # as the Hub answers for a branch nobody created; built without a response
+    missing = errors.RevisionNotFoundError.__new__(errors.RevisionNotFoundError)
+    moved = errors.HfHubHTTPError.__new__(errors.HfHubHTTPError)  # a commit on a parent that is no longer the head
+    moved.response = SimpleNamespace(status_code=412)
     calls, local = [], tmp_path / "local"
-    entry = "slow@1-abc/toy/k1/r0_f0-ff.parquet"
-    (local / entry).parent.mkdir(parents=True)
-    (local / entry).write_bytes(b"entry")
+    entry, other = "slow@1-abc/toy/k1/r0_f0-ff.parquet", "slow@1-abc/toy/k1/r0_f1-ee.parquet"
+    for path in (entry, other):
+        (local / path).parent.mkdir(parents=True, exist_ok=True)
+        (local / path).write_bytes(b"entry")
     (local / ".cache").mkdir()  # what a download leaves next to the entries is no entry
     (local / ".cache" / "note").write_text("x")
 
     class Api:
+        heads: ClassVar = []  # the commits of the branch, the newest last
+        files: ClassVar = {"c0": ["README.md"], "c1": ["README.md", other]}
+        racing: ClassVar = [True]  # another publisher commits ``other`` between the listing and the first upload
+
+        def dataset_info(self, repo, **options):
+            if not self.heads:
+                raise missing
+            return SimpleNamespace(sha=self.heads[-1])
+
         def create_branch(self, repo, **options):
             calls.append(("branch", repo, options["branch"], options["exist_ok"]))
+            self.heads.append("c0")
 
         def list_repo_files(self, repo, **options):
-            return ["README.md"]
+            return self.files[options["revision"]]
 
         def upload_folder(self, **options):
-            calls.append(("upload", options["repo_id"], options["revision"], options["allow_patterns"]))
+            calls.append(("upload", options["revision"], options["parent_commit"], options["allow_patterns"]))
+            if self.racing.pop():
+                self.heads.append("c1")
+                self.racing.append(False)
+                raise moved
 
     def download(repo, path=None, **options):
         calls.append(("download", repo, options["revision"]))
@@ -395,11 +442,18 @@ def test_a_cache_on_the_hub_can_be_a_branch_of_a_repository(tmp_path, monkeypatc
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     cache = FeatureCache("org/name@feature-cache", local)
+    # the entry the other publisher wrote meanwhile is left as it is: the second try writes what is still missing
     assert cache.publish() == [entry]
-    assert calls == [("branch", "org/name", "feature-cache", True), ("upload", "org/name", "feature-cache", [entry])]
+    assert calls == [
+        ("branch", "org/name", "feature-cache", True),
+        ("upload", "feature-cache", "c0", [entry, other]),
+        ("upload", "feature-cache", "c1", [entry]),
+    ]
+    Api.files["c1"] = ["README.md", entry, other]
+    assert cache.publish() == [] and len(calls) == 3  # a branch that exists is not created, and nothing is left
     assert cache._fetch("slow@1-abc/toy/k1/r0_f1-00.parquet") is None  # a branch that does not exist holds nothing
     assert cache.prefetch(["slow@1-*/step.json"]) == []
-    assert calls[2:] == [("download", "org/name", "feature-cache")] * 2
+    assert calls[3:] == [("download", "org/name", "feature-cache")] * 2
 
 
 def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):
@@ -412,22 +466,6 @@ def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):
     assert "validation report" in record.failure.exception["message"]
 
 
-def _shipped_as_log(name: str) -> MetricSpec:
-    """The spec of a regression metric on a target that ships as its logarithm."""
-    registered = METRICS[name]
-    return MetricSpec(
-        name=name,
-        kind=registered.kind,
-        prediction="value",
-        greater_is_better=registered.greater_is_better,
-        origin="context",
-        params={},
-        inputs={},
-        reason="A toy price.",
-        target_transform="log",
-    )
-
-
 def _log_task(tmp_path, metric):
     """A toy regression task with ``metric``, and a toy system whose config 0 predicts three rows far outside."""
     register_method(MethodEntry(name="ToySystem", cls=ToySystem, configs=({"wild": 3}, {})), replace=True)
@@ -436,7 +474,7 @@ def _log_task(tmp_path, metric):
 
 
 def test_a_prediction_far_outside_a_transformed_target_is_held_to_its_range_and_scored(tmp_path):
-    task = _log_task(tmp_path, _shipped_as_log("rmse"))
+    task = _log_task(tmp_path, shipped_as_log("rmse"))
     item, env = toy_item(task), toy_env(tmp_path)
     record = run_item(item, env=env)
     assert record.status == "ok", record.failure  # the exponential of 1e6 has no value: unheld, the record is invalid
@@ -465,7 +503,7 @@ def test_a_prediction_far_outside_a_transformed_target_is_held_to_its_range_and_
     )
 
 
-@pytest.mark.parametrize("metric", ["rmse", _shipped_as_log("normalized_gini")])
+@pytest.mark.parametrize("metric", ["rmse", shipped_as_log("normalized_gini")])
 def test_a_task_scored_as_it_ships_or_by_the_order_alone_has_no_range(tmp_path, metric):
     task = _log_task(tmp_path, metric)
     item, env = toy_item(task), toy_env(tmp_path)
@@ -473,6 +511,56 @@ def test_a_task_scored_as_it_ships_or_by_the_order_alone_has_no_range(tmp_path, 
     assert record.status == "ok", record.failure
     assert "bounds" not in record.predictions.post_report
     assert read_arrays(env.item_dir(item.method, item.key)).pred_test.values.max() == np.float32(WILD)
+
+
+def test_the_range_moves_finite_values_only_and_its_end_has_an_inverse(tmp_path):
+    train = _log_task(tmp_path, shipped_as_log("rmse")).split(0, 0).train()
+    bounds = ValueBounds.of(train)
+    values = np.array([np.inf, -np.inf, np.nan, WILD, -WILD, 0.0], dtype=np.float32)
+    held, moved = bounds.hold(Predictions(values, kind="value", index=train.X.index[:6]))
+    assert moved == 2  # a diverged model stays what it is: its record is invalid, as on a task without a transform
+    assert np.array_equal(held.values[:3], values[:3], equal_nan=True)
+    assert held.values[3] == np.float32(bounds.high) and held.values[4] == np.float32(bounds.low)
+
+    scaled = dataclasses.replace(train, y=train.y * (700.0 / float(train.y.max())))  # up to 700 on a log scale
+    wide = ValueBounds.of(scaled)
+    assert wide.high >= 700.0 and np.isfinite(np.exp(wide.high))  # one span above 700 has no exponential
+
+
+class _Fitted:
+    """A fitted method that predicts a constant far outside, with no report of its own."""
+
+    validation = None
+
+    def predict(self, test):
+        return Predictions(np.full(len(test), WILD, dtype=np.float32), kind="value", index=pd.RangeIndex(len(test)))
+
+
+class _Reports(_Fitted):
+    def report(self):
+        return {"children_test": ("kept as it is",)}
+
+
+def test_a_method_held_to_a_range_is_copied_and_pickled_like_any_other_and_keeps_its_own_report(tmp_path):
+    train = _log_task(tmp_path, shipped_as_log("rmse")).split(0, 0).train()
+    held = hold_to_range(_Fitted(), train)
+    for again in (pickle.loads(pickle.dumps(held)), copy.copy(held), copy.deepcopy(held)):
+        assert again.predict(range(3)).values.max() == np.float32(held.bounds_report["high"])
+    assert not hasattr(held, "report")  # a method without a report gets none from the range
+    assert hold_to_range(_Reports(), train).report() == {"children_test": ("kept as it is",)}
+
+
+def test_the_scorer_a_system_is_handed_scores_what_the_run_would_store(tmp_path):
+    train = _log_task(tmp_path, shipped_as_log("rmse")).split(0, 0).train()
+    rows = train.X.index[:20].to_numpy()
+    wild = Predictions(np.full(20, WILD), kind="value", index=pd.Index(rows))
+    with pytest.raises(ValueError, match="overflow"):
+        train.scorer.on(rows)(wild)
+    scorer = held_scorer(train.scorer, train)
+    assert np.isfinite(scorer.on(rows)(wild))
+    assert scorer.on(rows).n_units == train.scorer.on(rows).n_units  # the rest is the scorer's own
+    plain = toy_task(tmp_path / "plain", frame=toy_frame(300, problem="regression"), problem="regression")
+    assert held_scorer(plain.split(0, 0).train().scorer, plain.split(0, 0).train()).__class__.__name__ != "HeldScorer"
 
 
 def test_the_context_states_what_is_left_of_the_fit_budget(tmp_path, monkeypatch):

@@ -10,6 +10,8 @@ from typing import ClassVar
 
 import numpy as np
 import pandas as pd
+from data_foundry.metrics import METRICS
+from data_foundry.schema import MetricSpec
 from data_foundry.task import Predictions, Task, TestData, TrainData
 from sklearn.linear_model import LogisticRegression, Ridge
 
@@ -38,6 +40,22 @@ def toy_frame(n: int = 240, *, problem: str = "binary", seed: int = 0) -> pd.Dat
     else:
         y = (signal > 0).astype(int)
     return pd.DataFrame({"a": a, "b": b, "c": rng.integers(0, 4, size=n).astype(float), "y": y})
+
+
+def shipped_as_log(name: str) -> MetricSpec:
+    """The spec of a regression metric on a target that ships as its logarithm."""
+    registered = METRICS[name]
+    return MetricSpec(
+        name=name,
+        kind=registered.kind,
+        prediction="value",
+        greater_is_better=registered.greater_is_better,
+        origin="context",
+        params={},
+        inputs={},
+        reason="A toy price.",
+        target_transform="log",
+    )
 
 
 def toy_task(

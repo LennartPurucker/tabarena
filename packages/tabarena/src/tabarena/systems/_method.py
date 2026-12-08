@@ -35,6 +35,7 @@ import pandas as pd
 from tabarena.method import FitReport, MethodEntry, MethodSettings, SystemMethod
 from tabarena.method.settings import declared_weights
 from tabarena.pipeline import SYSTEM_PIPELINE
+from tabarena.pipeline.post import held_scorer
 
 if TYPE_CHECKING:
     from autogluon.core.metrics import Scorer
@@ -175,7 +176,7 @@ class RegisteredSystem(SystemMethod):
             },
             **self.hyperparameters,
         )
-        system.task_scorer = train.scorer
+        system.task_scorer = held_scorer(train.scorer, train)
         try:
             system._fit_system(
                 _frame(train.X, train.roles, info),

@@ -35,6 +35,7 @@ from tabarena.method.report import FitReport, Validation
 from tabarena.method.settings import MethodSettings, settings_of
 from tabarena.pipeline.autogluon import KeepRowsLearner, as_generator
 from tabarena.pipeline.element import from_ref, ref_of
+from tabarena.pipeline.post import ValueBounds
 from tabarena.pipeline.validation import check_inner_splits
 
 if TYPE_CHECKING:
@@ -77,9 +78,18 @@ class _TaskScorer:
     the path, so no pickled model carries rows.
     """
 
-    def __init__(self, name: str, table: str, *, classes: list | None, present: list[int] | None, kind: str):
+    def __init__(
+        self,
+        name: str,
+        table: str,
+        *,
+        classes: list | None,
+        present: list[int] | None,
+        kind: str,
+        bounds: ValueBounds | None = None,
+    ):
         super().__init__(name=name, score_func=_unused, optimum=0, sign=-1)
-        self.table, self.classes, self.present, self.kind = table, classes, present, kind
+        self.table, self.classes, self.present, self.kind, self.bounds = table, classes, present, kind, bounds
         self._rows: np.ndarray | None = None
         self._bound: Any = None
         self._table: Any = None
@@ -147,7 +157,10 @@ class _TaskScorer:
             raise ValueError(
                 f"{self.name}: called with {len(y_true):,} labels that carry no row positions while bound to {bound}."
             )
-        return -float(scorer(Predictions(self.to_task(y_pred), kind=self.kind, index=pd.Index(rows))))
+        pred = Predictions(self.to_task(y_pred), kind=self.kind, index=pd.Index(rows))
+        if self.bounds is not None:  # as the run holds the stored predictions: one wild value is no overflow
+            pred = self.bounds.hold(pred)[0]
+        return -float(scorer(pred))
 
 
 class TaskProbaScorer(_TaskScorer, _ProbaScorer):
@@ -158,7 +171,14 @@ class TaskPredictScorer(_TaskScorer, _PredictScorer):
     """The task scorer for a metric that takes labels or values."""
 
 
-def autogluon_scorer(scorer: Scorer, info: TaskInfo, *, present: list[int] | None, folder: Path) -> _TaskScorer:
+def autogluon_scorer(
+    scorer: Scorer,
+    info: TaskInfo,
+    *,
+    present: list[int] | None,
+    folder: Path,
+    bounds: ValueBounds | None = None,
+) -> _TaskScorer:
     """The task scorer of a train side as an AutoGluon metric.
 
     Args:
@@ -166,6 +186,7 @@ def autogluon_scorer(scorer: Scorer, info: TaskInfo, *, present: list[int] | Non
         info: The task's info.
         present: The class codes among the rows AutoGluon is given, ascending; ``None`` for regression.
         folder: A folder on local disk for the scorer's rows.
+        bounds: The range value predictions are held to before they are scored; ``None`` for a task without one.
     """
     table = Path(folder) / f"scorer-{uuid.uuid4().hex}.pkl"
     with table.open("wb") as file:
@@ -174,7 +195,7 @@ def autogluon_scorer(scorer: Scorer, info: TaskInfo, *, present: list[int] | Non
     cls = TaskProbaScorer if kind == "proba" else TaskPredictScorer
     classes = None if info.classes is None else list(info.classes)
     # LightGBM and XGBoost switch to a built-in metric by name, so the name is none of theirs
-    return cls(f"task_{info.metric.name}", str(table), classes=classes, present=present, kind=kind)
+    return cls(f"task_{info.metric.name}", str(table), classes=classes, present=present, kind=kind, bounds=bounds)
 
 
 # -------------------------------------------------------------------------------- the model class of a run
@@ -389,7 +410,7 @@ class AutoGluonMethod:
 
         kept = train.without(None if splits is None else splits.dropped)
         frame, present = _frame(kept)
-        work = _Work(self, kept, frame, present, ctx)
+        work = _Work(self, kept, frame, present, ctx, bounds=ValueBounds.of(train))
         work.report.size_rules_fired = [] if splits is None else list(splits.rules)
         return work, splits, refit
 
@@ -441,9 +462,17 @@ class _Work:
     """The AutoGluon calls of one fit."""
 
     def __init__(
-        self, method: AutoGluonMethod, kept: TrainData, frame: pd.DataFrame, present: list[int] | None, ctx: FitContext
+        self,
+        method: AutoGluonMethod,
+        kept: TrainData,
+        frame: pd.DataFrame,
+        present: list[int] | None,
+        ctx: FitContext,
+        *,
+        bounds: ValueBounds | None = None,
     ):
         self.method, self.kept, self.frame, self.present, self.ctx = method, kept, frame, present, ctx
+        self.bounds = bounds
         self.settings, self.info = method.settings, kept.info
         self.cls = run_class(method.model_cls)
         self.folder = Path(ctx.scratch_dir)
@@ -462,7 +491,9 @@ class _Work:
     def _scorer(self) -> Any:
         fit_metric = self.settings.fit_metric
         if fit_metric == "task":
-            return autogluon_scorer(self.kept.scorer, self.info, present=self.present, folder=self.folder)
+            return autogluon_scorer(
+                self.kept.scorer, self.info, present=self.present, folder=self.folder, bounds=self.bounds
+            )
         return fit_metric
 
     @property
@@ -659,6 +690,8 @@ class _Work:
             from tabarena.pipeline.post import default_decision
 
             pred = default_decision(layer, info)
+        if self.bounds is not None:
+            pred = self.bounds.hold(pred)[0]
         try:
             return float(self.kept.scorer.on(np.asarray(layer.index))(pred))
         except ValueError:

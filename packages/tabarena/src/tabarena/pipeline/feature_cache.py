@@ -35,6 +35,8 @@ if TYPE_CHECKING:
     from data_foundry.task import TaskInfo, TestData, TrainData
 
 SECONDS_KEY = b"tabarena_seconds"
+PUBLISH_TRIES = 5
+"""How often a publish to the Hub starts over because someone else committed to the repository meanwhile."""
 
 
 @dataclass(frozen=True)
@@ -90,7 +92,8 @@ class FeatureCache:
 
     Args:
         hub: A Hugging Face dataset repository (``org/name``, or ``org/name@revision`` for a branch of it) or a
-            folder with the same layout; ``None`` for none.
+            folder with the same layout; ``None`` for none. A folder that does not exist yet is named by a path
+            that starts with ``/``, ``~`` or ``.``; any other name that is no folder is a repository.
         local: The local folder; entries fetched from ``hub`` are kept here.
         mode: ``use`` reads what exists, ``require`` makes a miss an error, ``off`` reads nothing.
     """
@@ -149,8 +152,8 @@ class FeatureCache:
         patterns = sorted(set(patterns))
         if self.hub is None or self.mode == "off" or not patterns:
             return []
-        source = Path(self.hub).expanduser()
-        if source.is_dir():
+        source = _folder(self.hub)
+        if source is not None:
             found = sorted({p.relative_to(source).as_posix() for pattern in patterns for p in source.glob(pattern)})
             return [path for path in found if not (self.local / path).exists() and self._fetch(path) is not None]
         from huggingface_hub import snapshot_download
@@ -173,19 +176,23 @@ class FeatureCache:
     def publish(self) -> list[str]:
         """Copy the entries of the local folder to the cache behind it; an entry that cache holds is left as it is.
 
-        A Hub repository has to exist: publishing creates the branch a revision names and no repository.
+        A Hub repository has to exist: publishing creates the branch a revision names when nothing has that
+        name yet, and no repository. The commit is made on top of the commit whose files were listed, so two
+        publishers at once cannot replace each other's entries: the later one lists again and writes what is
+        still missing.
 
         Returns:
             The paths that were written.
 
         Raises:
             ValueError: No cache is behind the local folder.
+            RuntimeError: The repository changed under every one of ``PUBLISH_TRIES`` tries.
         """
         if self.hub is None:
             raise ValueError("No cache is behind the local folder: name the folder or the repository to publish to.")
         entries = self.entries()
-        target = Path(self.hub).expanduser()
-        if target.is_dir() or self.hub.startswith(("/", ".", "~")):
+        target = _folder(self.hub)
+        if target is not None:
             new = [path for path in entries if not (target / path).exists()]
             for path in new:
                 (target / path).parent.mkdir(parents=True, exist_ok=True)
@@ -193,22 +200,36 @@ class FeatureCache:
                 os.replace(f"{target / path}.tmp", target / path)
             return new
         from huggingface_hub import HfApi
+        from huggingface_hub.errors import HfHubHTTPError, RevisionNotFoundError
 
         api, (repo, revision) = HfApi(), _repository(self.hub)
-        if revision is not None:
-            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True)
-        there = set(api.list_repo_files(repo, repo_type="dataset", revision=revision))
-        new = [path for path in entries if path not in there]
-        if new:
-            api.upload_folder(
-                repo_id=repo,
-                repo_type="dataset",
-                revision=revision,
-                folder_path=self.local,
-                allow_patterns=[escape(path) for path in new],
-                commit_message=f"Feature cache: {len(new):,} files",
-            )
-        return new
+        for _ in range(PUBLISH_TRIES):
+            try:
+                head = api.dataset_info(repo, revision=revision).sha
+            except RevisionNotFoundError:
+                api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True)
+                head = api.dataset_info(repo, revision=revision).sha
+            there = set(api.list_repo_files(repo, repo_type="dataset", revision=head))
+            new = [path for path in entries if path not in there]
+            if not new:
+                return []
+            try:
+                api.upload_folder(
+                    repo_id=repo,
+                    repo_type="dataset",
+                    revision=revision,
+                    parent_commit=head,
+                    folder_path=self.local,
+                    allow_patterns=[escape(path) for path in new],
+                    commit_message=f"Feature cache: {len(new):,} files",
+                )
+            except HfHubHTTPError as error:
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if status not in (409, 412):  # anything but a commit that is no longer on top of the branch
+                    raise
+            else:
+                return new
+        raise RuntimeError(f"{self.hub} changed under {PUBLISH_TRIES} tries to publish to it; nothing was written.")
 
     def _held(self, patterns: list[str]) -> set[str]:
         return {p.relative_to(self.local).as_posix() for pattern in patterns for p in self.local.glob(pattern)}
@@ -262,8 +283,9 @@ class FeatureCache:
         file = self.local / path
         if file.exists() or self.hub is None:
             return file if file.exists() else None
-        if Path(self.hub).expanduser().is_dir():
-            source = Path(self.hub).expanduser() / path
+        folder = _folder(self.hub)
+        if folder is not None:
+            source = folder / path
             if not source.exists():
                 return None
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -282,27 +304,38 @@ class FeatureCache:
 
 
 def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainData, test: TestData) -> list[str]:
-    """Compute the split steps of ``steps`` on one outer split and store their entries. Returns the paths written."""
+    """Compute the split steps of ``steps`` on one outer split and store their entries. Returns the paths written.
+
+    A step whose entry the local folder holds is read and not computed, so building again costs the steps that
+    are still missing.
+    """
     X, X_test, info, written = train.X, test.X, train.info, []
     rows, made_by = rows_hash(train.X.index), {}
     for name, step in steps.steps:
         columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
         if not columns:
             continue
-        upstream = sorted({made_by[c] for c in columns if c in made_by})
-        t0 = time.perf_counter()
-        one = _FittedStep(name, step, columns, state=step.fit(_view(step, X[columns], train), info))
-        t1 = time.perf_counter()
-        new, before = _apply(one, X, train), set(X.columns)
-        t2 = time.perf_counter()
-        new_test = _apply(one, X_test, test)
-        t3 = time.perf_counter()
-        paths = cache.paths(step, columns, upstream=[ref_of(steps[u]) for u in upstream], rows_hash=rows)
-        if step.cached and step.scope == "split" and paths and not (cache.local / paths[None]).exists():
-            out = [c for c in new.columns if c not in X.columns or c in columns]
-            table = pd.concat([new[out], new_test[out]])
-            cache.store(step, {None: table}, {"fit": t1 - t0, "train": t2 - t1, "test": t3 - t2}, paths=paths)
-            written.append(paths[None])
+        upstream = [ref_of(steps[u]) for u in sorted({made_by[c] for c in columns if c in made_by})]
+        paths = cache.paths(step, columns, upstream=upstream, rows_hash=rows) if step.cached else {}
+        held = bool(paths) and all((cache.local / path).exists() for path in paths.values())
+        hit = cache.lookup(step, columns, upstream=upstream, rows_hash=rows) if held else None
+        before = set(X.columns)
+        if hit is not None:
+            one = _FittedStep(name, step, columns, hit=hit)
+            new, new_test = _apply(one, X, train), _apply(one, X_test, test)
+        else:
+            t0 = time.perf_counter()
+            one = _FittedStep(name, step, columns, state=step.fit(_view(step, X[columns], train), info))
+            t1 = time.perf_counter()
+            new = _apply(one, X, train)
+            t2 = time.perf_counter()
+            new_test = _apply(one, X_test, test)
+            t3 = time.perf_counter()
+            if step.scope == "split" and paths:
+                out = [c for c in new.columns if c not in X.columns or c in columns]
+                table = pd.concat([new[out], new_test[out]])
+                cache.store(step, {None: table}, {"fit": t1 - t0, "train": t2 - t1, "test": t3 - t2}, paths=paths)
+                written.append(paths[None])
         made_by.update(dict.fromkeys(set(new.columns) - before | set(columns) & set(new.columns), name))
         X, X_test = new, new_test
     return written
@@ -331,6 +364,16 @@ def build_dataset_entries(steps: FeatureSteps, cache: FeatureCache, X: pd.DataFr
                 written.append(path)
         taken |= set(columns)
     return written
+
+
+def _folder(hub: str) -> Path | None:
+    """The folder a cache is named by, or ``None`` for a repository on the Hub.
+
+    A folder that exists is one under any name. One that does not exist yet is named by a path that starts with
+    ``/``, ``~`` or ``.``, so a cache nobody has published to holds nothing instead of being asked of the Hub.
+    """
+    path = Path(hub).expanduser()
+    return path if path.is_dir() or hub.startswith(("/", ".", "~")) else None
 
 
 def _repository(hub: str) -> tuple[str, str | None]:
