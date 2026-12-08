@@ -36,6 +36,7 @@ from tabarena.run import (
     Seeds,
     WorkBatch,
     ag_pooled,
+    build_features,
     item_status,
     labels_hash,
     prepare,
@@ -320,6 +321,85 @@ def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp
     record = run_item(batch.items[0], env=alone)
     assert record.status == "ok", record.failure
     assert record.timing.feature_cache == {"slow": "hit"}
+
+
+def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path):
+    register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({}, {})), replace=True)
+    task = toy_task(tmp_path, n=600)
+    sampled = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=200)))}
+    items = [toy_item(task, method="CachedToy", config=config, study=sampled) for config in (0, 1)]
+    plain = toy_item(task, method="CachedToy", fold=1)
+    batch = WorkBatch(items=(*items, plain), release="none", lock_hash="", code_sha="")
+    mirror, out = tmp_path / "mirror", tmp_path / "out"
+    prepare(batch, mirror, env=RunEnv(out=out))
+    said = []
+    written = build_features(batch, mirror, say=said.append)
+    # one entry for the sample both configs fit on, one for the rows of the item of another split, without the study
+    assert len(written) == 2 and len(said) == 2 and "split steps" in said[0]
+    assert build_features(batch, mirror) == []  # an entry that exists is left as it is
+    for item in batch.items:
+        record = run_item(item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch"))
+        assert record.status == "ok", record.failure
+        assert record.timing.feature_cache == {"slow": "hit"} and record.timing.cached_fit_s >= 0.4
+    assert {record.data.n_fit_rows for record in map(read_record, _item_dirs(out))} == {200, 400}
+
+    # published, the entries reach the mirror of a later run of the same study
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    cache = FeatureCache(str(shared), mirror / "features")
+    assert sorted(cache.publish()) == sorted([*written, written[0].split("/")[0] + "/step.json"])
+    assert cache.publish() == []
+    later = tmp_path / "later"
+    fetched = prepare(
+        WorkBatch(items=(items[1],), release="none", lock_hash="", code_sha=""),
+        later,
+        env=RunEnv(out=out, feature_cache=str(shared)),
+    )
+    assert len(fetched) == 2  # the entry of the sample and the step's description
+    record = run_item(items[1], env=RunEnv(out=tmp_path / "out2", mirror=later, scratch=tmp_path / "scratch"))
+    assert record.timing.feature_cache == {"slow": "hit"}
+    with pytest.raises(ValueError, match="No cache is behind"):
+        FeatureCache(None, mirror / "features").publish()
+
+
+def _item_dirs(out: Path) -> list[Path]:
+    return sorted(path.parent for path in out.rglob("record.json"))
+
+
+def test_a_cache_on_the_hub_can_be_a_branch_of_a_repository(tmp_path, monkeypatch):
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+    not_found = pytest.importorskip("huggingface_hub.errors").RevisionNotFoundError
+    missing = not_found.__new__(not_found)  # as the Hub answers for a branch nobody created; built without a response
+    calls, local = [], tmp_path / "local"
+    entry = "slow@1-abc/toy/k1/r0_f0-ff.parquet"
+    (local / entry).parent.mkdir(parents=True)
+    (local / entry).write_bytes(b"entry")
+    (local / ".cache").mkdir()  # what a download leaves next to the entries is no entry
+    (local / ".cache" / "note").write_text("x")
+
+    class Api:
+        def create_branch(self, repo, **options):
+            calls.append(("branch", repo, options["branch"], options["exist_ok"]))
+
+        def list_repo_files(self, repo, **options):
+            return ["README.md"]
+
+        def upload_folder(self, **options):
+            calls.append(("upload", options["repo_id"], options["revision"], options["allow_patterns"]))
+
+    def download(repo, path=None, **options):
+        calls.append(("download", repo, options["revision"]))
+        raise missing
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
+    cache = FeatureCache("org/name@feature-cache", local)
+    assert cache.publish() == [entry]
+    assert calls == [("branch", "org/name", "feature-cache", True), ("upload", "org/name", "feature-cache", [entry])]
+    assert cache._fetch("slow@1-abc/toy/k1/r0_f1-00.parquet") is None  # a branch that does not exist holds nothing
+    assert cache.prefetch(["slow@1-*/step.json"]) == []
+    assert calls[2:] == [("download", "org/name", "feature-cache")] * 2
 
 
 def test_a_validation_report_that_fails_its_check_is_invalid(tmp_path):

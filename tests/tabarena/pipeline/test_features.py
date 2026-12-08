@@ -456,7 +456,8 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     patterns = cache.patterns(TfidfText())
     assert patterns == ["text_tfidf@1-*/step.json", "text_tfidf@1-*/toy/k1/r0_f2-*.parquet"]
     assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
-    assert calls == [("org/features", {"repo_type": "dataset", "local_dir": local, "allow_patterns": patterns})]
+    options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
+    assert calls == [("org/features", options)]
 
     def missing(repo, **options):
         raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)

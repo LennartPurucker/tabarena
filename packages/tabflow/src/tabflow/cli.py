@@ -3,7 +3,8 @@
 ```text
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --arena tabarena-v0.2
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --budget-a 0.5 --budget-b 0.6
-tabflow prepare  --store RUN --mirror MIRROR
+tabflow prepare  --store RUN --mirror MIRROR --features ORG/NAME
+tabflow features --store RUN --mirror MIRROR --publish ORG/NAME
 tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
@@ -88,11 +89,31 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    from tabarena.run import prepare
+    import dataclasses
 
-    fetched = prepare(RunStore.open(args.store).batch(), args.mirror)
+    from tabarena.run import RunEnv, prepare
+
+    env = RunEnv.from_environment()
+    if args.features:
+        env = dataclasses.replace(env, feature_cache=args.features)
+    fetched = prepare(RunStore.open(args.store).batch(), args.mirror, env=env)
     if fetched:
         print(f"{len(fetched):,} feature cache files fetched into {args.mirror}/features.")
+    elif env.feature_cache:
+        print(f"No feature cache file of this batch was fetched from {env.feature_cache}.")
+    return 0
+
+
+def _features(args: argparse.Namespace) -> int:
+    """Compute the feature cache entries of a batch in its mirror, and publish them when a cache is named."""
+    from tabarena.pipeline import FeatureCache
+    from tabarena.run import build_features
+
+    written = build_features(RunStore.open(args.store).batch(), args.mirror, say=print)
+    print(f"{len(written):,} feature cache entries computed into {args.mirror}/features.")
+    if args.publish:
+        published = FeatureCache(args.publish, Path(args.mirror) / "features").publish()
+        print(f"{len(published):,} feature cache files published to {args.publish}.")
     return 0
 
 
@@ -460,6 +481,24 @@ def parser() -> argparse.ArgumentParser:
 
     sub = command("prepare", _prepare, "Fill the run mirror: the tasks of the batch and what the methods fetch.")
     sub.add_argument("--mirror", required=True)
+    sub.add_argument(
+        "--features",
+        help="the feature cache to fetch the entries of the batch from: a Hub dataset repository (org/name or "
+        "org/name@branch) or a folder; the one TABARENA_FEATURE_CACHE names when absent",
+    )
+
+    sub = command(
+        "features",
+        _features,
+        "Compute the feature cache entries the items of the batch can read, in the mirror that prepare filled. "
+        "An entry stores the seconds its step took, so run this on the kind of machine the items run on.",
+    )
+    sub.add_argument("--mirror", required=True)
+    sub.add_argument(
+        "--publish",
+        help="copy every entry of the mirror to this cache: a Hub dataset repository that exists (org/name or "
+        "org/name@branch, the branch is created) or a folder. An entry the cache holds is left as it is",
+    )
 
     command("explain", _explain, "Print the resolved pipeline, the largest fit and the limits of every item.")
 

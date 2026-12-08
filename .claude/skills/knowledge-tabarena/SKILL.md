@@ -56,6 +56,7 @@ name that is gone.
 | R-TASK-3 | A run reads its task and its feature cache entries from a mirror that was prepared once for the batch. An item downloads nothing. | `tabarena/run/item.py::stage` |
 | R-TASK-4 | The scorer comes from the task's metric spec. A metric that is not known is an error and is never replaced by another one. | `tabarena/pipeline/post.py::validation_error` |
 | R-TASK-5 | The row budget of a task is a hard cap for every sampler. | `tabarena/pipeline/checks.py::check_row_sampler` |
+| R-TASK-6 | The feature cache entries of a batch are computed once from its plan (`tabflow features`), for every cached step, task and outer split, on the rows the sampler of the items draws. The data seed of a split is the same for every method and config, so methods that share the sampler and the steps share an entry, and a later run of the same study reads it after `tabflow prepare --features` fetched it. Entries are published to a cache of their own (a Hub dataset repository, a branch of one, or a folder), never into a release, and an entry that exists is not written again. An entry stores the seconds of the machine that computed it, so it is built on the kind of machine the items run on. | `tabarena/run/item.py::build_features` |
 
 ### Clocks and budgets
 

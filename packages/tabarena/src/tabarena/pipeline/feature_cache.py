@@ -1,7 +1,7 @@
 """The feature cache: stored outputs of feature steps, with the seconds they took to compute.
 
 Every path is derived from fingerprints, so an entry never changes once written. A run only reads; the two
-``build_*`` functions write complete entries, which maintainers publish.
+``build_*`` functions write complete entries, which maintainers publish (:meth:`FeatureCache.publish`).
 
   <step>@<version>-<hash>/step.json                              parameters, steps before it, library versions
   <step>@.../<dataset>/<data_fp>/values-<column>.parquet         scope value: one row per distinct value
@@ -89,7 +89,8 @@ class FeatureCache:
     """Reads feature-step outputs from a local folder, then from the Hub repository or folder behind it.
 
     Args:
-        hub: A Hugging Face dataset repository (``org/name``) or a folder with the same layout; ``None`` for none.
+        hub: A Hugging Face dataset repository (``org/name``, or ``org/name@revision`` for a branch of it) or a
+            folder with the same layout; ``None`` for none.
         local: The local folder; entries fetched from ``hub`` are kept here.
         mode: ``use`` reads what exists, ``require`` makes a miss an error, ``off`` reads nothing.
     """
@@ -153,14 +154,61 @@ class FeatureCache:
             found = sorted({p.relative_to(source).as_posix() for pattern in patterns for p in source.glob(pattern)})
             return [path for path in found if not (self.local / path).exists() and self._fetch(path) is not None]
         from huggingface_hub import snapshot_download
-        from huggingface_hub.errors import RepositoryNotFoundError
+        from huggingface_hub.errors import RepositoryNotFoundError, RevisionNotFoundError
 
         held = self._held(patterns)
+        repo, revision = _repository(self.hub)
         try:
-            snapshot_download(self.hub, repo_type="dataset", local_dir=self.local, allow_patterns=patterns)
-        except RepositoryNotFoundError:
+            snapshot_download(
+                repo, repo_type="dataset", revision=revision, local_dir=self.local, allow_patterns=patterns
+            )
+        except (RepositoryNotFoundError, RevisionNotFoundError):
             return []
         return sorted(self._held(patterns) - held)
+
+    def entries(self) -> list[str]:
+        """The relative path of every file of an entry in the local folder, the ``step.json`` files included."""
+        return sorted(p.relative_to(self.local).as_posix() for p in self.local.glob("*@*/**/*") if p.is_file())
+
+    def publish(self) -> list[str]:
+        """Copy the entries of the local folder to the cache behind it; an entry that cache holds is left as it is.
+
+        A Hub repository has to exist: publishing creates the branch a revision names and no repository.
+
+        Returns:
+            The paths that were written.
+
+        Raises:
+            ValueError: No cache is behind the local folder.
+        """
+        if self.hub is None:
+            raise ValueError("No cache is behind the local folder: name the folder or the repository to publish to.")
+        entries = self.entries()
+        target = Path(self.hub).expanduser()
+        if target.is_dir() or self.hub.startswith(("/", ".", "~")):
+            new = [path for path in entries if not (target / path).exists()]
+            for path in new:
+                (target / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.local / path, f"{target / path}.tmp")
+                os.replace(f"{target / path}.tmp", target / path)
+            return new
+        from huggingface_hub import HfApi
+
+        api, (repo, revision) = HfApi(), _repository(self.hub)
+        if revision is not None:
+            api.create_branch(repo, branch=revision, repo_type="dataset", exist_ok=True)
+        there = set(api.list_repo_files(repo, repo_type="dataset", revision=revision))
+        new = [path for path in entries if path not in there]
+        if new:
+            api.upload_folder(
+                repo_id=repo,
+                repo_type="dataset",
+                revision=revision,
+                folder_path=self.local,
+                allow_patterns=[escape(path) for path in new],
+                commit_message=f"Feature cache: {len(new):,} files",
+            )
+        return new
 
     def _held(self, patterns: list[str]) -> set[str]:
         return {p.relative_to(self.local).as_posix() for pattern in patterns for p in self.local.glob(pattern)}
@@ -223,11 +271,12 @@ class FeatureCache:
             os.replace(f"{file}.tmp", file)
             return file
         from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+        from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError
 
+        repo, revision = _repository(self.hub)
         try:
-            hf_hub_download(self.hub, path, repo_type="dataset", local_dir=self.local)
-        except (EntryNotFoundError, RepositoryNotFoundError):
+            hf_hub_download(repo, path, repo_type="dataset", revision=revision, local_dir=self.local)
+        except (EntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError):
             return None
         return file
 
@@ -282,6 +331,12 @@ def build_dataset_entries(steps: FeatureSteps, cache: FeatureCache, X: pd.DataFr
                 written.append(path)
         taken |= set(columns)
     return written
+
+
+def _repository(hub: str) -> tuple[str, str | None]:
+    """A cache on the Hub as its repository and its revision: ``org/name`` or ``org/name@revision``."""
+    repo, _, revision = hub.partition("@")
+    return repo, revision or None
 
 
 def _sha256(data: bytes) -> str:

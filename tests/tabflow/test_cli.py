@@ -63,11 +63,46 @@ def test_a_worker_checks_its_environment_unless_told_not_to(flow):
 
 
 def test_every_command_names_its_store():
-    for command in ("plan", "prepare", "explain", "launch", "work", "status", "triage"):
+    for command in ("plan", "prepare", "features", "explain", "launch", "work", "status", "triage"):
         with pytest.raises(SystemExit):
             parser().parse_args([command])
     args = parser().parse_args(["launch", "--store", "s", "--backend", "slurm", "--workers", "4", "--dry-run"])
     assert (args.backend, args.workers, args.dry_run) == ("slurm", 4, True)
+
+
+def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_them(flow, monkeypatch, capsys):
+    store, mirror, seen = flow.tmp / "run", flow.tmp / "mirror", {}
+    batch = flow.batch(flow.item(method="FlowToy"))
+    RunStore.open(store).save_batch(batch)
+
+    def build(planned, into, say=None):
+        seen.update(items=planned.items, mirror=into)
+        say("toy r0_f0: split steps")
+        return ["slow@1-abc/toy/k/r0_f0-ff.parquet"]
+
+    def publish(cache):
+        seen.update(hub=cache.hub, local=cache.local)
+        return ["slow@1-abc/toy/k/r0_f0-ff.parquet", "slow@1-abc/step.json"]
+
+    monkeypatch.setattr("tabarena.run.build_features", build)
+    monkeypatch.setattr("tabarena.pipeline.FeatureCache.publish", publish)
+    assert main(["features", "--store", str(store), "--mirror", str(mirror)]) == 0
+    assert seen == {"items": batch.items, "mirror": str(mirror)}  # nothing is published unless a cache is named
+    assert "1 feature cache entries computed" in capsys.readouterr().out
+    assert main(["features", "--store", str(store), "--mirror", str(mirror), "--publish", "org/name@cache"]) == 0
+    assert (seen["hub"], seen["local"]) == ("org/name@cache", mirror / "features")
+    assert "2 feature cache files published to org/name@cache" in capsys.readouterr().out
+
+
+def test_prepare_fetches_from_the_feature_cache_it_is_told(flow, monkeypatch, capsys):
+    store, seen = flow.tmp / "run", []
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    monkeypatch.setattr("tabarena.run.prepare", lambda batch, mirror, env: seen.append(env.feature_cache) or [])
+    monkeypatch.setenv("TABARENA_FEATURE_CACHE", "org/from-the-environment")
+    assert main(["prepare", "--store", str(store), "--mirror", str(flow.tmp / "mirror")]) == 0
+    assert "No feature cache file of this batch was fetched from org/from-the-environment" in capsys.readouterr().out
+    assert main(["prepare", "--store", str(store), "--mirror", str(flow.tmp / "mirror"), "--features", "org/x"]) == 0
+    assert seen == ["org/from-the-environment", "org/x"]
 
 
 def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatch, capsys):
