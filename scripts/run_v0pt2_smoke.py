@@ -26,6 +26,12 @@ config, so tuning and the ensemble have something to choose from, a system, a ne
 models. ``--method NAME`` or ``--method NAME=CONFIGS`` names another roster. The results are those of a study, so
 they are in no leaderboard of the arena, and the numbers are never published: a fit that stops after 15 minutes
 says that the run path works, and little about the method.
+
+The board of a smoke run is wider than a board of the arena in two ways, and prints both. Every method's default
+is a reference for imputation, in the order of the roster, and a dataset on which none of them has a result is
+left out. An entry stays on the board whatever share of its cells is imputed (``--max-imputed-share``), as the
+short limits fail more fits than a real run would accept; the column ``imputed`` states the share, and the figure
+draws an entry above the arena's limit hollow.
 """
 
 from __future__ import annotations
@@ -132,9 +138,13 @@ def _counts(run: Path) -> dict[str, int]:
     return counts
 
 
-def _figure(board, path: Path, title: str) -> None:
-    """The Elo of every entry of a leaderboard with its interval, best on top."""
+def _figure(board, path: Path, title: str, *, limit: float) -> None:
+    """The Elo of every entry of a leaderboard with its interval, best on top.
+
+    An entry with a larger share of imputed cells than ``limit`` is drawn hollow.
+    """
     import matplotlib
+    import numpy as np
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -142,8 +152,15 @@ def _figure(board, path: Path, title: str) -> None:
     rows = board.sort_values("elo")
     figure, axis = plt.subplots(figsize=(8, 0.32 * len(rows) + 1.4))
     spread = [rows["elo-"].to_numpy(), rows["elo+"].to_numpy()] if {"elo-", "elo+"} <= set(rows.columns) else None
-    axis.errorbar(rows["elo"], range(len(rows)), xerr=spread, fmt="o", color="#1f4e79", capsize=3)
-    axis.set_yticks(range(len(rows)), [str(name) for name in rows.index])
+    axis.errorbar(rows["elo"], range(len(rows)), xerr=spread, fmt="none", ecolor="#1f4e79", capsize=3)
+    over = (rows["imputed"] > limit).to_numpy()
+    at = np.arange(len(rows))
+    axis.scatter(rows["elo"][~over], at[~over], color="#1f4e79", zorder=3, label=f"at most {limit:.0%} imputed")
+    if over.any():
+        axis.scatter(rows["elo"][over], at[over], facecolors="white", edgecolors="#1f4e79", zorder=3,
+                     label=f"more than {limit:.0%} imputed")  # fmt: skip
+        axis.legend(loc="lower right", fontsize=8, frameon=False)
+    axis.set_yticks(at, [str(name) for name in rows.index])
     axis.set_xlabel("Elo")
     axis.set_title(title, fontsize=10)
     axis.grid(axis="x", alpha=0.3)
@@ -189,8 +206,9 @@ def _evaluate(args: argparse.Namespace) -> int:
 
     context = TabArenaV0pt2Context(args.release).of_study(STUDY, n_configs=counts)
     store = ResultStore(bucket, ARENA).of_study(STUDY)
-    reference = args.reference or next(iter(counts))
-    settings = EvaluationSettings(reference=(f"{reference} (default)",))
+    first = [args.reference] if args.reference else []
+    reference = tuple(f"{name} (default)" for name in dict.fromkeys([*first, *counts]))
+    settings = EvaluationSettings(reference=reference, max_imputed_share=args.max_imputed_share)
     evaluation = context.evaluate(store, list(counts), subset="pilot", settings=settings, workers=args.workers)
     for method, state in evaluation.states.items():
         print(f"{method}: {state.state}. {state.why}")
@@ -201,12 +219,21 @@ def _evaluate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    results = evaluation.results
+    unfilled = sorted(set(results[results.metric_error.isna()].dataset))
+    if unfilled:
+        print(f"Left out, as no reference has a result there: {', '.join(unfilled)}.")
+        evaluation = evaluation.on(set(results.dataset) - set(unfilled))
     board = evaluation.leaderboard()
     board.to_csv(out / "leaderboard.csv")
     pd.set_option("display.width", 200, "display.max_columns", 20)
-    shown = [name for name in ("elo", "elo+", "elo-", "improvability", "n_datasets", "time_total_s") if name in board]
-    print(board[shown].to_string())
-    _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}")
+    columns = ("elo", "elo+", "elo-", "improvability", "imputed", "n_datasets", "time_total_s")
+    print(board[[name for name in columns if name in board]].to_string())
+    limit = EvaluationSettings().max_imputed_share
+    over = sorted(board.index[board.imputed > limit])
+    if over:
+        print(f"A board of the arena holds no entry with more than {limit:.0%} imputed cells: {', '.join(over)}.")
+    _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}", limit=limit)
     if not args.no_website:
         tables = context.write_website_grid(store, evaluation, out / "site", count_categories=True)
         print(f"{len(tables):,} website tables written below {out / 'site'}.")
@@ -230,6 +257,12 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--triage", help="the folder of the triage worklists, as tabflow triage wrote them")
     evaluate.add_argument("--out", required=True, help="a folder for the bucket stand-in and the outputs; replaced")
     evaluate.add_argument("--reference", help="the method whose default anchors the Elo; the first one when absent")
+    evaluate.add_argument(
+        "--max-imputed-share",
+        type=float,
+        default=1.0,
+        help="the largest share of imputed cells of an entry on the board",
+    )
     evaluate.add_argument("--workers", type=int, default=1)
     evaluate.add_argument("--no-website", action="store_true", help="leave out the website output")
     evaluate.set_defaults(run_command=_evaluate)

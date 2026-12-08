@@ -391,6 +391,11 @@ class Evaluation:
         from bencheval.evaluator import BenchmarkEvaluator
         from bencheval.metrics import normalized_error_per_task
 
+        if rows.empty:
+            raise ValueError(
+                "the view holds no entry: every evaluated entry has more imputed cells than the settings allow, "
+                "or a cell that no reference could fill (the columns imputed_share and unimputable of entries)."
+            )
         options = dict(options)
         elo = dict(options.pop("elo_kwargs", None) or {})
         anchor, first = elo.get("calibration_framework"), self.settings.reference[:1]
@@ -439,6 +444,9 @@ class Evaluation:
         Returns:
             bencheval's leaderboard with ``kind``, ``tags``, ``partial``, ``n_datasets``, ``imputed`` and
             ``normalized-error``.
+
+        Raises:
+            ValueError: The view holds no entry.
         """
         names = ("methods", "kinds", "entries", "eligible_for")
         chosen = {name: options.pop(name) for name in names if name in options}
