@@ -178,6 +178,8 @@ def _certify_arguments(args: argparse.Namespace) -> list[str]:
         out += ["--datasets", *args.datasets]
     if args.only:
         out += ["--only", *args.only]
+    if args.fit_budget is not None:
+        out += ["--fit-budget", str(args.fit_budget)]
     return out
 
 
@@ -478,6 +480,11 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--tier", choices=CERTIFY_TIERS, default="fast")
     sub.add_argument("--config", type=int, default=0, help="the config the checks run")
     sub.add_argument("--only", nargs="+", help="names of the checks to run")
+    sub.add_argument(
+        "--fit-budget",
+        type=float,
+        help="seconds of fit budget of a run; an hour for a model and two minutes for a system when absent",
+    )
     sub.add_argument("--task", help="large tier: a dataset of --release")
     sub.add_argument("--release", help="the release of --task (large tier) or of the contamination tier")
     sub.add_argument("--datasets", nargs="+", help="contamination tier: the tasks of --release to probe")

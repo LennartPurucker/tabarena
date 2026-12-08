@@ -166,3 +166,31 @@ def test_a_certificate_of_some_checks_lets_no_method_be_scheduled(tmp_path):
     rest = [CheckResult(name=name, kind="gate", tier="fast", status="pass") for name in names[2:]]
     write_certificate(partial.model_copy(update={"results": rest}), tmp_path)  # merged with the first two
     assert valid_certificate("CertifyToy", tmp_path).missing("fast") == []
+
+
+def test_a_probe_run_gives_a_system_a_short_fit_budget_and_a_model_a_cap(tmp_path):
+    """A system searches for as long as its budget lasts, so the hour that caps a model would be an hour per run."""
+    from tabarena.certify.probe import MODEL_FIT_S, SYSTEM_FIT_S, Probe
+    from tabarena.method import method_entry
+    from tabarena.run import Budget
+
+    assert method_entry("CertifyToy").kind == "system"
+    assert Probe("CertifyToy", tmp_path / "a").budget.fit_s == SYSTEM_FIT_S < MODEL_FIT_S
+    assert method_entry("LightGBM").kind == "model"
+    assert Probe("LightGBM", tmp_path / "b").budget.fit_s == MODEL_FIT_S
+    given = Budget(fit_s=7.0, predict_s=8.0, setup_s=9.0)
+    assert Probe("CertifyToy", tmp_path / "c", budget=given).budget == given
+
+
+def test_the_fit_budget_of_a_run_can_be_set(tmp_path, monkeypatch, capsys):
+    seen = {}
+
+    def fake_certify(method, **kwargs):
+        seen.update(kwargs)
+        return certify(method, only=["element_suites"], work=tmp_path / "w", write=False)
+
+    monkeypatch.setattr("tabarena.certify.cli.certify", fake_certify)
+    main(["CertifyToy", "--fit-budget", "600", "--out", str(tmp_path / "out")])
+    assert seen["fit_budget_s"] == 600.0
+    main(["CertifyToy", "--out", str(tmp_path / "out")])
+    assert seen["fit_budget_s"] is None

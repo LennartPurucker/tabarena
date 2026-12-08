@@ -46,6 +46,7 @@ def certify(
     out: str | Path | None = None,
     inner_folds: int | None = 3,
     budget: Budget | None = None,
+    fit_budget_s: float | None = None,
     large_task: Task | None = None,
     short_budget_s: float = 30.0,
     limit_configs: Sequence[int] = (),
@@ -67,7 +68,10 @@ def certify(
         work: A folder for tasks, results and logs; a temporary one when ``None``.
         out: The folder certificates are kept in (:func:`~tabarena.certify.certificates_folder`).
         inner_folds: The inner folds of a run for a method whose splitter has more; ``None`` keeps its own.
-        budget: The budget of a run; an hour for the fit and for the prediction when ``None``.
+        budget: The budget of a run; that of :class:`~tabarena.certify.probe.Probe` when ``None``, which is
+            short for a system.
+        fit_budget_s: The fit budget of a run, in place of the one in ``budget``. A system that needs longer
+            than the default to give any prediction gets more here.
         large_task: The task of the large tier; a toy with 20,000 rows when ``None``.
         short_budget_s: The fit budget of the time-limit check.
         limit_configs: Further configs the time-limit check runs, such as the extremes of the search space.
@@ -90,9 +94,9 @@ def certify(
     if only is not None and set(only) - names:
         raise ValueError(f"{sorted(set(only) - names)} are no checks; there are {sorted(names)}.")
     folder = Path(tempfile.mkdtemp(prefix="tabarena-certify-")) if work is None else Path(work)
-    probe = Probe(method, folder, config=config, inner_folds=inner_folds)
-    if budget is not None:
-        probe = dataclasses.replace(probe, budget=budget)
+    probe = Probe(method, folder, config=config, inner_folds=inner_folds, budget=budget)
+    if fit_budget_s is not None:
+        probe = dataclasses.replace(probe, budget=dataclasses.replace(probe.budget, fit_s=fit_budget_s))
     session = Session(
         probe,
         large_task=large_task,

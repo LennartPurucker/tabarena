@@ -4,7 +4,7 @@ Usage::
 
     python -P -m tabarena.certify METHOD [--tier fast|large] [--config N] [--only NAME ...] [--out DIR]
         [--work DIR] [--inner-folds N] [--task NAME --release RELEASE | --task-path DIR]
-        [--short-budget SECONDS] [--limit-configs N ...] [--json PATH]
+        [--fit-budget SECONDS] [--short-budget SECONDS] [--limit-configs N ...] [--json PATH]
     python -P -m tabarena.certify METHOD --status [--out DIR]
 
 The first form runs the checks of a tier and writes the certificate. The exit code is 0 when no gate of the tier
@@ -82,6 +82,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--release", help="The release of --task (large tier) or of the contamination tier.")
     parser.add_argument("--datasets", nargs="+", help="Contamination tier: the tasks of --release to probe.")
     parser.add_argument("--task-path", type=Path, help="Large tier: a local task folder.")
+    parser.add_argument(
+        "--fit-budget",
+        type=float,
+        help="Seconds of fit budget of a run; an hour for a model and two minutes for a system when absent.",
+    )
     parser.add_argument("--short-budget", type=float, default=30.0, help="The fit budget of the time-limit check.")
     parser.add_argument("--limit-configs", type=int, nargs="+", default=[], help="More configs for the time limit.")
     parser.add_argument("--json", type=Path, help="Also write the certificate to this file.")
@@ -125,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         out=args.out,
         inner_folds=args.inner_folds or None,
         large_task=large,
+        fit_budget_s=args.fit_budget,
         short_budget_s=args.short_budget,
         limit_configs=args.limit_configs,
         release=args.release,

@@ -164,6 +164,7 @@ name that is gone.
 | R-CERT-7 | A certificate lets a method be scheduled only when it holds every gate of the tier and none is failing. A run of some checks (`--only`) writes results and passes no tier. | `tabarena/certify/certificate.py::valid_certificate` |
 | R-CERT-8 | Certify runs on no schedule. `tabflow certify` runs it here or on a machine a backend starts, keeps the certificates in the run store, and `--collect` copies them to where a plan reads them. | `tabflow/cli.py::_certify` |
 | R-CERT-9 | A machine that certifies reads the datasets of a release from a mirror that is sent along: the dataset of the large tier, and for the contamination tier every task of the release with numeric and categorical features only, or the ones `--datasets` names. | `tabflow/cli.py::_mirrored_datasets` |
+| R-CERT-10 | A probe run of a system has two minutes of fit budget, and one of a model an hour as a cap. A system searches for as long as its budget lasts, and the checks read what a run does, never how good it is. `--fit-budget` gives a system that needs longer more. | `tabarena/certify/probe.py::SYSTEM_FIT_S` |
 
 ### Storage
 
