@@ -120,6 +120,12 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     assert "runs on no task" in capsys.readouterr().err
     assert not (tmp_path / "none").exists()
 
+    smoke = [argument for argument in plan if argument not in ("--configs", "1")]
+    assert main([*smoke, "--study", "smoke", "--store", str(tmp_path / "smoke")]) == 0
+    planned = RunStore.open(tmp_path / "smoke").batch().items
+    assert len(planned) == 5, "the first split of the five tasks, the default config"
+    assert {(item.repeat, item.fold, item.config, item.budget.predict_s) for item in planned} == {(0, 0, 0, 900.0)}
+
 
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):
     monkeypatch.setenv(ENV_CERTIFICATES, str(flow.tmp / "certificates"))

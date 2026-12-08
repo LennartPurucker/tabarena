@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from tabarena.contexts.tabarena_v0pt2.budget import N_CONFIGS, POLICY
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
     from pathlib import Path
 
     import pandas as pd
@@ -31,7 +32,8 @@ class TabArenaV0pt2Context:
         release: The release, as ``name@version``.
         store: Where the release is read from; Data Foundry's default when ``None``.
         policy: How budgets follow from a task.
-        n_configs: The configs of a method that every split runs, counted from the default.
+        n_configs: The configs of a method that every split runs, counted from the default: one number for all
+            methods, or one per method. A method that a mapping does not name runs its default config.
         subsets: The subsets of the arena by name.
         certificates: The folder certificates are read from; certify's default when ``None``.
         certify_tiers: The tiers whose gates a method has to have passed to be planned.
@@ -45,7 +47,7 @@ class TabArenaV0pt2Context:
         *,
         store: str | Path | None = None,
         policy: BudgetPolicy = POLICY,
-        n_configs: int = N_CONFIGS,
+        n_configs: int | Mapping[str, int] = N_CONFIGS,
         subsets: Mapping[str, Subset] = SUBSETS,
         certificates: str | Path | None = None,
         certify_tiers: Sequence[str] = ("fast",),
@@ -114,12 +116,43 @@ class TabArenaV0pt2Context:
             raise KeyError(f"the subset {chosen.name!r} of {self.release} has no task {unknown}.")
         return [specs[name] for name in datasets]
 
-    def configs_of(self, method: str) -> int:
-        """The configs of ``method`` that a split runs: the arena's count, or the whole list of a shorter one."""
+    def configs_of(self, method: str, count: int | None = None) -> int:
+        """The configs of ``method`` that a split runs: ``count``, or the arena's count when ``None``, and the
+        whole list of a method whose list is shorter.
+        """
         from tabarena.method import method_entry
 
+        if count is None:
+            count = self.n_configs if isinstance(self.n_configs, int) else self.n_configs.get(method, 1)
         entry = method_entry(method)
-        return self.n_configs if callable(entry.configs) else min(self.n_configs, len(entry.configs))
+        return count if callable(entry.configs) else min(count, len(entry.configs))
+
+    def of_study(self, name: str, *, n_configs: int | Mapping[str, int] | None = None) -> TabArenaV0pt2Context:
+        """The arena as a study the arena names runs it: under the study's budget policy and config count.
+
+        The results of a study are in no leaderboard of the arena. This context reads them as a leaderboard of
+        their own, which is how the ``smoke`` study ends: ``context.of_study("smoke").evaluate(
+        store.of_study("smoke"), methods, subset="pilot")``.
+
+        Args:
+            name: A name of :data:`~tabarena.contexts.tabarena_v0pt2.studies.STUDY_PLANS`.
+            n_configs: The config counts the study was planned with, when they are not the study's own.
+        """
+        from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS
+
+        if name not in STUDY_PLANS:
+            raise KeyError(f"{self.name} names no study {name!r}; it names {sorted(STUDY_PLANS)}.")
+        found = STUDY_PLANS[name]
+        counts = n_configs if n_configs is not None else found.configs
+        return TabArenaV0pt2Context(
+            self.release,
+            store=self.store,
+            policy=found.budget or self.policy,
+            n_configs=self.n_configs if counts is None else counts,
+            subsets=self.subsets,
+            certificates=self.certificates,
+            certify_tiers=self.certify_tiers,
+        )
 
     def entries(
         self,
@@ -425,7 +458,7 @@ class TabArenaV0pt2Context:
         name: str,
         methods: Sequence[str],
         *,
-        subset: str | Subset = "full",
+        subset: str | Subset | None = None,
         datasets: Sequence[str] | None = None,
         **options,
     ) -> WorkBatch:
@@ -434,9 +467,10 @@ class TabArenaV0pt2Context:
         Args:
             name: A name of :data:`~tabarena.contexts.tabarena_v0pt2.studies.STUDY_PLANS`.
             methods: Registry names.
-            subset: A subset of the arena, by name or as an object.
+            subset: A subset of the arena, by name or as an object; the study's own, or ``full``, when ``None``.
             datasets: The tasks of the subset to consider; all of them when ``None``.
-            **options: Passed on to :meth:`plan`, which names them.
+            **options: Passed on to :meth:`plan`, which names them. Without ``budget`` and without ``configs``
+                the plan has the study's own.
 
         Returns:
             The batch of the study's change on the tasks it runs on. The same methods on the same tasks under
@@ -451,9 +485,14 @@ class TabArenaV0pt2Context:
         if name not in STUDY_PLANS:
             raise KeyError(f"{self.name} names no study {name!r}; it names {sorted(STUDY_PLANS)}.")
         found = STUDY_PLANS[name]
+        subset = subset if subset is not None else found.subset or "full"
         names = [spec.name for spec in self.tasks(subset, datasets) if found.on(spec)]
         if not names:
             raise ValueError(f"The study {name!r} runs on no task of {self.release}: its change changes nothing there.")
+        if options.get("budget") is None:
+            options["budget"] = found.budget
+        if options.get("configs") is None:
+            options["configs"] = found.configs
         return self.plan(methods, subset=subset, datasets=names, study=found.study, study_name=name, **options)
 
     def plan(
@@ -478,7 +517,7 @@ class TabArenaV0pt2Context:
             datasets: The tasks of the subset to plan; all of them when ``None``.
             budget: Another budget policy than the arena's. Such a plan is a study.
             configs: Configs per method, counted from the default: one number for all, or one per method. The
-                arena's count when ``None``.
+                arena's count when ``None``. A method with a shorter list of configs runs its whole list.
             seed_replicates: 0 is the board; other values are seed studies.
             study: Changes to the methods' settings, the same for every item.
             study_name: The name of the study. A plan with ``study``, with another ``budget`` than the arena's
@@ -517,9 +556,8 @@ class TabArenaV0pt2Context:
                 f"{len(without)} of {len(methods)} methods cannot be planned:\n{lines}\n"
                 "Run `python -P -m tabarena.certify <method>`, or pass uncertified=<reason> to plan them anyway."
             )
-        counts = configs
-        if counts is None:
-            counts = {method: self.configs_of(method) for method in methods}
+        asked = configs if isinstance(configs, Mapping) else dict.fromkeys(methods, configs)
+        counts = {method: self.configs_of(method, asked.get(method)) for method in methods}
         return plan(
             self.release,
             list(methods),

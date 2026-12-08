@@ -38,6 +38,15 @@ class SystemMethod(ABC):
         """
         return
 
+    @classmethod
+    def declares_warmup(cls) -> bool:
+        """Whether the system has a warm-up of its own: a ``warmup`` method or ``warmup_modules`` in its settings.
+
+        A system without one does its imports inside its timed fit and predict, out of its own budget. Certify
+        records what those phases import and holds its ``warmup`` gate only for a system that declares a warm-up.
+        """
+        return cls.warmup is not SystemMethod.warmup or bool(cls.settings.warmup_modules)
+
     @abstractmethod
     def fit(self, train: TrainData, *, ctx: FitContext) -> Fitted:
         """Fit on the sampled train rows within ``ctx.budget_s`` and report the validation that was done."""

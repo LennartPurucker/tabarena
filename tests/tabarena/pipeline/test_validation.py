@@ -112,6 +112,26 @@ def test_units_stay_whole_on_a_task_without_groups():
         assert not set(train.units.iloc[fold.fit]) & set(train.units.iloc[fold.validate])
 
 
+@pytest.mark.parametrize("temporal", ["blocked", "forward"])
+@pytest.mark.parametrize("key", ["units", "groups"])
+def test_a_unit_or_group_that_a_cut_in_time_passes_through_is_not_fitted_where_it_is_validated(temporal, key):
+    """A unit of a temporal task can be a cell of a place and a year, and a block of the inner folds ends in a year."""
+    train = toy_train(600, problem="regression", time="datetime", outer={"n_repeats": 3, "test_fraction": 0.2})
+    order = np.argsort(np.argsort(train.time.to_numpy(), kind="stable"), kind="stable")
+    cells = pd.Series(order // 35, index=train.y.index, name=key)  # 35 rows in a row along the time: a cell
+    train = dataclasses.replace(train, **{key: cells})
+    splits = DefaultValidation(folds=4, temporal=temporal)(train, seed=2)
+
+    check_inner_splits(splits, train)
+    cut_through = 0
+    for fold in splits.folds:
+        validated = set(cells.iloc[fold.validate])
+        assert not validated & set(cells.iloc[fold.fit])
+        cut_through += sum(len(cells[cells == cell]) > (cells.iloc[fold.validate] == cell).sum() for cell in validated)
+    assert cut_through, "the case has cells that a cut passes through"
+    assert min(len(fold.fit) for fold in splits.folds) > 100, "only the cells at a cut are lost"
+
+
 def test_blocked_folds_are_the_blocks_of_beyondarena():
     from tabarena.legacy.benchmark.exec_models.autogluon_utils import split_time_index_into_intervals
 

@@ -118,6 +118,10 @@ def test_a_method_with_an_open_failure_or_a_planned_item_without_a_record_is_inc
     assert evaluation.states["ToyTuned"].state == "incomplete"
     assert evaluation.entries.headline.all() and not evaluation.results.imputed.any()
 
+    nothing = context.evaluate(store, ["ToyTuned"], subset=TWO_SPLITS)
+    with pytest.raises(ValueError, match="no method is on the board.*ToyTuned: 2 failures have no signed-off"):
+        nothing.leaderboard()
+
     assert not signed_off({"status": "unfixable", "class": "infra"}), "a sign-off has a name"
     assert not signed_off({"status": "unfixable", "decided_by": "maintainer"})
     assert signed_off({"status": "unfixable", "class": "infra", "decided_by": "maintainer"})

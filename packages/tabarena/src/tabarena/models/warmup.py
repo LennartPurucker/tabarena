@@ -263,7 +263,7 @@ class WarmupReport:
         weights_preloaded: ``WeightsEntry.to_metadata()`` of every shared-weights entry registered in
             the process after the warm-up (the dummy fit of a ``shared_weights`` class loads it).
         ray: Outcome of the Ray warm-up (``already_initialized``, ``initialized_by_warmup``,
-            ``init_args``, ``pool``, or ``skipped`` with a reason).
+            ``init_args``, ``first_object_stored``, ``pool``, or ``skipped`` with a reason).
         dummy_fits: One record per dummy fit (``model_cls``, ``ran``, ``duration_s``, ``n_rows``,
             ``problem_type``, ``num_gpus``, ``skipped_reason``, ``error``, ``torch_globals_changed``).
         torch_globals_before: Torch globals right after the warm-up imported torch (thread count,

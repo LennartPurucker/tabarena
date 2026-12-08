@@ -35,6 +35,7 @@ from tabarena.method.report import FitReport, Validation
 from tabarena.method.settings import MethodSettings, settings_of
 from tabarena.pipeline.autogluon import KeepRowsLearner, as_generator
 from tabarena.pipeline.element import from_ref, ref_of
+from tabarena.pipeline.validation import check_inner_splits
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -369,6 +370,7 @@ class AutoGluonMethod:
         """The inner splits, whether a refit predicts test, and the AutoGluon calls of the rows that are fitted."""
         settings, pipe = self.settings, self.settings.pipeline
         splits = pipe.validation(train, seed=ctx.seeds.data)
+        check_inner_splits(splits, train)  # before the fit: a split that breaks a rule costs no fit time
         refit = splits is not None and bool(pipe.final.refit(splits, settings.refit_folds))
         if refit and not settings.can_refit_full:
             raise ValueError(

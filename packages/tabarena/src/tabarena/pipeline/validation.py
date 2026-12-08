@@ -353,7 +353,9 @@ def blocked_folds(
     Each fold validates one block and fits on all others, newer ones included. Rows with the same time
     stay in one block, so there are never more blocks than distinct times. With ``gap`` the fit side of
     a fold loses the rows within that distance of its validation block, on both sides. With ``keep_apart``
-    it also loses the rows whose entity is among the validation rows. Rows without a time are in no side.
+    it also loses the rows whose entity is among the validation rows. A group or unit that a cut passes
+    through is validated where its rows fall, and the fit side loses its other rows (:func:`_keys_apart`).
+    Rows without a time are in no side.
     """
     axis = _TimeAxis.of(train, fit_only, drop)
     block = _time_blocks(axis.counts, k)
@@ -365,11 +367,13 @@ def blocked_folds(
         if gap is not None:
             older, newer = axis.gap_bounds(validate, gap)
             fit &= (axis.code < older) | (axis.code >= newer)
+        fit = _keys_apart(fit, validate, train)
         folds.append(Fold(_entities_apart(fit, validate, train, keep_apart), validate))
         if len(folds[-1].fit) == 0:
             raise NoFitRowsError(
-                f"Block {b} of {int(block.max()) + 1} leaves no row to fit on: the gap and the entity rule take "
-                "every row outside it. Use fewer folds, forward windows, or switch one of the two rules off."
+                f"Block {b} of {int(block.max()) + 1} leaves no row to fit on: the gap, the entity rule and the "
+                "groups or units of its rows take every row outside it. Use fewer folds or forward windows, or "
+                "switch the gap or the entity rule off."
             )
     return InnerSplits(
         tuple(folds), n_folds=len(folds), n_rows=len(train.y), kind="blocked", dropped=_none_if_empty(drop)
@@ -389,7 +393,8 @@ def forward_windows(
     """Forward windows in time: up to ``n`` validation windows of ``test_fraction`` of the rows each.
 
     The newest window ends with the newest row. A fold fits on the rows older than its window, with the
-    ``gap`` in front of it, so the oldest rows are never validated and no fold fits the newest ones. A window
+    ``gap`` in front of it, so the oldest rows are never validated and no fold fits the newest ones. The older
+    rows of a group or unit that reaches into the window are not fitted (:func:`_keys_apart`). A window
     without a row to fit on is no fold.
     """
     if not 0 < test_fraction < 1:
@@ -406,7 +411,7 @@ def forward_windows(
             continue
         older, _ = axis.gap_bounds(validate, gap)
         fit = axis.usable & (axis.code >= 0) & (axis.code < older)
-        fit = _entities_apart(fit, validate, train, keep_apart)
+        fit = _entities_apart(_keys_apart(fit, validate, train), validate, train, keep_apart)
         if len(fit):
             folds.append(Fold(fit, validate))
     if not folds:
@@ -420,7 +425,7 @@ def forward_windows(
 
 
 def check_inner_splits(folds: InnerSplits | None, train: TrainData) -> None:
-    """Cheap checks on a splitter's output, run on every actual split.
+    """Cheap checks on a splitter's output. A fit runs them on its splits before it fits anything.
 
     Raises:
         ValueError: A position is outside the train rows or repeated, a fold's sides overlap, a row is
@@ -565,6 +570,19 @@ def _folds_around(usable: np.ndarray, validate: list[np.ndarray], train: TrainDa
             fit &= ~np.isin(units, units[held])
         folds.append(Fold(np.flatnonzero(fit), np.sort(held)))
     return tuple(folds)
+
+
+def _keys_apart(fit: np.ndarray, validate: np.ndarray, train: TrainData) -> np.ndarray:
+    """A fit mask without the rows whose group or unit is among the validation rows.
+
+    A cut in time can pass through a group, or through a unit that the score counts once. No model then fits
+    rows of a group or unit it validates: the rows on the other side of the cut are in neither side of the fold.
+    """
+    for key in (train.groups, train.units):
+        if key is not None:
+            codes = _codes(key)
+            fit = fit & ~np.isin(codes, codes[validate])
+    return fit
 
 
 def _entities_apart(fit: np.ndarray, validate: np.ndarray, train: TrainData, keep_apart: str | None) -> np.ndarray:

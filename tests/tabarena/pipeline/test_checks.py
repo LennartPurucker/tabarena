@@ -302,7 +302,7 @@ def test_calibrator_suite_catches_invalid_probabilities():
     class Doubling:
         min_rows: int = 500
 
-        def triggered(self, info, pred):
+        def triggered(self, info, pred, scorer):
             return pred.kind == "proba"
 
         def fit(self, pred, scorer, info):

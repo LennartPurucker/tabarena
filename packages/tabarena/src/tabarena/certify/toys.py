@@ -22,6 +22,7 @@ PROBLEMS = ("binary", "multiclass", "regression")
 METRICS = {"binary": "roc_auc", "multiclass": "log_loss", "regression": "rmse"}
 TARGET, WEIGHT, GROUP, TIME = "target", "weight", "group", "time"
 SMILES, STEP = "molecule", "step"
+UNIT, UNIT_WEIGHT = "cell", "cell_weight"
 SPECTRUM_BINS = 24
 """The columns of the toy mass spectrum: more than the 21 points its smoothing needs."""
 SEED = 20_261_205
@@ -175,7 +176,7 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
     """Frames for the element suites, by name: the frame, its problem type and the options of its task.
 
     They cover what a default element reads: a row budget, rare classes, groups with one label each, a time with
-    a gap, training weights, text and a datetime column, a SMILES column, a raw mass spectrum, and groups whose
+    a gap, a time with units that the score counts once, training weights, text and a datetime column, a SMILES column, a raw mass spectrum, and groups whose
     rows a model may read when it predicts a row (all of them, or the ones up to the row's time).
     """
     from data_foundry.schema import RowBudget, SpecialFeature, SpectrumDetails
@@ -195,6 +196,10 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
     mixed["text"] = pd.Series([" ".join(rng.choice(words, size=4)) for _ in range(len(mixed))], dtype="string")
     mixed["when"] = pd.Timestamp("2023-06-01") + pd.to_timedelta(rng.integers(0, 10_000, size=len(mixed)), unit="h")
     temporal_splits = _forward_splits(temporal[TIME])
+    cells = temporal.copy()
+    along_time = np.argsort(np.argsort(cells[TIME].to_numpy(), kind="stable"), kind="stable")
+    cells[UNIT] = along_time // 40  # 40 rows in a row along the time: the cuts of inner folds pass through some
+    cells[UNIT_WEIGHT] = 1.0 / cells.groupby(UNIT)[UNIT].transform("size")
     molecules = toy_frame("regression", rows=900, seed=seed + 7)
     formulas = np.array(["CCO", "CCN", "CCC", "c1ccccc1", "CC(=O)O", "CCCCO", "C1CCCCC1", "CC(C)O"])
     molecules[SMILES] = pd.Series(rng.choice(formulas, size=len(molecules)), dtype="string")
@@ -238,6 +243,11 @@ def case_frames(seed: int = 5) -> dict[str, tuple[pd.DataFrame, str, dict[str, A
         "regression": (toy_frame("regression", rows=1_200, seed=seed + 6), "regression", {}),
         "grouped": (grouped, "binary", {"group": GROUP, "group_labels": "per_group"}),
         "temporal": (temporal, "regression", {"time": TIME, "gap": 5, "gap_unit": "hours", "splits": temporal_splits}),
+        "temporal_units": (
+            cells,
+            "regression",
+            {"time": TIME, "unit": UNIT, "validation_weight": UNIT_WEIGHT, "splits": temporal_splits},
+        ),
         "weighted": (weighted, "binary", {"sample_weight": WEIGHT}),
         "mixed": (mixed, "binary", {}),
         "smiles": (molecules, "regression", {"special_features": [molecule]}),

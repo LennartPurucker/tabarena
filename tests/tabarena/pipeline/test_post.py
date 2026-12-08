@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -74,6 +75,27 @@ def test_temperature_is_kept_for_overconfident_probabilities_and_left_out_for_ca
     post = DEFAULT_PIPELINE.fit_post(fine, train, seed=3)
     assert post.report["calibration"]["triggered"] and not post.report["calibration"]["kept"]
     assert post.params == {} and post.transform(pooled_oof(fine)) is pooled_oof(fine)
+
+
+def test_temperature_is_not_tried_where_the_scorer_reads_the_order_alone():
+    """One temperature keeps the order of a binary task's probabilities, so ROC AUC cannot change."""
+    train = toy_train(2000, metric="roc_auc")
+    splits = DefaultValidation()(train, seed=1)
+    over = _report(train, splits, _probabilities(train, sharpness=4.0))
+    post = DEFAULT_PIPELINE.fit_post(over, train, seed=3)
+    entry = post.report["calibration"]
+    assert not entry["triggered"] and not entry["kept"] and "error_before" not in entry
+    assert post.params == {} and post.transform(pooled_oof(over)) is pooled_oof(over)
+
+    pred, scorer = pooled_oof(over), train.scorer
+    assert scorer.rank_only and not Temperature().triggered(train.info, pred, scorer)
+    per_group = SimpleNamespace(
+        rank_only=False
+    )  # the same metric on a task scored per group: the mean of a group moves
+    assert Temperature().triggered(train.info, pred, per_group)
+    for other in (toy_train(2000), toy_train(2000, problem="multiclass")):  # log loss reads the probabilities
+        assert not other.scorer.rank_only
+        assert Temperature().triggered(other.info, pooled_oof(over), other.scorer)
 
 
 def test_temperature_handles_zero_probabilities():

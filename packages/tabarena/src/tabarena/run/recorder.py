@@ -281,6 +281,8 @@ class Recorder:
                 "time": time.time(),
                 "pid": os.getpid(),
                 "item": self.item.to_dict(),
+                "fit_key": "" if self.task is None else self.task.fit_key,
+                "lock_hash": os.environ.get(ENV_LOCK_HASH, ""),
                 "open": phases,
                 "parts": self.parts,
                 "charged": {clock: self.charged(clock) for clock in CLOCKS},

@@ -168,6 +168,17 @@ class Direct:
         return self.post.transform(raw) if final else raw
 
 
+MODEL_FIT_S = 3_600.0
+"""The fit budget of a probe run of a model: a cap, since a model on a toy task ends long before it."""
+
+SYSTEM_FIT_S = 120.0
+"""The fit budget of a probe run of a system.
+
+A system searches for as long as its budget lasts, so under the cap of a model every probe run would take an
+hour. The checks read what a run does and never how good it is, and two minutes are enough for that.
+"""
+
+
 @dataclass
 class Probe:
     """Runs one config of a method for the checks.
@@ -178,7 +189,8 @@ class Probe:
         config: The position in the method's config list.
         inner_folds: The inner folds of a run, for a method whose splitter has a ``folds`` parameter above it;
             ``None`` keeps the method's own.
-        budget: The budget of a run.
+        budget: The budget of a run; when ``None``, a fit budget of :data:`MODEL_FIT_S` for a model and of
+            :data:`SYSTEM_FIT_S` for a system, with an hour for the prediction.
         timeout_s: Seconds a child process may take.
     """
 
@@ -186,13 +198,16 @@ class Probe:
     folder: Path
     config: int = 0
     inner_folds: int | None = 3
-    budget: Budget = field(default_factory=lambda: Budget(fit_s=3_600.0, predict_s=3_600.0, setup_s=900.0))
+    budget: Budget | None = None
     timeout_s: float = 3_600.0
     _runs: dict[str, Outcome] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         self.folder = Path(self.folder)
         self.entry = method_entry(self.method)
+        if self.budget is None:
+            fit_s = SYSTEM_FIT_S if self.entry.kind == "system" else MODEL_FIT_S
+            self.budget = Budget(fit_s=fit_s, predict_s=3_600.0, setup_s=900.0)
 
     @property
     def own_settings(self) -> MethodSettings:

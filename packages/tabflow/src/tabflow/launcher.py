@@ -491,13 +491,18 @@ def launch(
         if cause is not None:
             kill_group(proc, tree)
         record, said = work.folder / RECORD_FILE, ""
-        if stop is not None and stop.is_set() and record.is_file():
+        # Why the launcher ended the item, if it did. An item that is asked to end can still write a record of
+        # the error it saw then (Ray turns the request into a SystemExit inside the fit), and that error is the
+        # effect of the request, so the launcher's reason is the one that is recorded.
+        ended_for = "preempted" if stop is not None and stop.is_set() else cause
+        if ended_for is not None and record.is_file():
             own = json.loads(record.read_text())
             if own["status"] != "ok":
                 seen = (own.get("failure") or {}).get("exception") or {}
-                said = f"\nThe item failed as its worker was told to end: {seen.get('type')}: {seen.get('message')}"
+                why = "its worker was told to end" if ended_for == "preempted" else f"it was ended ({ended_for})"
+                said = f"\nThe item failed as {why}: {seen.get('type')}: {seen.get('message')}"
                 record.unlink()
-                cause = "preempted"
+                cause = ended_for
         if not record.is_file():
             if cause is None:
                 kills = oom_kills()

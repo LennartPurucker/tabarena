@@ -309,8 +309,12 @@ class Evaluation:
             eligible_for: The methods whose limits decide the datasets of the ``eligible`` view.
 
         Raises:
-            ValueError: An unknown view, or an ``eligible`` view without a method.
+            ValueError: An unknown view, an ``eligible`` view without a method, or an evaluation in which
+                every method is incomplete.
         """
+        if not any(state.state != "incomplete" for state in self.states.values()):
+            why = "; ".join(f"{name}: {state.why}" for name, state in self.states.items())
+            raise ValueError(f"no method is on the board, as every one is incomplete ({why or 'none was given'}).")
         entries = self._pool(methods, kinds, entries)
         results = self.results[self.results.method.isin(entries.method)]
         if name == "headline":
@@ -387,6 +391,11 @@ class Evaluation:
         from bencheval.evaluator import BenchmarkEvaluator
         from bencheval.metrics import normalized_error_per_task
 
+        if rows.empty:
+            raise ValueError(
+                "the view holds no entry: every evaluated entry has more imputed cells than the settings allow, "
+                "or a cell that no reference could fill (the columns imputed_share and unimputable of entries)."
+            )
         options = dict(options)
         elo = dict(options.pop("elo_kwargs", None) or {})
         anchor, first = elo.get("calibration_framework"), self.settings.reference[:1]
@@ -435,6 +444,9 @@ class Evaluation:
         Returns:
             bencheval's leaderboard with ``kind``, ``tags``, ``partial``, ``n_datasets``, ``imputed`` and
             ``normalized-error``.
+
+        Raises:
+            ValueError: The view holds no entry.
         """
         names = ("methods", "kinds", "entries", "eligible_for")
         chosen = {name: options.pop(name) for name in names if name in options}
