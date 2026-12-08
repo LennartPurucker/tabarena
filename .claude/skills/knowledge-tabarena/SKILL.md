@@ -85,6 +85,7 @@ name that is gone.
 | R-FAIL-5 | Imputation happens only in evaluation. Working values: the random forest default stands in, an entry with more than 5% imputed cells leaves the headline, and a dataset with more than a third of failed splits is imputed whole. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::EvaluationSettings` |
 | R-FAIL-6 | A size limit is data on the method's class, depends only on size and is known before the run. A task beyond it is unsupported input, checked against the largest single fit. | `tabarena/method/settings.py::largest_fit_rows` |
 | R-FAIL-7 | Not allowed: thresholds placed around the failing datasets, extra time or other hardware for some tasks. A budget follows from the size of the task alone. | `tabarena/run/budget.py::BudgetPolicy` |
+| R-FAIL-8 | A worker that is told to end while its host is nearly out of memory records its item as out of memory, and the item is not run again. A scheduler with a memory monitor of its own (the Ray of a SkyPilot node, at 95% of the host) ends a job before the launcher's guard acts, and without this rule the item would use up its attempts as preemptions. | `tabflow/launcher.py::MemoryWatch` |
 
 ### Seeds
 

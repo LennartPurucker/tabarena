@@ -246,6 +246,22 @@ def test_the_memory_guard_kills_an_item_as_out_of_memory(flow):
     assert failure.exit_cause == "oom_host"
 
 
+def test_a_worker_told_to_end_while_the_host_is_nearly_out_of_memory_records_out_of_memory(flow):
+    """The memory monitor of a scheduler ends a job before the launcher's guard acts, and the worker sees a stop."""
+    full, roomy = flow.item(1, fit_s=600.0), flow.item(1, fold=1, fit_s=600.0)
+    gigabyte = 1024**3
+
+    for item, used in ((full, 61.0), (roomy, 40.0)):
+        stop = threading.Event()
+        threading.Timer(1.0, stop.set).start()
+        assert _launch(flow, item, stop=stop, memory=lambda used=used: (used * gigabyte, 64 * gigabyte)) == "failed"
+
+    failure = flow.store.record(full).failure
+    assert (failure.exit_cause, failure.exception["raised_by"]) == ("oom_host", "launcher")
+    assert "nearly out of memory" in failure.exception["message"]
+    assert flow.store.record(roomy).failure.exit_cause == "preempted", "a stop with memory to spare is a preemption"
+
+
 def test_an_item_that_raises_writes_its_own_record_and_its_log_is_kept(flow):
     item = flow.item(5)
 
