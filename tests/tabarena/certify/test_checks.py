@@ -10,7 +10,7 @@ from tabarena.certify import CHECKS, Probe, Session, run_check
 from tabarena.certify.checks import called_hosts
 from tabarena.certify.child import stays_local
 
-from .systems import BURSTS, CALLED, COMMIT, HUB_REPO, LATE_MODULE, PinnedToy, config
+from .systems import BURSTS, CALLED, COMMIT, HUB_REPO, LATE_MODULE, CertifyToy, ColdToy, PinnedToy, config
 
 BY_NAME = {check.name: check for check in CHECKS}
 
@@ -109,6 +109,15 @@ def test_a_fresh_process_shows_cold_imports_and_files_read_through_a_branch(tmp_
     assert pinned.detail["moving_references"] == [f"{HUB_REPO}@main"]
     weights = hashlib.sha256(b"toy weights").hexdigest()
     assert pinned.detail["files"] == {f"{HUB_REPO}@{COMMIT}/weights.bin": weights}
+
+
+def test_the_imports_of_a_system_without_a_warmup_are_recorded_and_fail_no_gate(tmp_path):
+    """Such a system does its environment work inside its own budget, as the AutoGluon system does."""
+    assert CertifyToy.declares_warmup() and not ColdToy.declares_warmup()
+    made = Session(Probe("ColdToy", tmp_path / "work", config=config("late_only")))
+    cold = run_check(BY_NAME["warmup"], made)
+    assert cold.status == "skip" and "warm-up of its own" in cold.note
+    assert cold.detail["fit"]["new_packages"] == [LATE_MODULE]
 
 
 def test_a_file_read_at_a_commit_the_method_does_not_declare_fails(tmp_path, hub):

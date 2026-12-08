@@ -154,6 +154,11 @@ class RegisteredSystem(SystemMethod):
         for module in getattr(self.system_cls, "warmup_modules", ()):
             importlib.import_module(module)
 
+    @classmethod
+    def declares_warmup(cls) -> bool:
+        """Whether the registered system names ``warmup_modules``; its environment work is its own otherwise."""
+        return bool(cls.settings.warmup_modules)
+
     def fit(self, train: TrainData, *, ctx: FitContext) -> _FittedSystem:
         info = train.info
         scorer = fit_scorer(info)

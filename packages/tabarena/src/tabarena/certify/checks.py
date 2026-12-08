@@ -20,7 +20,16 @@ import numpy as np
 from data_foundry.task import Predictions
 
 from tabarena.certify import cases, toys
-from tabarena.certify.probe import CountingScorer, Direct, Outcome, Probe, RunFailedError, distance, moved
+from tabarena.certify.probe import (
+    FLOAT_NOISE,
+    CountingScorer,
+    Direct,
+    Outcome,
+    Probe,
+    RunFailedError,
+    distance,
+    moved,
+)
 from tabarena.method import split_config
 from tabarena.method.weights import PLACED_FOLDER
 from tabarena.pipeline import (
@@ -173,6 +182,22 @@ class Session:
         preds = [self.probe.run(self.base(problem), tag).ok().arrays.pred_test for tag in tags[:runs]]
         return max(distance(a, b) for i, a in enumerate(preds) for b in preds[i + 1 :])
 
+    def beyond_noise(self, problem: str, gap: float, *, floor: float = FLOAT_NOISE) -> tuple[bool, dict[str, Any]]:
+        """Whether a distance is a change, and the noise it was held against.
+
+        A distance beyond that of two identical runs is held against :data:`CONFIRM_RUNS` of them before it
+        counts as a change. A method that repeats itself pays the further runs once per problem type.
+
+        Returns:
+            Whether the distance is a change, and ``noise`` with ``identical_runs`` for the detail of a check.
+        """
+        runs = 2
+        noise = self.noise(problem, runs)
+        if moved(gap, noise, floor=floor):
+            runs = CONFIRM_RUNS
+            noise = self.noise(problem, runs)
+        return moved(gap, noise, floor=floor), {"noise": noise, "identical_runs": runs}
+
     def direct(self, problem: str) -> Direct:
         """A direct fit on the base toy task, done once."""
         if problem not in self._direct:
@@ -201,18 +226,13 @@ def ignores_test_labels(s: Session) -> Verdict:
         )
         other = s.probe.run(other_task, f"{problem}-shuffled").ok()
         gap = distance(first.arrays.pred_test, other.arrays.pred_test)
-        runs = 2
-        noise = s.noise(problem, runs)
-        if moved(gap, noise):  # a change beyond one pair of identical runs is held against more of them
-            runs = CONFIRM_RUNS
-            noise = s.noise(problem, runs)
+        changed, held_against = s.beyond_noise(problem, gap)
         detail[problem] = {
             "distance": gap,
-            "noise": noise,
-            "identical_runs": runs,
+            **held_against,
             "labels_differ": first.record.scores.test_labels_hash != other.record.scores.test_labels_hash,
         }
-        if moved(gap, noise):
+        if changed:
             moved_on.append(problem)
     if moved_on:
         return Verdict("fail", detail=detail, note=f"test predictions follow the test labels on {moved_on}.")
@@ -270,11 +290,10 @@ def weights(s: Session) -> Verdict:
             sample_weight=toys.WEIGHT,
         )
         runs.append(s.probe.run(task, f"{problem}-weights{favour}").ok())
-    noise = s.noise(problem)
     gap = distance(runs[0].arrays.pred_test, runs[1].arrays.pred_test)
-    follows = moved(gap, noise, floor=WEIGHT_FLOOR)
+    follows, held_against = s.beyond_noise(problem, gap, floor=WEIGHT_FLOOR)
     declares = bool(s.settings.uses_sample_weight)
-    detail = {"problem": problem, "distance": gap, "noise": noise, "uses_sample_weight": declares}
+    detail = {"problem": problem, "distance": gap, **held_against, "uses_sample_weight": declares}
     if follows:
         return Verdict("pass", detail=detail)
     if s.probe.entry.kind == "system" and not declares:
@@ -397,6 +416,10 @@ def warmup(s: Session) -> Verdict:
         for clock, diff in child["imports"].items()
     }
     late = sorted({name for diff in detail.values() for name in diff["new_packages"]})
+    entry = s.probe.entry
+    if late and entry.kind == "system" and not entry.cls.declares_warmup():
+        note = "a system without a warm-up of its own: what it imports is part of its timed fit and predict; recorded."
+        return Verdict("skip", detail=detail, note=note)
     if late:
         note = f"the timed phases import {late}; the warm-up has to import them. Fold workers of a parallel fit are not seen."
         return Verdict("fail", detail=detail, note=note)
@@ -607,9 +630,10 @@ def forked_start(s: Session) -> Verdict:
     detail.update(fork_seconds=fork.seconds, fork_exit_code=fork.exit_code)
     if fork.record.status != "ok" or fork.arrays is None:
         return Verdict("recorded", value=False, detail=detail, note="the item fails in a fork.")
-    gap, noise = distance(fresh.arrays.pred_test, fork.arrays.pred_test), s.noise(problem)
-    detail.update(distance=gap, noise=noise)
-    return Verdict("recorded", value=not moved(gap, noise), detail=detail)
+    gap = distance(fresh.arrays.pred_test, fork.arrays.pred_test)
+    changed, held_against = s.beyond_noise(problem, gap)
+    detail.update(distance=gap, **held_against)
+    return Verdict("recorded", value=not changed, detail=detail)
 
 
 def seed(s: Session) -> Verdict:
@@ -617,8 +641,9 @@ def seed(s: Session) -> Verdict:
     problem = s.first
     base = s.direct(problem)
     other = s.probe.fit(s.base(problem), seeds=lambda d: dataclasses.replace(d, model=d.model + 1, refit=d.refit + 1))
-    gap, noise = distance(base.predict(), other.predict()), s.noise(problem)
-    return Verdict("recorded", value=moved(gap, noise), detail={"problem": problem, "distance": gap, "noise": noise})
+    gap = distance(base.predict(), other.predict())
+    changed, held_against = s.beyond_noise(problem, gap)
+    return Verdict("recorded", value=changed, detail={"problem": problem, "distance": gap, **held_against})
 
 
 def _on(pred: Predictions, rows: Any) -> Predictions:
@@ -664,10 +689,11 @@ def column_names(s: Session) -> Verdict:
         runs.append(s.probe.run(task, f"{problem}-{'renamed' if columns else 'reordered'}").ok())
     replicate = s.probe.run(s.base(problem), f"{problem}-replicate", seed_replicate=1).ok()
     between_seeds = distance(s.first_run(problem).arrays.pred_test, replicate.arrays.pred_test)
-    gap, noise = distance(runs[0].arrays.pred_test, runs[1].arrays.pred_test), s.noise(problem)
-    detail = {"problem": problem, "distance": gap, "noise": noise, "distance_between_seed_replicates": between_seeds}
+    gap = distance(runs[0].arrays.pred_test, runs[1].arrays.pred_test)
+    changed, held_against = s.beyond_noise(problem, gap)
+    detail = {"problem": problem, "distance": gap, **held_against, "distance_between_seed_replicates": between_seeds}
     note = "both runs have the rows in the same other order, so only the columns differ."
-    return Verdict("recorded", value=moved(gap, noise) and gap > between_seeds, detail=detail, note=note)
+    return Verdict("recorded", value=changed and gap > between_seeds, detail=detail, note=note)
 
 
 # -------------------------------------------------------------------------------------------------- large tier

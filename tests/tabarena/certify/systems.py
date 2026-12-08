@@ -56,6 +56,7 @@ CONFIGS = {
     "metric_fit_rows": {"metric": "fit"},
     "ballast": {"ballast": True},
     "late": {"late_import": True, "hub": "moving"},
+    "late_only": {"late_import": True},
     "hub_pinned": {"hub": "pinned"},
     "no_fork": {"no_fork": True},
     "noisy": {"noise": 0.05},
@@ -266,6 +267,15 @@ class WeightlessToy(CertifyToy):
     )
 
 
+class ColdToy(CertifyToy):
+    """A system without a warm-up of its own."""
+
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="ColdToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric=None, uses_sample_weight=True
+    )
+    warmup = SystemMethod.warmup
+
+
 class MetricToy(CertifyToy):
     settings: ClassVar[MethodSettings] = MethodSettings(
         name="MetricToy", pipeline=SYSTEM_PIPELINE, seed_param=None, fit_metric="task", uses_sample_weight=True
@@ -350,6 +360,7 @@ TOYS = (
     PinnedToy,
     WeightlessToy,
     MetricToy,
+    ColdToy,
     GrowingToy,
     RemoteToy,
     LimitedToy,
