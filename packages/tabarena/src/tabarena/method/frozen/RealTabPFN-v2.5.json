@@ -2,8 +2,17 @@
  "method": "RealTabPFN-v2.5",
  "versions": [
   {
-   "fingerprint": "26e2d4fd1153b831",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "ae70a1252ae64136",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "ba750c39c5aa7ec65284e9ceeeb423b401b4872c2d907e69f7e867c3d2810526"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-REALTABPFN-V2.5",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": 100000,
-     "min_gpus": 1,
-     "name": "TA-RealTabPFN-v2.5",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 105,
      "problem_types": [
       "binary",
       "multiclass",

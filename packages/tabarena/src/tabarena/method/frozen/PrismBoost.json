@@ -2,8 +2,17 @@
  "method": "PrismBoost",
  "versions": [
   {
-   "fingerprint": "9085ebd0994748ad",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "a4091524475cfb8b",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "c25747c6a253033963509bcb3628041ed1fceb279f64ad87fb4002c898ca9ef6"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "PRISMBOOST",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "PrismBoost",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

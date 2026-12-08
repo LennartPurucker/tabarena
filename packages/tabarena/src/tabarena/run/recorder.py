@@ -301,12 +301,12 @@ class Recorder:
 
     # ----------------------------------------------------------------- records
     def _item_key(self) -> ItemKey:
-        from tabarena.method.history import current_version
+        from tabarena.method.history import method_version
 
         item, task = self.item, self.task
         return ItemKey(
             method=item.method,
-            method_version=str(getattr(self.settings, "version", "") or current_version(item.method)),
+            method_version=method_version(item.method, self.settings),
             config=item.config,
             dataset=item.task.name,
             fit_key="" if task is None else task.fit_key,

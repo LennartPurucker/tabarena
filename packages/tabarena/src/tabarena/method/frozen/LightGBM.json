@@ -2,8 +2,17 @@
  "method": "LightGBM",
  "versions": [
   {
-   "fingerprint": "6f09c00d1229b930",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "cfe2bb2248e168ab",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "963dceeeac5ad55c023733faaf34ccb9663c489c5a429184e39abb7f48edf1f4"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "GBM",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.5,
-     "name": "LightGBM",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 90,
      "problem_types": [
       "binary",
       "multiclass",

@@ -2,8 +2,17 @@
  "method": "NeuralNetTorch",
  "versions": [
   {
-   "fingerprint": "a8271c86e16344ed",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "7273b3bcfb11a778",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "81fa4cfe30fc65ab89964b77be1b9f43fb1ad52bb43d3a8ec2526ebed5c26ce7"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "NN_TORCH",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 1,
-     "name": "NeuralNetTorch",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 25,
      "problem_types": [
       "binary",
       "multiclass",

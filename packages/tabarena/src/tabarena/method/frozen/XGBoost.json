@@ -2,8 +2,17 @@
  "method": "XGBoost",
  "versions": [
   {
-   "fingerprint": "33cb695069a14862",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "7d17e73ffaf779ae",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "b13bac904520679c595f30bd868b72725caf7d44dbf21c5f8d7e983d9e8807da"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "XGB",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.5,
-     "name": "XGBoost",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 40,
      "problem_types": [
       "binary",
       "multiclass",

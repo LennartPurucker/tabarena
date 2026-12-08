@@ -2,8 +2,17 @@
  "method": "Lattice",
  "versions": [
   {
-   "fingerprint": "e493fdcdcd51e295",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "4ddbf1eca7618b9c",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "cf09f0d268003cc70c3d769fa4aa8ad33c8ada0d7fc19f45fd1ed97fc835c7e1"
+    },
     "default_config": {
      "ag.refit_hyperparameters": {
       "kv_cache": true
@@ -133,17 +142,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-LATTICE",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-Lattice",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

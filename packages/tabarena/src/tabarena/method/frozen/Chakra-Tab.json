@@ -2,8 +2,17 @@
  "method": "Chakra-Tab",
  "versions": [
   {
-   "fingerprint": "61c2274447ee4a2c",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "aef7aaae02ed04e7",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "00300deb16ccd302a585af899e2d1d619408229651add4e043e87816bdd6c592"
+    },
     "default_config": {
      "preset": "medium"
     },
@@ -59,17 +68,10 @@
      "can_refit_full": false,
      "fit_metric": null,
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": null,
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "Chakra-Tab",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 0,
      "problem_types": null,
      "refit_folds": false,
      "remote": true,

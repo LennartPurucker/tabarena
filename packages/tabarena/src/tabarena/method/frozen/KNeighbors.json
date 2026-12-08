@@ -2,8 +2,17 @@
  "method": "KNeighbors",
  "versions": [
   {
-   "fingerprint": "49d564fbc9e50d96",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "52b6a2857cf0c083",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "db3cbff2bb40ff075b2b67a4b69aa529b024b6a8bfb37a188471f31ca24b0dbd"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "TA-KNN",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "KNeighbors",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 100,
      "problem_types": [
       "binary",
       "multiclass",

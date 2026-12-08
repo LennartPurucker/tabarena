@@ -2,8 +2,17 @@
  "method": "LightGBM-Prep-FTE25",
  "versions": [
   {
-   "fingerprint": "5cbf33ecd12dd616",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "a0740dcd5210c13f",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "4bf5b06196b618e8aeee6750f591bdd41e5850f75abb0e927aaf84d7e71034ce"
+    },
     "default_config": {
      "config_id": null,
      "lightgbm": {},
@@ -132,17 +141,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "LGBM-PREP-FTE25",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "LGBMPrepFTE25",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 0,
      "problem_types": [
       "binary",
       "multiclass",

@@ -2,8 +2,17 @@
  "method": "ExplainableBM",
  "versions": [
   {
-   "fingerprint": "e3887ea60de07eb1",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "7fc91095c8b51dd7",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "ba7b92ac7c81c5de4ea2b9899936b58bb8dda280e02d84e095325289e8dcaa6a"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "EBM",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "EBM",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 35,
      "problem_types": [
       "binary",
       "multiclass",

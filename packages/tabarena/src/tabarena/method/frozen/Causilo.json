@@ -2,8 +2,17 @@
  "method": "Causilo",
  "versions": [
   {
-   "fingerprint": "b7deaf800b08a6dd",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "11883212c0e19e00",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "e6fd785c295e50ef518bc365dee76d8cca851822a9ef2afb0f59b014dfdcb958"
+    },
     "default_config": {
      "random_state": 42
     },
@@ -130,17 +139,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-CAUSILO",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 1,
-     "name": "Causilo",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

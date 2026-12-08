@@ -2,8 +2,17 @@
  "method": "TabPFN-4-Thinking",
  "versions": [
   {
-   "fingerprint": "b9090d297be22d2f",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "f7129297fadf82cf",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "cfef34e7e32abaf075b6e248d670076232ff4cd6949d13841dc3bf75c0aae842"
+    },
     "default_config": {
      "effort": "xhigh",
      "model_version": "v4"
@@ -60,17 +69,10 @@
      "can_refit_full": false,
      "fit_metric": null,
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": null,
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TabPFN-4-Thinking",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 0,
      "problem_types": null,
      "refit_folds": false,
      "remote": true,

@@ -2,8 +2,17 @@
  "method": "NeuralNetFastAI",
  "versions": [
   {
-   "fingerprint": "41d2108667a15d4d",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "29dce81751ca281c",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "b1ab72db81c6e01e780f98044534186e2bd59946e5ddf34866c9238c6f309f1a"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "FASTAI",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.5,
-     "name": "NeuralNetFastAI",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 50,
      "problem_types": [
       "binary",
       "multiclass",

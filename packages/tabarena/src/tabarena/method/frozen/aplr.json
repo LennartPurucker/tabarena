@@ -2,8 +2,17 @@
  "method": "aplr",
  "versions": [
   {
-   "fingerprint": "ebda7f27b4b0257d",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "0be99529ad89a6ba",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "6e0fc045ed36bcd5a19991b8a93cf6bdbf689956953cd9eb890109035fcb1845"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "TA-APLR",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "aplr",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

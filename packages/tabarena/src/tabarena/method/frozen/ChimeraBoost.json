@@ -2,8 +2,17 @@
  "method": "ChimeraBoost",
  "versions": [
   {
-   "fingerprint": "642dcf2eb82b7b97",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "82131a5f22461226",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "11b4503885d3aa508c638fd5291d8f7da249b7c148c170b0954e0c879b67523b"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "CHIMERA",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "ChimeraBoost",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 0,
      "problem_types": [
       "binary",
       "multiclass",

@@ -2,8 +2,17 @@
  "method": "iLTM",
  "versions": [
   {
-   "fingerprint": "151eb51d203a7b8f",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "9ce3ebccf5809842",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "51cc7e40cddb0ee38d2b2e1b48e36e5e46998b054be16354c7201ef7a5834835"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-ILTM",
      "max_cells": null,
      "max_classes": 100,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.015625,
-     "name": "TA-iLTM",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

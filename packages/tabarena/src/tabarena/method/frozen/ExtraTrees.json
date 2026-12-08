@@ -2,8 +2,17 @@
  "method": "ExtraTrees",
  "versions": [
   {
-   "fingerprint": "9ed0c3c7056f9d61",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "c71964d60ab70d40",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "b1a32dc12a3b2cbc5f4266955b8fb1b21932205221889f2169cd94e7d8d1489f"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "XT",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "ExtraTrees",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 60,
      "problem_types": [
       "binary",
       "multiclass",

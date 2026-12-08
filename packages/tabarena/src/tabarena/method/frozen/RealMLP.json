@@ -2,8 +2,17 @@
  "method": "RealMLP",
  "versions": [
   {
-   "fingerprint": "be230b3251ba83f6",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "fcbd93526fdc3695",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "0134fbfac9cb55df08aae4ea7f3c32a396fe08234fda3b7ba5ff5e4e226f2e09"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-REALMLP",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-RealMLP",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 75,
      "problem_types": [
       "binary",
       "multiclass",

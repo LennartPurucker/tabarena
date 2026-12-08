@@ -21,7 +21,7 @@ from data_foundry.task import (
 )
 
 from tabarena.method import FitContext, build, build_method
-from tabarena.method.history import current_version
+from tabarena.method.history import method_version
 from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
 from tabarena.pipeline import (
     FeatureCache,
@@ -411,7 +411,7 @@ def record_failure(
         failure=failure,
         item=ItemKey(
             method=item.method,
-            method_version=current_version(item.method),
+            method_version=method_version(item.method),
             config=item.config,
             dataset=item.task.name,
             fit_key=beat.get("fit_key") or "",

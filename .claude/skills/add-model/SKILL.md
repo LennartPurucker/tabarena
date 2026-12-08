@@ -597,7 +597,7 @@ A method's settings are kept per version in `packages/tabarena/src/tabarena/meth
 python -P -m tabarena.method.history freeze <Model> --note "First version."
 ```
 
-Commit the file. Later, a change to what the model computes (a preprocessing step, a limit, a checkpoint, the default config) is a new version: run the same command with a note that says what changed. `tests/tabarena/method/test_history.py` fails while the settings differ from the last entry, and old entries are never edited.
+Commit the file. Later, a change to what the model declares (a preprocessing step, a limit, a checkpoint, the default config, the search space) is a new version: run the same command with a note that says what changed. `tests/tabarena/method/test_history.py` fails while the declaration differs from the last entry, and old entries are never edited. The history does not see code, so a change in the wrapper or a new pin of the package that changes results is frozen by hand: `python -P -m tabarena.method.history freeze <Model> --code-change --note "what changed"`.
 
 ## Step 6: Lint
 

@@ -2,8 +2,17 @@
  "method": "TabM-A",
  "versions": [
   {
-   "fingerprint": "4d096bd822221f56",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "c0dcb5679d7eb6ef",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "d56b7bf90e08c4ee36dcb32e0c762f505c027af09edf8f276baa90489be2e53f"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-TABM-A",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-TabM-A",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 75,
      "problem_types": [
       "binary",
       "multiclass",

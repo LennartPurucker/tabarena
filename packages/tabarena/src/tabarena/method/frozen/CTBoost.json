@@ -2,8 +2,17 @@
  "method": "CTBoost",
  "versions": [
   {
-   "fingerprint": "5ea6a77e5e2ae163",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "95918fe0ec37dcc5",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "55f65c04a34c53db445f0cfacba7871353ad19346d90166d402a1eb2a43faaa3"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "CTB",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "CTBoost",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

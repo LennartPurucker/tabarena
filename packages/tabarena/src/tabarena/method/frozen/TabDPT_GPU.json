@@ -2,8 +2,17 @@
  "method": "TabDPT_GPU",
  "versions": [
   {
-   "fingerprint": "b0420375309a7660",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "d8b52fbc13488cca",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "d7974074e95bf059ab7c8156aaf2e4df818fb533196f6b1fe9f540683f445c7d"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-TABDPT",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.5,
-     "name": "TA-TabDPT",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

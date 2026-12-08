@@ -2,8 +2,17 @@
  "method": "Inpriora",
  "versions": [
   {
-   "fingerprint": "e930f657702ab087",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "82e8f365e3cc77e5",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "0f4c3423964e3fcc49e211232f7cd3404bebb6a54303e3fdd170d2413866482d"
+    },
     "default_config": {
      "ag.refit_hyperparameters": {
       "cache": true
@@ -133,17 +142,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-INPRIORA",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-Inpriora",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

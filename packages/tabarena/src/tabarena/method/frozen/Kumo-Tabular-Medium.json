@@ -2,8 +2,17 @@
  "method": "Kumo-Tabular-Medium",
  "versions": [
   {
-   "fingerprint": "69716f1532ad6520",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "2412f2180e8ba324",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "94039a6f24a023cdbd6fb4989edfafb218f5b1d6b31807a76d58df2168306baa"
+    },
     "default_config": {
      "ag.refit_hyperparameters": {
       "cache_context": true
@@ -133,17 +142,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-KUMO-TABULAR-MEDIUM",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 1,
-     "name": "TA-Kumo-Tabular-Medium",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

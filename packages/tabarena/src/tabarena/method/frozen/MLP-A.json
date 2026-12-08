@@ -2,8 +2,17 @@
  "method": "MLP-A",
  "versions": [
   {
-   "fingerprint": "09c5b545a06c6f9c",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "958621701d58e48c",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "42708faec355e67ab3e2fa260c4c38ac0aec4ea3f7fe358443a956cc82edc46d"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-MLP-A",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-MLP-A",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 75,
      "problem_types": [
       "binary",
       "multiclass",

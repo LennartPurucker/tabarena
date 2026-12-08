@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from tabarena.method.registry import MethodEntry
 
 
@@ -38,11 +40,39 @@ class _Configs:
         self.generator = generator
         self._drawn: list[dict] = []
 
+    def _draw(self, random: int) -> list[dict]:
+        """The manual configs and ``random`` random ones, or as many as the search space holds when it holds fewer."""
+        from autogluon.core.searcher.exceptions import ExhaustedSearchSpaceError
+
+        def drawn(count: int) -> list[dict] | None:
+            try:
+                return self.generator.generate_all_configs_lst(num_random_configs=count)
+            except ExhaustedSearchSpaceError:
+                return None
+
+        logger = logging.getLogger("autogluon.core.searcher.local_random_searcher")
+        level = logger.level
+        logger.setLevel(logging.ERROR)  # the searcher warns on every draw that finds the space exhausted
+        try:
+            configs = drawn(random)
+            if configs is not None:
+                return configs
+            low, high, configs = 0, random, drawn(0)  # the manual configs are always there
+            while high - low > 1:
+                middle = (low + high) // 2
+                found = drawn(middle)
+                if found is None:
+                    high = middle
+                else:
+                    low, configs = middle, found
+            return configs
+        finally:
+            logger.setLevel(level)
+
     def __call__(self, position: int) -> dict:
         manual = len(self.generator.manual_configs)
         if position >= len(self._drawn):
-            configs = self.generator.generate_all_configs_lst(num_random_configs=max(0, position + 1 - manual))
-            self._drawn = [dict(c) for c in configs]
+            self._drawn = [dict(c) for c in self._draw(max(0, position + 1 - manual))]
         if position >= len(self._drawn):
             raise IndexError(f"{self.generator.name} has {len(self._drawn)} configs; there is no config {position}.")
         config = dict(self._drawn[position])

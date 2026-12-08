@@ -2,8 +2,17 @@
  "method": "TabPack",
  "versions": [
   {
-   "fingerprint": "ebec77d5ff8dd1ba",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "bb6904367aac4feb",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "dee36ace772e1ed71145ee73f01e32ff75f471341ab8aa67fb7efebb93796fe5"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": false,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-TABPACK",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "TA-TabPack",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

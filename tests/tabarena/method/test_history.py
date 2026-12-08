@@ -3,35 +3,43 @@
 from __future__ import annotations
 
 import dataclasses
+import enum
+import functools
 import json
+from pathlib import Path
 from typing import ClassVar
 
+import numpy as np
 import pytest
 
-from tabarena.method import MethodEntry, register_method
+from tabarena.method import MethodEntry, MethodSettings, register_method
 from tabarena.method.history import (
+    COMPUTATION,
     OPERATIONAL,
+    _plain,
     current_version,
     freeze,
     frozen,
     history_file,
     main,
+    method_version,
     read_history,
     registry_methods,
     stale,
+    unbuilt,
 )
-from tabarena.pipeline import Holdout, Pipeline, StratifiedSubsample
+from tabarena.pipeline import DEFAULT_PIPELINE, Holdout, Pipeline, StratifiedSubsample
 from tabarena.run import read_record, run_item
 from tests.tabarena.run.helpers import ToySystem, register_toy, toy_env, toy_item, toy_task
 
 
-def _register(**changes) -> None:
+def _register(configs=({"folds": 3},), **changes) -> None:
     """Register ``VersionedToy``: the toy system with other settings."""
 
     class VersionedToy(ToySystem):
         settings: ClassVar = dataclasses.replace(ToySystem.settings, name="VersionedToy", **changes)
 
-    register_method(MethodEntry(name="VersionedToy", cls=VersionedToy, configs=({"folds": 3},)), replace=True)
+    register_method(MethodEntry(name="VersionedToy", cls=VersionedToy, configs=configs), replace=True)
 
 
 def test_a_change_to_the_settings_of_a_method_is_a_version_that_has_to_be_frozen(tmp_path):
@@ -62,19 +70,100 @@ def test_a_change_to_the_settings_of_a_method_is_a_version_that_has_to_be_frozen
         freeze("VersionedToy", version="2", folder=tmp_path)
 
 
+def test_a_change_to_one_feature_step_or_to_the_config_list_is_named_where_it_is(tmp_path):
+    _register()
+    freeze("VersionedToy", folder=tmp_path)
+    assert frozen("VersionedToy")["configs"]["count"] == 1
+    _register(configs=({"folds": 3}, {"folds": 5}))  # the default is the same: the search space grew
+    assert "configs.count, configs.sha256 changed since version 1" in stale("VersionedToy", tmp_path)
+    _register(configs=({"folds": 3},))
+
+    name, text = DEFAULT_PIPELINE.features.steps[1]
+    wider = DEFAULT_PIPELINE.features.swap(name, dataclasses.replace(text, n_components=64))
+    _register(pipeline=ToySystem.settings.pipeline.replace(features=wider))
+    first = freeze("VersionedToy", folder=tmp_path, note="the pipeline of the models")
+    _register(pipeline=ToySystem.settings.pipeline.replace(features=DEFAULT_PIPELINE.features))
+    why = stale("VersionedToy", tmp_path)
+    assert f"pipeline.features.params.steps[1][1].params.n_components changed since version {first.version}" in why
+    _register()
+
+
+def test_a_change_in_the_code_of_a_method_is_a_version_someone_freezes_with_a_note(tmp_path):
+    _register()
+    freeze("VersionedToy", folder=tmp_path)
+    with pytest.raises(ValueError, match="needs a note"):
+        freeze("VersionedToy", folder=tmp_path, code_change=True)
+    fixed = freeze("VersionedToy", folder=tmp_path, code_change=True, note="wrapper: categories keep their order")
+    assert (fixed.version, fixed.frozen) == ("2", read_history("VersionedToy", tmp_path)[0].frozen)
+    assert stale("VersionedToy", tmp_path) is None and current_version("VersionedToy", tmp_path) == "2"
+    assert set(fixed.environment) >= {"numpy"}  # where to look when settings read from a package differ
+
+    # a version someone named does not take the number of the next one
+    named = freeze("VersionedToy", folder=tmp_path, code_change=True, note="pin", version="4")
+    after = freeze("VersionedToy", folder=tmp_path, code_change=True, note="pin again")
+    assert (named.version, after.version) == ("4", "5")
+    with pytest.raises(ValueError, match="cannot name a version"):
+        freeze("VersionedToy", folder=tmp_path, code_change=True, note="a file name", version="../5")
+
+
 def test_settings_that_only_say_how_a_run_is_carried_out_are_no_new_version(tmp_path):
     _register()
     freeze("VersionedToy", folder=tmp_path)
-    _register(warmup_modules=("numpy",), cheap_hyperparameters={"folds": 2}, fork_certified=True, concurrency=4)
+    _register(
+        warmup_modules=("numpy",),
+        cheap_hyperparameters={"folds": 2},
+        fork_certified=True,
+        concurrency=4,
+        priority=7,  # facts AutoGluon states about a model class move with AutoGluon and change no result
+        min_gpus=1,
+        physical_cores_only=False,
+        parallel_folds=False,
+    )
     assert stale("VersionedToy", tmp_path) is None
-    assert not set(OPERATIONAL) & set(frozen("VersionedToy")["settings"])
+    assert set(frozen("VersionedToy")["settings"]) == set(COMPUTATION)
+    # a new setting is sorted into one of the two before it can be forgotten
+    stated = {field.name for field in dataclasses.fields(MethodSettings)}
+    assert stated == {*COMPUTATION, *OPERATIONAL, "pipeline"}
+    assert not set(COMPUTATION) & set(OPERATIONAL)
+
+
+def test_what_is_frozen_reads_the_same_in_every_process():
+    class Kind(enum.Enum):
+        A = "a"
+
+    values = {
+        "scalar": np.float32(0.5),
+        "array": np.arange(3),
+        "kind": Kind.A,
+        "path": Path("a") / "b",
+        "partial": functools.partial(max, 1, key=abs),
+        "nan": float("nan"),
+        "set": {"b", "a"},
+        "function": len,
+    }
+    plain = _plain(values)
+    assert plain == {
+        "array": [0, 1, 2],
+        "function": "builtins.len",
+        "kind": "a",
+        "nan": "nan",  # NaN equals nothing: as a number the entry would never equal itself
+        "partial": {"partial": "builtins.max", "args": [1], "keywords": {"key": "builtins.abs"}},
+        "path": "a/b",
+        "scalar": 0.5,
+        "set": ["a", "b"],
+    }
+    assert json.loads(json.dumps(plain)) == plain
+    with pytest.raises(TypeError, match="cannot be frozen"):
+        _plain({"model": object()})  # its text would name a place in memory
 
 
 def test_an_entry_that_was_edited_and_a_class_that_states_another_version_are_found(tmp_path):
     _register()
     freeze("VersionedToy", folder=tmp_path)
     _register(version="7")
-    assert "the class states version '7', its history ends with '1'" in stale("VersionedToy", tmp_path)
+    why = stale("VersionedToy", tmp_path)
+    assert "the class states version '7', its history ends with '1'" in why
+    assert "freeze VersionedToy --version 7" in why
     _register()
     file = history_file("VersionedToy", tmp_path)
     content = json.loads(file.read_text())
@@ -94,6 +183,15 @@ def test_a_record_states_the_version_the_history_of_its_method_ends_with(tmp_pat
     assert record.status == "ok" and record.item.method_version == "3"
     failed = run_item(toy_item(task, config=2), env=toy_env(tmp_path))
     assert failed.status == "failed" and failed.item.method_version == "3"
+    # a method outside the registries states its version on its class: its records and failure records read it
+    _register(version="v2")
+    assert (
+        method_version("VersionedToy")
+        == "v2"
+        == method_version("VersionedToy", ToySystem.settings.replace(version="v2"))
+    )
+    assert method_version("Nobody registered this") == ""
+    _register()
     assert read_record(toy_env(tmp_path).item_dir("ToySystem", toy_item(task, fold=1).key)).item.method_version == "3"
 
 
@@ -110,3 +208,14 @@ def test_the_command_checks_and_freezes(tmp_path, monkeypatch, capsys):
     assert "VersionedToy: version 1 frozen" in capsys.readouterr().out
     assert main(["check", "VersionedToy"]) == 0 and "1 methods cover their settings" in capsys.readouterr().out
     assert read_history("VersionedToy", tmp_path)[0].note == "first"
+    with pytest.raises(SystemExit):
+        main(["freeze", "--code-change", "--note", "every method at once is no code change"])
+    other = tmp_path / "own"
+    assert main(["freeze", "VersionedToy", "--folder", str(other)]) == 0
+    assert main(["freeze", "VersionedToy", "--folder", str(other), "--code-change", "--note", "the pin"]) == 0
+    assert [v.version for v in read_history("VersionedToy", other)] == ["1", "2"]
+    assert main(["check", "VersionedToy", "--folder", str(other)]) == 0
+
+
+def test_a_registry_name_that_builds_no_method_is_reported():
+    assert not set(unbuilt()) & set(registry_methods())

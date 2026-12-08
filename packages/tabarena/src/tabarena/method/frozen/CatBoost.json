@@ -2,8 +2,17 @@
  "method": "CatBoost",
  "versions": [
   {
-   "fingerprint": "555188b3307c0bf4",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "d1603dcc53d77ab4",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "381ec3099ac873e86ba0b3f1bbf8e53d777b788ce2373cc09b12669efc483cf3"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "CAT",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0.5,
-     "name": "CatBoost",
-     "parallel_folds": true,
-     "physical_cores_only": true,
-     "priority": 70,
      "problem_types": [
       "binary",
       "multiclass",

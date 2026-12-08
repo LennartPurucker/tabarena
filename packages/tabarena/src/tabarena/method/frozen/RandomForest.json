@@ -2,8 +2,17 @@
  "method": "RandomForest",
  "versions": [
   {
-   "fingerprint": "e501b015f0f7873b",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "14874ac4e777df29",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "bac7f02c4a895c9f3c142df1229507fb67f4b7e383c35e67f4746bd47c2a7fed"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "RF",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "RandomForest",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 80,
      "problem_types": [
       "binary",
       "multiclass",

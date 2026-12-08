@@ -2,8 +2,17 @@
  "method": "LinearModel",
  "versions": [
   {
-   "fingerprint": "10c4b78aac5c97c3",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "3d9291c4d3eb3170",
    "frozen": {
+    "configs": {
+     "count": 25,
+     "sha256": "86a9132bc550d0720f7b534d1b183fcc3e02ac65a31de0d66c82e6c71637a47f"
+    },
     "default_config": {},
     "kind": "model",
     "pipeline": {
@@ -128,17 +137,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "LR",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "LinearModel",
-     "parallel_folds": true,
-     "physical_cores_only": false,
-     "priority": 30,
      "problem_types": [
       "binary",
       "multiclass",

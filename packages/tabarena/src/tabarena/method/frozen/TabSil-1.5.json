@@ -2,8 +2,17 @@
  "method": "TabSil-1.5",
  "versions": [
   {
-   "fingerprint": "31a7489775757fdb",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "79402a279d07d515",
    "frozen": {
+    "configs": {
+     "count": 2,
+     "sha256": "3892e67a4e33c12e5fa4a297d4c18f7283faeadfb6bf560b5615b4f7696d3265"
+    },
     "default_config": {
      "ag.refit_hyperparameters": {
       "train_context": true
@@ -133,17 +142,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 1,
-     "key": "TA-TABSIL-1.5",
      "max_cells": null,
      "max_classes": 160,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 1,
-     "name": "TA-TabSil-1.5",
-     "parallel_folds": false,
-     "physical_cores_only": true,
-     "priority": 65,
      "problem_types": [
       "binary",
       "multiclass",

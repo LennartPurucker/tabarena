@@ -2,8 +2,17 @@
  "method": "PerpetualBooster",
  "versions": [
   {
-   "fingerprint": "284af2dcc0af7efb",
+   "environment": {
+    "autogluon.core": "1.6.4b20261204",
+    "autogluon.tabular": "1.6.4.dev0",
+    "numpy": "2.5.5"
+   },
+   "fingerprint": "9fb28fd0ca635ac1",
    "frozen": {
+    "configs": {
+     "count": 6,
+     "sha256": "8bdaa1dfeb9658d2d59900bc8222b9ba86a6cde92ea1e83b1f7572bd2d289e5d"
+    },
     "default_config": {
      "budget": 0.5
     },
@@ -130,17 +139,10 @@
      "can_refit_full": true,
      "fit_metric": "task",
      "fits_at_predict": false,
-     "gpus": 0,
-     "key": "PB",
      "max_cells": null,
      "max_classes": null,
      "max_features": null,
      "max_rows": null,
-     "min_gpus": 0,
-     "name": "PerpetualBooster",
-     "parallel_folds": false,
-     "physical_cores_only": false,
-     "priority": 0,
      "problem_types": [
       "binary",
       "multiclass",
