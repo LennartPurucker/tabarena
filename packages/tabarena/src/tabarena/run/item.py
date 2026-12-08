@@ -24,7 +24,7 @@ from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
 from tabarena.pipeline import FeatureCache, check_validation
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import RunEnv
-from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord
+from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
 from tabarena.run.recorder import (
     HEARTBEAT_FILE,
     RECORD_FILE,
@@ -305,7 +305,8 @@ def record_failure(
         store: The results folder; from the environment when ``None``.
 
     Returns:
-        The failure record. The stage and the progress come from the item's last heartbeat.
+        The failure record. The stage, the progress, the dataset build and the lock of the environment come
+        from the item's last heartbeat. An item that ended before its first heartbeat names no build.
     """
     env = RunEnv(out=Path(store)) if store is not None else RunEnv.from_environment()
     folder = env.item_dir(item.method, item.key)
@@ -335,7 +336,7 @@ def record_failure(
             method_version="",
             config=item.config,
             dataset=item.task.name,
-            fit_key="",
+            fit_key=beat.get("fit_key") or "",
             repeat=item.repeat,
             fold=item.fold,
             seed_replicate=item.seed_replicate,
@@ -345,6 +346,7 @@ def record_failure(
         method=MethodRef(model_type=item.method),
         pipeline={},
         seeds=Seeds(data=-1, model=-1, refit=-1, replicate=item.seed_replicate),
+        versions=Versions(lock_hash=beat.get("lock_hash") or "", certificate=item.certificate),
     )
     write_json(folder / RECORD_FILE, record.model_dump_json(indent=1))
     return failure

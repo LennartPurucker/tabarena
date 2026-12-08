@@ -309,8 +309,12 @@ class Evaluation:
             eligible_for: The methods whose limits decide the datasets of the ``eligible`` view.
 
         Raises:
-            ValueError: An unknown view, or an ``eligible`` view without a method.
+            ValueError: An unknown view, an ``eligible`` view without a method, or an evaluation in which
+                every method is incomplete.
         """
+        if not any(state.state != "incomplete" for state in self.states.values()):
+            why = "; ".join(f"{name}: {state.why}" for name, state in self.states.items())
+            raise ValueError(f"no method is on the board, as every one is incomplete ({why or 'none was given'}).")
         entries = self._pool(methods, kinds, entries)
         results = self.results[self.results.method.isin(entries.method)]
         if name == "headline":

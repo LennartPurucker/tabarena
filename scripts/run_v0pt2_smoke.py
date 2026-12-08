@@ -11,10 +11,15 @@ two are those of a real run, and the plan prints their commands.
 
     # 2. Certify, prepare and launch with tabflow, as the plan prints them, and copy the run stores back.
 
-    # 3. Evaluate: pack and upload the run stores into a folder that stands for the results bucket, then
+    # 3. Triage: one worklist per method with a failure. A method is on the board once every entry of its
+    #    worklist is closed (a class, a status and who decided it).
+    tabflow triage --store smoke/cpu --worklists smoke/triage
+    tabflow triage --store smoke/gpu --worklists smoke/triage
+
+    # 4. Evaluate: pack and upload the run stores into a folder that stands for the results bucket, then
     #    write the leaderboard, a figure of it and the website output.
     python -P scripts/run_v0pt2_smoke.py evaluate --release TabArena-v0.2-dev-hub@2026.12.0-rc5 \
-        --run smoke/cpu --run smoke/gpu --out smoke/evaluation
+        --run smoke/cpu --run smoke/gpu --triage smoke/triage --out smoke/evaluation
 
 The default roster holds one method of every kind the run path treats differently: three CPU models with a second
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation
@@ -147,6 +152,14 @@ def _figure(board, path: Path, title: str) -> None:
     plt.close(figure)
 
 
+def _worklist(folder: str | None, method: str) -> Path | None:
+    """The triage worklist of a method below the folder of ``tabflow triage``; ``None`` for a method without one."""
+    found = sorted((Path(folder) / method).glob("*.yaml")) if folder else []
+    if len(found) > 1:
+        raise SystemExit(f"{method} has {len(found)} worklists below {folder}; a smoke run holds one version of it.")
+    return found[0] if found else None
+
+
 def _evaluate(args: argparse.Namespace) -> int:
     import pandas as pd
 
@@ -165,6 +178,9 @@ def _evaluate(args: argparse.Namespace) -> int:
             counts[method] = count
             pack = packs / method
             packed = ["pack", "--items", str(run / "items"), "--out", str(pack), "--method", method, "--study", STUDY]
+            worklist = _worklist(args.triage, method)
+            if worklist is not None:
+                packed += ["--triage", str(worklist)]
             uploaded = ["upload", "--run", str(pack), "--arena", ARENA, "--method", method, "--root", str(bucket)]
             if store_cli(packed) or store_cli([*uploaded, "--no-dry-run"]):
                 return 1
@@ -178,6 +194,13 @@ def _evaluate(args: argparse.Namespace) -> int:
     evaluation = context.evaluate(store, list(counts), subset="pilot", settings=settings, workers=args.workers)
     for method, state in evaluation.states.items():
         print(f"{method}: {state.state}. {state.why}")
+    if all(state.state == "incomplete" for state in evaluation.states.values()):
+        print(
+            "No method is on the board. Run the missing items, close the entries of the triage worklists and "
+            "pass their folder as --triage.",
+            file=sys.stderr,
+        )
+        return 1
     board = evaluation.leaderboard()
     board.to_csv(out / "leaderboard.csv")
     pd.set_option("display.width", 200, "display.max_columns", 20)
@@ -204,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     evaluate = commands.add_parser("evaluate", help="Turn finished run stores into a leaderboard.")
     evaluate.add_argument("--release", required=True)
     evaluate.add_argument("--run", action="append", required=True, help="a local copy of a run store; repeat")
+    evaluate.add_argument("--triage", help="the folder of the triage worklists, as tabflow triage wrote them")
     evaluate.add_argument("--out", required=True, help="a folder for the bucket stand-in and the outputs; replaced")
     evaluate.add_argument("--reference", help="the method whose default anchors the Elo; the first one when absent")
     evaluate.add_argument("--workers", type=int, default=1)

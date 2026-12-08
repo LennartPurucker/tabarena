@@ -79,7 +79,7 @@ name that is gone.
 | Id | Rule | Held by |
 |---|---|---|
 | R-FAIL-1 | Nothing falls back: the benchmark never substitutes a subsample, a cheaper config or another prediction. | `tabarena/run/item.py::run_item` |
-| R-FAIL-2 | Every failed item has a failure record with an exit cause. The item writes it for an exception, and the launcher writes it for an item it killed. | `tabarena/run/record.py::FailureRecord` |
+| R-FAIL-2 | Every failed item has a failure record with an exit cause. The item writes it for an exception, and the launcher writes it for an item it killed. The launcher's record names the dataset build and the lock of the item's last heartbeat, so a killed item counts for its release. | `tabarena/run/item.py::record_failure` |
 | R-FAIL-3 | A method is complete when every failure is fixed and rerun, or signed off as unfixable by a maintainer with a class and a written reason. Only infrastructure failures and preemptions are rerun automatically. | `tabflow/triage.py::triage` |
 | R-FAIL-4 | A method has one of three states: complete, complete with exclusions, incomplete. An incomplete method enters no leaderboard. A dataset whose build the release a method ran on does not hold counts for no state: the method is partial, it is evaluated on the datasets it has, no value is imputed on the others, and its leaderboard row is marked. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::method_state` |
 | R-FAIL-5 | Imputation happens only in evaluation. Working values: the random forest default stands in, an entry with more than 5% imputed cells leaves the headline, and a dataset with more than a third of failed splits is imputed whole. | `tabarena/contexts/tabarena_v0pt2/evaluation.py::EvaluationSettings` |

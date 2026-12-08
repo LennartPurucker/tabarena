@@ -402,6 +402,30 @@ def test_the_launcher_writes_the_failure_of_an_item_it_killed(tmp_path, monkeypa
     assert read_record(folder).failure == failure
 
 
+def test_the_failure_of_an_item_killed_in_its_fit_names_the_dataset_build_of_its_heartbeat(tmp_path, monkeypatch):
+    task = toy_task(tmp_path)
+    item, env = toy_item(task, certificate="c0ffee"), toy_env(tmp_path)
+    folder = env.item_dir(item.method, item.key)
+    monkeypatch.setenv(recorder_module.ENV_LOCK_HASH, "lock-1")
+    beats, fit = [], ToySystem.fit
+
+    def spy(self, train, *, ctx):
+        beats.append(read_heartbeat(folder))
+        return fit(self, train, ctx=ctx)
+
+    monkeypatch.setattr(ToySystem, "fit", spy)
+    assert run_item(item, env=env).status == "ok"
+    recorder_module.write_json(folder / "heartbeat.json", beats[0])  # what a kill inside the fit leaves behind
+    record_failure(item, "hard_kill_timeout", -9, "Killed", store=env.out)
+    record = read_record(folder)
+    assert record.status == "failed" and record.item.fit_key == task.fit_key
+    assert (record.versions.lock_hash, record.versions.certificate) == ("lock-1", "c0ffee")
+
+    early = toy_item(task, fold=1)  # ended before its first heartbeat: nothing names its build
+    record_failure(early, "preempted", -15, "the node went away", store=env.out)
+    assert read_record(env.item_dir(early.method, early.key)).item.fit_key == ""
+
+
 def test_the_pooled_array_is_stored_only_when_the_layers_do_not_give_it_back(tmp_path):
     from tabarena.method import Validation
     from tabarena.run.arrays import write_fit
