@@ -300,6 +300,25 @@ def test_an_item_that_fails_while_its_worker_is_told_to_stop_is_preempted_and_a_
     assert flow.store.status(finishes) == "done"
 
 
+def test_the_error_an_item_records_while_it_is_ended_gives_way_to_the_reason_it_was_ended(flow, monkeypatch):
+    """Ray answers the request to end with a SystemExit inside the fit, which the item records as its own error."""
+
+    def past_the_deadline(proc, folder, budget, **options):
+        while proc.poll() is None:
+            time.sleep(0.02)
+        return "hard_kill_timeout"
+
+    monkeypatch.setattr(launcher_module, "watch", past_the_deadline)
+    raises, finishes = flow.item(5), flow.item(fold=1)
+
+    assert _launch(flow, raises) == "failed"
+    failure = flow.store.record(raises).failure
+    assert (failure.exit_cause, failure.exception["raised_by"]) == ("hard_kill_timeout", "launcher")
+    assert "it was ended (hard_kill_timeout)" in failure.exception["message"]
+
+    assert _launch(flow, finishes) == "ok", "an item that finished before the request is kept"
+
+
 def test_the_upload_of_a_finished_item_is_tried_again_and_a_store_that_stays_away_ends_the_worker(flow, monkeypatch):
     monkeypatch.setattr(launcher_module, "COMMIT_WAIT_S", 0.01)
     item, lost = flow.item(), flow.item(fold=1)
