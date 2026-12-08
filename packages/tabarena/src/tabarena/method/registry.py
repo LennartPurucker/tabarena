@@ -165,6 +165,7 @@ def explain_item(item: Any) -> str:
     budget = item.budget
     predict = "no limit" if budget.predict_s is None else f"{budget.predict_s:,.0f} s"
     lines.append(f"  budget: fit {budget.fit_s:,.0f} s, predict {predict}, setup {budget.setup_s:,.0f} s")
+    lines.append(f"  machine tier: {item.machine}")
     try:
         spec = Task.open(item.task).spec
     except Exception as error:

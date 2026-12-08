@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import subprocess
 from types import SimpleNamespace
 
@@ -43,7 +44,23 @@ def test_a_plan_has_one_item_per_method_config_split_and_replicate(release):
     assert budgets["large"].fit_s == 3.0 * 1_000.0, "a system gets a multiple of the per-config budget"
     assert budgets["large"].predict_s == 1_000.0
     assert {item.task.name for item in batch.items if not item.preemptible} == {"large"}
+    assert {item.machine for item in batch.items} == {"default"}  # the policy names no size bound
     assert (batch.release, batch.lock_hash, batch.code_sha) == ("Toy@1", lock_hash(), code_sha())
+
+
+def test_a_task_above_the_size_bound_of_the_policy_is_planned_for_the_large_machine_tier(release):
+    small, large = release
+    assert (POLICY.cells(small.spec), POLICY.cells(large.spec)) == (60 * 3, 400 * 3)
+    sized = dataclasses.replace(POLICY, large_above_cells=1_000)
+
+    batch = plan("Toy@1", ["ToySystem", "WeightsToy"], policy=sized, configs=1)
+
+    # the tier is the task's: the same for every method, config and split
+    assert {(item.task.name, item.machine) for item in batch.items} == {("small", "default"), ("large", "large")}
+    assert all(type(item).from_dict(item.to_dict()) == item for item in batch.items)
+    assert dataclasses.replace(sized, large_above_cells=1_200).machine(large.spec) == "default"  # above, not at
+    old = {key: value for key, value in batch.items[0].to_dict().items() if key != "machine"}
+    assert type(batch.items[0]).from_dict(old).machine == "default"  # a batch planned before the tiers
 
 
 def test_a_study_override_is_stored_as_references_whatever_form_it_is_given_in(release):

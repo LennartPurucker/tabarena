@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 ARENAS = ("tabarena-v0.2",)
 """The arenas ``tabflow plan --arena`` knows."""
 
+MACHINE_TIERS = ("default", "large")
+"""The machine tiers of a plan: those of :data:`tabarena.run.budget.MACHINES`."""
 CERTIFY_TIERS = ("fast", "large", "contamination")
 """The tiers ``tabflow certify --tier`` offers: those of :data:`tabarena.certify.certificate.TIERS`."""
 
@@ -140,6 +142,9 @@ def _estimate(args: argparse.Namespace) -> int:
         if args.workers:
             line += f", {hours / args.workers:,.1f} hours with {args.workers:,} workers"
         print(line)
+    large = sum(found.hours(preemptible=kind, machine="large") for kind in (True, False))
+    if large:
+        print(f"{large:,.1f} of the hours at most are on the large machine tier, which has its own price.")
     if seconds is not None:
         measured, items = sum(line.measured for line in found.lines), sum(line.items for line in found.lines)
         print(f"{measured:,} of {items:,} items are measured; the others count with their limit.")
@@ -175,6 +180,7 @@ def _launch(args: argparse.Namespace) -> int:
         preemptible=not args.on_demand,
         methods=tuple(args.method or ()),
         datasets=tuple(args.dataset or ()),
+        machine=args.machine,
         stage_to=args.stage_to,
         instance_type=args.instance_type,
         accelerator=args.accelerator,
@@ -185,6 +191,10 @@ def _launch(args: argparse.Namespace) -> int:
     folder = args.folder or f"tabflow_launches/{launch.name}"
     for command in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(command))
+    wanted = [i for i in store.batch().items if not launch.methods or i.method in launch.methods]
+    for tier in sorted({item.machine for item in wanted} - {launch.machine}):
+        count = sum(item.machine == tier for item in wanted)
+        print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
     return 0
 
 
@@ -346,6 +356,7 @@ def _work(args: argparse.Namespace) -> int:
         methods=args.method or None,
         datasets=args.dataset or None,
         preemptible=preemptible,
+        machine=args.machine,
         max_attempts=args.max_attempts,
     )
     return work(
@@ -533,6 +544,13 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument(
+        "--machine",
+        choices=MACHINE_TIERS,
+        default="default",
+        help="the machine tier of the workers: they take the items planned for it. The large tier is for the "
+        "tasks above the size bound of the plan, on a machine with more memory (--memory-gb, --accelerator)",
+    )
     sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of a worker with --gpus")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
     sub.add_argument(
@@ -589,6 +607,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--method", action="append")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--preemptible", type=int, choices=(0, 1), help="only items planned for such machines")
+    sub.add_argument("--machine", choices=MACHINE_TIERS, help="only items planned for this machine tier")
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")

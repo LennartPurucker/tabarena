@@ -82,17 +82,26 @@ class Line:
     without measurements."""
     measured: int = 0
     """The items with a measurement."""
+    machine: str = "default"
+    """The machine tier of the items."""
 
 
 @dataclass(frozen=True)
 class Estimate:
-    """The machine hours of a batch, by method and by whether its machines may be preempted."""
+    """The machine hours of a batch, by method, by whether its machines may be preempted and by machine tier."""
 
     lines: tuple[Line, ...]
 
-    def hours(self, *, preemptible: bool, expected: bool = False) -> float:
-        """The machine hours on one kind of machine: the bound, or the expected ones where they are known."""
-        lines = [line for line in self.lines if line.preemptible == preemptible]
+    def hours(self, *, preemptible: bool, expected: bool = False, machine: str | None = None) -> float:
+        """The machine hours on one kind of machine: the bound, or the expected ones where they are known.
+
+        ``machine`` counts one machine tier; every tier when ``None``.
+        """
+        lines = [
+            line
+            for line in self.lines
+            if line.preemptible == preemptible and (machine is None or line.machine == machine)
+        ]
         return sum(line.expected_h if expected and line.expected_h is not None else line.limit_h for line in lines)
 
     def cost(self, prices: Mapping[bool, float], *, expected: bool = False) -> float:
@@ -108,12 +117,12 @@ class Estimate:
     def __str__(self) -> str:
         width = max([len(line.method) for line in self.lines] + [6])
         known = any(line.expected_h is not None for line in self.lines)
-        head = f"{'method':<{width}} {'machines':<11} {'items':>8} {'limit h':>12}"
+        head = f"{'method':<{width}} {'machines':<11} {'tier':<8} {'items':>8} {'limit h':>12}"
         rows = [head + (f" {'expected h':>12} {'measured':>9}" if known else "")]
         for line in self.lines:
             row = (
                 f"{line.method:<{width}} {'preemptible' if line.preemptible else 'on-demand':<11} "
-                f"{line.items:>8,} {line.limit_h:>12,.1f}"
+                f"{line.machine:<8} {line.items:>8,} {line.limit_h:>12,.1f}"
             )
             if known:
                 expected = "" if line.expected_h is None else f"{line.expected_h:,.1f}"
@@ -137,18 +146,18 @@ def estimate(
         methods: The methods to count; every method of the batch when empty.
 
     Returns:
-        One line per method and kind of machine, in the order of the batch.
+        One line per method, kind of machine and machine tier, in the order of the batch.
     """
     only = set(methods)
-    groups: dict[tuple[str, bool], list[tuple[float, float | None]]] = defaultdict(list)
+    groups: dict[tuple[str, bool, str], list[tuple[float, float | None]]] = defaultdict(list)
     for item in batch.items:
         if only and item.method not in only:
             continue
         limit = limit_s(item.budget)
         took = None if seconds is None else seconds.get((item.method, item.task.name))
-        groups[item.method, item.preemptible].append((limit, None if took is None else min(took, limit)))
+        groups[item.method, item.preemptible, item.machine].append((limit, None if took is None else min(took, limit)))
     lines = []
-    for (method, preemptible), found in groups.items():
+    for (method, preemptible, machine), found in groups.items():
         expected = None if seconds is None else sum(limit if took is None else took for limit, took in found) / 3600
         lines.append(
             Line(
@@ -158,6 +167,7 @@ def estimate(
                 limit_h=sum(limit for limit, _ in found) / 3600,
                 expected_h=expected,
                 measured=sum(took is not None for _, took in found),
+                machine=machine,
             )
         )
     return Estimate(tuple(lines))

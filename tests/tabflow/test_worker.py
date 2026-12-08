@@ -69,6 +69,15 @@ def test_a_queue_can_be_narrowed_to_methods_and_to_machines(flow):
     assert Queue(flow.store, batch, owner="w", datasets=["another_task"]).items == []
 
 
+def test_a_worker_of_a_machine_tier_takes_the_items_planned_for_it(flow):
+    usual, big = flow.item(), dataclasses.replace(flow.item(method="FlowToy"), machine="large")
+    batch = flow.batch(usual, big)
+
+    assert Queue(flow.store, batch, owner="w").items == [usual, big]  # a worker that names no tier
+    assert Queue(flow.store, batch, owner="w", machine="default").items == [usual]
+    assert Queue(flow.store, batch, owner="w", machine="large").items == [big]
+
+
 def test_a_stale_item_gets_its_failure_record_and_runs_again_as_the_next_attempt(flow):
     item, running = flow.item(), flow.item(fold=1)
     batch = flow.batch(item, running)

@@ -15,7 +15,7 @@ from typing import Any
 
 from data_foundry.task import TaskRef
 
-from tabarena.run.budget import Budget
+from tabarena.run.budget import DEFAULT_MACHINE, Budget
 
 BATCH_SCHEMA = 1
 STUDY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -60,6 +60,9 @@ class WorkItem:
     """The key of the certificate the method was planned under; empty for a method planned without one."""
     study_name: str = ""
     """The study the item belongs to; empty for an item of the board. A study's results are stored under its name."""
+    machine: str = DEFAULT_MACHINE
+    """The machine tier the item is planned for (:data:`tabarena.run.budget.MACHINES`): workers of that tier
+    take it. The tier follows from the size of the task, so every method runs a task on the same tier."""
 
     def __post_init__(self) -> None:
         """A study name can be a segment of a key."""

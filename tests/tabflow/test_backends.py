@@ -29,7 +29,8 @@ def test_every_backend_starts_the_same_worker_command():
     command = launch.worker_command("$RANK")
 
     assert command == (
-        "/venv/bin/python -P -m tabflow work --store 'gs://bucket/run 1' --preemptible 0 --mirror /mnt/mirror "
+        "/venv/bin/python -P -m tabflow work --store 'gs://bucket/run 1' --preemptible 0 --machine default "
+        "--mirror /mnt/mirror "
         "--stage-to /local/tasks --method LightGBM --method RealMLP --rank $RANK"
     )
     assert "--mirror" not in _launch(mirror=None).worker_command()

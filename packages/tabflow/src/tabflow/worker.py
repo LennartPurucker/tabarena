@@ -215,6 +215,7 @@ class Queue:
         methods: Only items of these methods.
         datasets: Only items of these datasets, for workers on a machine that only some tasks need.
         preemptible: Only items planned for such machines.
+        machine: Only items planned for this machine tier; every tier when ``None``.
         max_attempts: The attempts an item gets before it stays failed.
         job_state: Reads the state of a SLURM job from its worker id.
         restartable: Whether ``owner`` stays the same when a scheduler starts the worker's job again;
@@ -231,6 +232,7 @@ class Queue:
         methods: Sequence[str] | None = None,
         datasets: Sequence[str] | None = None,
         preemptible: bool | None = None,
+        machine: str | None = None,
         max_attempts: int = MAX_ATTEMPTS,
         job_state: Callable[[str], str | None] = slurm_job_state,
         restartable: bool | None = None,
@@ -246,6 +248,7 @@ class Queue:
             if (methods is None or item.method in methods)
             and (datasets is None or item.task.name in datasets)
             and (preemptible is None or item.preemptible == preemptible)
+            and (machine is None or item.machine == machine)
         ]
 
     @property

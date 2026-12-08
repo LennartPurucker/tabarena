@@ -231,7 +231,25 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     (path,) = (tmp_path / "launch").glob("*.yaml")
     task = yaml.safe_load(path.read_text())
     assert task["resources"]["accelerators"] == {"RTXPRO6000": 1}
-    assert "--dataset toy --rank" in task["run"]
+    assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
+
+
+def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow, tmp_path, capsys):
+    folder = flow.tmp / "run"
+    big = dataclasses.replace(flow.item(method="FlowToy"), machine="large")
+    RunStore.open(folder).save_batch(flow.batch(flow.item(), big))
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--gpus", "1", "--dry-run"]
+
+    assert main([*launched, "--folder", str(tmp_path / "usual")]) == 0
+    assert "1 items are planned for the large machine tier: this launch takes none" in capsys.readouterr().out
+    larger = ["--machine", "large", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "large")]
+    assert main([*launched, *larger]) == 0
+    assert "1 items are planned for the default machine tier" in capsys.readouterr().out
+    (path,) = (tmp_path / "large").glob("*.yaml")
+    task = yaml.safe_load(path.read_text())
+    assert task["resources"]["accelerators"] == {"RTXPRO6000": 1} and "--machine large" in task["run"]
+    queue = ["work", "--store", str(folder), "--machine", "large"]
+    assert parser().parse_args(queue).machine == "large" and parser().parse_args(queue[:3]).machine is None
 
 
 def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tmp_path, monkeypatch, capsys):
