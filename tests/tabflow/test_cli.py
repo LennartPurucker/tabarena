@@ -234,7 +234,7 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
 
 
-def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow, tmp_path, capsys):
+def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow, tmp_path, capsys, monkeypatch):
     folder = flow.tmp / "run"
     big = dataclasses.replace(flow.item(method="FlowToy"), machine="large")
     RunStore.open(folder).save_batch(flow.batch(flow.item(), big))
@@ -250,6 +250,13 @@ def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow
     assert task["resources"]["accelerators"] == {"RTXPRO6000": 1} and "--machine large" in task["run"]
     queue = ["work", "--store", str(folder), "--machine", "large"]
     assert parser().parse_args(queue).machine == "large" and parser().parse_args(queue[:3]).machine is None
+    elsewhere = [*launched, "--dataset", "another", "--folder", str(tmp_path / "narrow")]
+    assert main(elsewhere) == 0 and "machine tier" not in capsys.readouterr().out  # no item of the dataset waits
+
+    seen = []
+    monkeypatch.setattr("tabflow.worker.work", lambda queue, *args, **kwargs: seen.append(queue) or 0)
+    assert main(queue) == 0 and main(queue[:3]) == 0
+    assert [[item.method for item in q.items] for q in seen] == [["FlowToy"], ["ForkToy", "FlowToy"]]
 
 
 def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tmp_path, monkeypatch, capsys):

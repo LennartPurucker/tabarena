@@ -7,6 +7,7 @@ machines/<id>.json            CPU model, micro-benchmark: written once per VM or
 items/<method>/<item key>/
     heartbeat.json            the claim, then the phase and progress while the item runs
     test.parquet  fit.parquet  children.parquet  info.json
+    failed                    written before the record of a failed attempt: its files are no result
     record.json               written last: its presence is the commit
     rerun.json                next to the record of a failed attempt: the item runs once more, and why
 ```
@@ -35,6 +36,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
 BATCH_FILE, ITEMS, LAUNCHES, MACHINES = "batch.json", "items", "launches", "machines"
+FAILED_FILE = "failed"
+"""Written before the record of a failed attempt. A scan takes an attempt with a record and test predictions for
+done without reading the record, and an attempt can fail after it wrote its test predictions."""
 RERUN_FILE = "rerun.json"
 """Next to the record of a failed attempt: a person asked for one more attempt of the item."""
 LOG_FILE = "log.txt"
@@ -166,10 +170,12 @@ class RunStore:
         for path in sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")):
             if path.name not in (RECORD_FILE, HEARTBEAT_FILE):
                 self.storage.put(path, self.key(item, path.name))
-        if record.status != "ok" and log is not None and log.is_file():
-            with log.open("rb") as file:
-                file.seek(max(0, log.stat().st_size - LOG_BYTES))
-                self.storage.write(self.key(item, LOG_FILE), file.read())
+        if record.status != "ok":
+            self.storage.write(self.key(item, FAILED_FILE), b"")
+            if log is not None and log.is_file():
+                with log.open("rb") as file:
+                    file.seek(max(0, log.stat().st_size - LOG_BYTES))
+                    self.storage.write(self.key(item, LOG_FILE), file.read())
         self.storage.put(folder / RECORD_FILE, self.key(item, RECORD_FILE))
         return record.status
 
@@ -190,6 +196,8 @@ class RunStore:
             folder = Path(tmp) / item.method / item.key
             self.storage.get(self.key(item, HEARTBEAT_FILE), folder / HEARTBEAT_FILE)
             record_failure(item, cause, -1, message, store=tmp)
+            # the attempt may have uploaded its test predictions before its machine went away
+            self.storage.write(self.key(item, FAILED_FILE), b"")
             self.storage.create(self.key(item, RECORD_FILE), (folder / RECORD_FILE).read_bytes())
 
     def ask_rerun(self, item: WorkItem, reason: str, *, by: str) -> bool:
@@ -200,7 +208,7 @@ class RunStore:
 
         Args:
             item: The failed attempt.
-            reason: What changed since the attempt: the fix, or the machine the next attempt runs on.
+            reason: What ended the attempt from outside the method, so that one more attempt is worth it.
             by: Who asked.
 
         Returns:
@@ -245,7 +253,7 @@ class RunStore:
             return ItemState(planned, "missing", since=since)
         item = planned if attempt == planned.attempt else WorkItem.from_dict({**planned.to_dict(), "attempt": attempt})
         names = files[item.key]
-        if RECORD_FILE in names and TEST_FILE in names:
+        if RECORD_FILE in names and TEST_FILE in names and FAILED_FILE not in names:
             return ItemState(item, "done", since=since)
         if RECORD_FILE in names:
             record = self.record(item)

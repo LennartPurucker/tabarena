@@ -23,8 +23,8 @@ fix, never something to sign off:
 
 * a crash outside the method (the machine, Ray, a network read): ``tabflow rerun --store <run> --cause exception
   --reason ... --by ...`` asks for one more attempt, and ``tabflow launch`` starts workers for it;
-* a fit that needs a larger machine: the same, with workers of that machine (``--accelerator``, ``--memory-gb``,
-  ``--dataset``);
+* a fit that does not fit its machine: the method fits less (fewer rows, folds in sequence, a smaller batch) or
+  the study changes. No item gets a larger machine than the other items of its task;
 * a bug in the method or the run path: fix it, close the entries of ``tabflow triage`` as ``fixed_in_version_N``,
   plan the reruns into a new run store (``tabflow triage --rerun-store``), and pass both stores as ``--run``;
 * a limit of the study that a method of the roster cannot meet: change the study.
@@ -185,21 +185,27 @@ def _unfinished(runs: list[Path], method: str) -> list[str]:
     def slot(item) -> tuple:
         return (item.dataset, item.repeat, item.fold, item.config)
 
-    planned = set()
+    planned: dict[tuple, int] = {}  # per slot, the latest attempt a batch planned: the one a rerun asks for
     for run in runs:
         for item in WorkBatch.load(run / "batch.json").items:
             if item.method == method:
-                planned.add((item.task.name, item.repeat, item.fold, item.config))
+                at = (item.task.name, item.repeat, item.fold, item.config)
+                planned[at] = max(planned.get(at, 0), item.attempt)
     last: dict[tuple, object] = {}
-    for found in find_items([run / "items" for run in runs if (run / "items" / method).is_dir()], method, STUDY):
+    folders = [run / "items" for run in runs if any((run / "items" / method).rglob("record.json"))]
+    for found in find_items(folders, method, STUDY) if folders else ():
         record = found.record
         if slot(record.item) not in last or record.item.attempt > last[slot(record.item)].item.attempt:
             last[slot(record.item)] = record
     lines = []
-    for at in sorted(planned):
+    for at, attempt in sorted(planned.items()):
         record = last.get(at)
         if record is None:
             lines.append(f"{method} {at[0]} r{at[1]}_f{at[2]} c{at[3]}: no record")
+        elif record.item.attempt < attempt:
+            lines.append(
+                f"{method} {at[0]} r{at[1]}_f{at[2]} c{at[3]}: attempt a{attempt} is planned and has no record"
+            )
         elif record.status != "ok":
             failure = record.failure
             cause = "failed" if failure is None else f"{failure.exit_cause} in {failure.stage}"
@@ -246,8 +252,8 @@ def _evaluate(args: argparse.Namespace) -> int:
         if not args.allow_failures:
             print(
                 "A smoke run passes when every item finished. Fix what failed and run it again: `tabflow rerun` "
-                "for a crash outside the method or for a larger machine, `tabflow triage --rerun-store` after a "
-                "fix in the code. --allow-failures writes a board of what is there.",
+                "for a crash outside the method, `tabflow triage --rerun-store` after a fix in the code. "
+                "--allow-failures writes a board of what is there.",
                 file=sys.stderr,
             )
             return 1

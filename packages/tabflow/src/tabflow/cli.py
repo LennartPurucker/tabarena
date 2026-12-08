@@ -8,9 +8,14 @@ tabflow features --store RUN --mirror MIRROR --publish ORG/NAME
 tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
-tabflow rerun    --store RUN --cause oom_gpu --reason "a card with 48 GB" --by NAME
-tabflow triage   --store RUN --worklists triage/
+tabflow rerun    --store RUN --cause infra --reason "the bucket could not be reached for an hour" --by NAME
+tabflow triage   --store RUN --worklists triage/ --rerun-store RERUN
 ```
+
+A failed item runs again in one of two ways. ``rerun`` asks for one more attempt in the same run and the same
+environment, for a crash that came from outside the method. After a fix in the code the environment is another
+one, so ``triage --rerun-store`` plans the items into a new run store. Neither gives an item another machine
+than its task was planned for: the machine tier follows from the size of the task (``launch --machine``).
 """
 
 from __future__ import annotations
@@ -191,7 +196,12 @@ def _launch(args: argparse.Namespace) -> int:
     folder = args.folder or f"tabflow_launches/{launch.name}"
     for command in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(command))
-    wanted = [i for i in store.batch().items if not launch.methods or i.method in launch.methods]
+    wanted = [
+        item
+        for item in store.batch().items
+        if (not launch.methods or item.method in launch.methods)
+        and (not launch.datasets or item.task.name in launch.datasets)
+    ]
     for tier in sorted({item.machine for item in wanted} - {launch.machine}):
         count = sum(item.machine == tier for item in wanted)
         print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
@@ -387,7 +397,7 @@ def _rerun_failed(args: argparse.Namespace) -> int:
     }
     found = [
         failure
-        for failure in failures(store)
+        for failure in failures(store, max_attempts=args.max_attempts)
         if all(not getattr(args, name) or read(failure) in getattr(args, name) for name, read in wanted.items())
     ]
     for failure in found:
@@ -422,7 +432,8 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
     from tabflow.triage import rerun_batch
 
     planned = store.batch()
-    rerun = rerun_batch(store, args.worklists, planned)
+    earlier = [RunStore.open(url) for url in args.earlier_rerun or ()]
+    rerun = rerun_batch(store, args.worklists, planned, earlier=earlier)
     gated = sorted({item.method for item in rerun.items if item.certificate})
     if not gated:
         return rerun
@@ -437,7 +448,7 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
         print("Certify the fixed versions, or pass --uncertified REASON.", file=sys.stderr)
         return None
     reasons = {method: f"{args.uncertified} ({why})" for method, why in without.items()}
-    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons)
+    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, earlier=earlier)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -620,19 +631,29 @@ def parser() -> argparse.ArgumentParser:
     sub = command(
         "rerun",
         _rerun_failed,
-        "Ask for one more attempt of items that failed for good, after a fix or for a machine that fits them.",
+        "Ask for one more attempt of items that failed for good, in the same run and environment: for a crash "
+        "that came from outside the method. After a fix in the code, plan a rerun with `triage --rerun-store`.",
     )
-    sub.add_argument("--reason", required=True, help="what changed since the failed attempt; kept next to it")
+    sub.add_argument("--reason", required=True, help="what ended the attempt from outside; kept next to it")
     sub.add_argument("--by", required=True, help="who asks")
     sub.add_argument("--method", action="append", help="only items of this method; repeat for more")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--cause", action="append", help="only items with this exit cause; repeat for more")
     sub.add_argument("--signature", action="append", help="only items with this failure signature; repeat for more")
+    sub.add_argument(
+        "--max-attempts", type=int, default=3, help="the attempts the workers of the run give an item by themselves"
+    )
     sub.add_argument("--dry-run", action="store_true", help="print the items and ask for nothing")
 
     sub = command("triage", _triage, "Group the failures by signature into worklists; exit 1 while one is open.")
     sub.add_argument("--worklists", required=True, help="the folder of the worklists")
     sub.add_argument("--rerun-store", help="plan the reruns the worklists decide into this new run store")
+    sub.add_argument(
+        "--earlier-rerun",
+        action="append",
+        help="with --rerun-store: the run store of a rerun planned from this run before, whose attempts are taken; "
+        "repeat for more",
+    )
     sub.add_argument("--uncertified", help="the reason to rerun methods without a certificate of the fixed version")
     return top
 

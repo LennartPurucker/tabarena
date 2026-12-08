@@ -6,6 +6,7 @@ import yaml
 from tabflow.triage import failures, is_decided, read_worklist, rerun_batch, triage, untriaged
 
 from tabarena.run import code_sha, lock_hash, record_failure, run_item
+from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 
 
@@ -83,6 +84,11 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     assert sorted(item.key for item in rerun.items) == sorted(i.retry().key for i in batch.items if i.config == 5)
     assert {item.attempt for item in rerun.items} == {1}, "the attempt after the failed one, so both pack together"
     assert (rerun.lock_hash, rerun.code_sha, rerun.release) == (lock_hash(), code_sha(), batch.release)
+    # a second rerun planned from the same run takes the attempts after those the first one planned
+    first = RunStore.open(flow.tmp / "rerun-1")
+    first.save_batch(rerun)
+    second = rerun_batch(flow.store, worklists, batch, earlier=[first])
+    assert {item.attempt for item in second.items} == {2} and len(second.items) == len(rerun.items)
 
     entries = read_worklist(worklists, "ForkToy", "0")
     entries[0]["rerun"] = "all"
