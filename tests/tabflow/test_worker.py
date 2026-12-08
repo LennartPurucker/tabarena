@@ -65,6 +65,17 @@ def test_a_queue_can_be_narrowed_to_methods_and_to_machines(flow):
     assert [item.method for item in Queue(flow.store, batch, owner="w", methods=["FlowToy"])] == ["FlowToy"]
     assert Queue(flow.store, batch, owner="w", preemptible=False).items == [long]
     assert Queue(flow.store, batch, owner="w", preemptible=True).items == [cheap]
+    assert Queue(flow.store, batch, owner="w", datasets=[cheap.task.name]).items == [cheap, long]
+    assert Queue(flow.store, batch, owner="w", datasets=["another_task"]).items == []
+
+
+def test_a_worker_of_a_machine_tier_takes_the_items_planned_for_it(flow):
+    usual, big = flow.item(), dataclasses.replace(flow.item(method="FlowToy"), machine="large")
+    batch = flow.batch(usual, big)
+
+    assert Queue(flow.store, batch, owner="w").items == [usual, big]  # a worker that names no tier
+    assert Queue(flow.store, batch, owner="w", machine="default").items == [usual]
+    assert Queue(flow.store, batch, owner="w", machine="large").items == [big]
 
 
 def test_a_stale_item_gets_its_failure_record_and_runs_again_as_the_next_attempt(flow):
@@ -212,6 +223,43 @@ def test_only_failures_the_method_had_no_part_in_run_again_and_not_forever(flow)
     assert dict(result.counts["ForkToy"]) == {"done": 1, "failed": 2}
     assert dict(result.causes["ForkToy"]) == {"exception": 1, "infra": 1}
     assert result.left == 0.0
+
+
+def test_a_failure_someone_asked_to_run_again_runs_once_more_whatever_its_cause(flow):
+    killed, raised, lost = flow.item(), flow.item(5), flow.item(fold=1)
+    batch = flow.batch(killed, raised, lost)
+    _failed(flow, killed, "oom_gpu")
+    _failed(flow, raised, "exception")
+    for attempt in (lost, lost.retry(), lost.retry().retry()):
+        _failed(flow, attempt, "infra")
+    assert dict(progress(flow.store, batch).counts["ForkToy"]) == {"failed": 3}
+
+    for item in (killed, raised, lost.retry().retry()):
+        assert flow.store.ask_rerun(item, "a larger machine", by="maintainer")
+    assert dict(progress(flow.store, batch).counts["ForkToy"]) == {"retry": 3}
+    assert _work(flow, Queue(flow.store, batch, owner="here")) == 0
+
+    assert flow.store.record(killed.retry()).status == "ok"
+    assert flow.store.record(lost.retry().retry().retry()).status == "ok", "asked for, so a fourth attempt"
+    assert flow.store.record(raised.retry()).failure.exit_cause == "exception", "the toy raises again"
+    assert flow.store.status(raised.retry().retry()) == "missing", "one more attempt was asked for, and no third"
+    result = progress(flow.store, batch)
+    assert dict(result.counts["ForkToy"]) == {"done": 2, "failed": 1}
+
+
+def test_the_attempts_an_item_gets_by_itself_count_from_the_attempt_it_was_planned_as(flow):
+    planned = flow.item().retry().retry().retry()  # a rerun of a run plans the attempt after the last one
+    batch = flow.batch(planned)
+    _failed(flow, planned, "preempted")
+
+    assert dict(progress(flow.store, batch).counts["ForkToy"]) == {"retry": 1}, "the first attempt of this run"
+    _failed(flow, planned.retry(), "preempted")
+    _failed(flow, planned.retry().retry(), "preempted")
+    assert dict(progress(flow.store, batch).counts["ForkToy"]) == {"failed": 1}, "three attempts and no fourth"
+
+    flow.store.ask_rerun(planned.retry().retry(), "the zone had no capacity", by="maintainer")
+    _failed(flow, planned.retry().retry().retry(), "preempted")
+    assert dict(progress(flow.store, batch).counts["ForkToy"]) == {"retry": 1}, "counted again from the asked attempt"
 
 
 def test_an_item_whose_task_cannot_be_staged_is_an_infra_failure_and_is_retried(flow):

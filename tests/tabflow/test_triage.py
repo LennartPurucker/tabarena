@@ -6,6 +6,7 @@ import yaml
 from tabflow.triage import failures, is_decided, read_worklist, rerun_batch, triage, untriaged
 
 from tabarena.run import code_sha, lock_hash, record_failure, run_item
+from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 
 
@@ -80,8 +81,14 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     assert [f.item.key for f in untriaged(flow.store, worklists, batch)] == [killed.key]
 
     rerun = rerun_batch(flow.store, worklists, batch)
-    assert sorted(item.key for item in rerun.items) == sorted(i.key for i in batch.items if i.config == 5)
+    assert sorted(item.key for item in rerun.items) == sorted(i.retry().key for i in batch.items if i.config == 5)
+    assert {item.attempt for item in rerun.items} == {1}, "the attempt after the failed one, so both pack together"
     assert (rerun.lock_hash, rerun.code_sha, rerun.release) == (lock_hash(), code_sha(), batch.release)
+    # a second rerun planned from the same run takes the attempts after those the first one planned
+    first = RunStore.open(flow.tmp / "rerun-1")
+    first.save_batch(rerun)
+    second = rerun_batch(flow.store, worklists, batch, earlier=[first])
+    assert {item.attempt for item in second.items} == {2} and len(second.items) == len(rerun.items)
 
     entries = read_worklist(worklists, "ForkToy", "0")
     entries[0]["rerun"] = "all"
@@ -122,8 +129,21 @@ def test_a_rerun_states_the_certificates_of_the_fixed_versions_or_the_reason_it_
     assert {item.certificate for item in rerun_batch(flow.store, worklists, batch).items} == {""}
     fixed = rerun_batch(flow.store, worklists, batch, certificates={"ForkToy": "0123456789abcdef"})
     assert {item.certificate for item in fixed.items} == {"0123456789abcdef"}
-    assert sorted(item.key for item in fixed.items) == sorted(i.key for i in batch.items if i.config == 5)
+    assert sorted(item.key for item in fixed.items) == sorted(i.retry().key for i in batch.items if i.config == 5)
 
     reason = {"ForkToy": "a study (it has no certificate)"}
     without = rerun_batch(flow.store, worklists, batch, certificates={}, uncertified=reason)
     assert ({item.certificate for item in without.items}, without.uncertified) == ({""}, reason)
+
+
+def test_a_rerun_someone_asked_for_is_no_failure_until_its_attempt_ended(flow):
+    batch, raised, killed = _run(flow)
+
+    assert flow.store.ask_rerun(killed, "a machine with more memory", by="maintainer")
+    assert not flow.store.ask_rerun(killed, "once more", by="maintainer"), "an attempt is asked to run again once"
+
+    assert killed.key not in {f.item.key for f in failures(flow.store, batch)}
+    asked = flow.store.read_json(flow.store.key(killed, "rerun.json"))
+    assert (asked["reason"], asked["by"]) == ("a machine with more memory", "maintainer")
+    _commit(flow, killed.retry(), "hard_kill_timeout")
+    assert killed.retry().key in {f.item.key for f in failures(flow.store, batch)}, "the next attempt failed for good"

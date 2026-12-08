@@ -21,7 +21,7 @@ import numpy as np
 from data_foundry.task import Predictions, RowScorer
 
 from tabarena.method import FitContext, build, method_entry, settings_of
-from tabarena.pipeline import check_validation
+from tabarena.pipeline import check_validation, hold_to_range
 from tabarena.pipeline.element import ref_of
 from tabarena.run import Budget, RunEnv, RunRecord, Seeds, WorkItem, read_arrays, read_record, run_item
 
@@ -350,7 +350,7 @@ class Probe:
         seen = train
         if scorer_log is not None:  # the method's calls are counted; the post-processing below scores uncounted
             seen = dataclasses.replace(train, scorer=CountingScorer.around(train.scorer, scorer_log))
-        fitted = method.fit(seen, ctx=ctx)
+        fitted = hold_to_range(method.fit(seen, ctx=ctx), train)
         check_validation(fitted.validation, train)
         post = pipe.fit_post(fitted.validation, train, seed=drawn.data)
         fitted.prepare_predict()

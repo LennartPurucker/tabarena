@@ -4,7 +4,8 @@ A study is a plan with other settings of a method, another budget policy or othe
 under its name (:func:`tabarena.store.layout.study_arena`) and are in no leaderboard. The functions here put the
 entries of a study next to the board entries of the same methods. :data:`STUDY_PLANS` are the studies the arena
 names: what each changes and the tasks it runs on, so a plan needs the name alone. One of them, ``smoke``, is the
-end-to-end check of the benchmark itself: every task of a release under a short budget.
+end-to-end check of the benchmark itself: every task of a release on a small sample of its train rows and under a
+short budget, so that every item of every method finishes.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
-from tabarena.pipeline import DefaultValidation
+from tabarena.pipeline import DefaultValidation, StratifiedSubsample
 from tabarena.run import BudgetPolicy
 
 if TYPE_CHECKING:
@@ -27,6 +28,8 @@ if TYPE_CHECKING:
     from tabarena.contexts.tabarena_v0pt2.subsets import Subset
     from tabarena.store import ResultStore
 
+SMOKE_ROWS = 10_000
+"""The train rows of an item of the ``smoke`` study, at most."""
 STUDY_COLUMNS = (*COLUMNS, "study", "seed_replicate")
 """The columns of :func:`study_entries`: the entry columns, the study (empty on the board), the seed replicate."""
 ENTRY = ["method", "base_method", "dataset"]
@@ -94,9 +97,9 @@ STUDY_PLANS: dict[str, StudyPlan] = {
         StudyPlan(
             "smoke",
             "Does every stage run end to end on every task of the release, from the plan to a leaderboard?",
-            {"validation": DefaultValidation(folds=3)},
+            {"validation": DefaultValidation(folds=3), "sampler": StratifiedSubsample(max_rows=SMOKE_ROWS)},
             _every_task,
-            budget=BudgetPolicy(a=0.0, b=1.0, fit_min_s=900.0, fit_max_s=900.0, system_multiple=2.0),
+            budget=BudgetPolicy(a=0.0, b=1.0, fit_min_s=900.0, fit_max_s=900.0, predict=1_800.0, system_multiple=2.0),
             subset="pilot",
             configs=1,
         ),
@@ -104,9 +107,14 @@ STUDY_PLANS: dict[str, StudyPlan] = {
 }
 """The three ablations of the default validation on temporal tasks, each read against the board with
 :func:`against_board`, and ``smoke``, the check of the run path: the first split of every task, the default
-config, three inner folds, 15 minutes for a fit and for a prediction, and 30 minutes for the fit of a system.
-:meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a study as a leaderboard of
-its own."""
+config, at most :data:`SMOKE_ROWS` train rows, three inner folds, 15 minutes for a fit and 30 minutes for the
+fit of a system and for a prediction. The sample is drawn with the seed every method shares on a split, so
+every method of a smoke run fits the same rows, and a method's own sampler is replaced. The test side is the
+task's own, which is why a prediction gets the longer limit: a model that predicts from its train rows in
+context needs minutes for the half a million test rows of the largest tasks. The limits are set so that no
+item of a registry method fails; a smoke run with a failed item has found something to fix, in the method, the
+run path or the study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
+study as a leaderboard of its own."""
 
 
 def study_entries(

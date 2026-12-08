@@ -29,10 +29,11 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from tabarena.run import WorkBatch, WorkItem, code_sha, lock_hash
-from tabflow.worker import MAX_ATTEMPTS, RETRIED
+from tabflow.store import base_key
+from tabflow.worker import MAX_ATTEMPTS, runs_again
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from tabarena.run import RunRecord
     from tabflow.store import RunStore
@@ -77,7 +78,7 @@ def failures(store: RunStore, batch: WorkBatch | None = None, *, max_attempts: i
     """The planned items of a run that failed for good, with their records."""
     found = []
     for state in store.scan((batch or store.batch()).items):
-        if state.status != "failed" or (state.cause in RETRIED and state.item.attempt + 1 < max_attempts):
+        if state.status != "failed" or runs_again(state, max_attempts):
             continue
         record = store.record(state.item)
         if record is not None and record.failure is not None:
@@ -168,16 +169,22 @@ def rerun_batch(
     *,
     certificates: Mapping[str, str] | None = None,
     uncertified: Mapping[str, str] | None = None,
+    earlier: Iterable[RunStore] = (),
 ) -> WorkBatch:
     """The items to run again after fixes, as the worklists decide: a new batch for this environment.
 
     An entry with ``rerun: all`` reruns every item of its method, ``affected`` the items with its signature,
-    and ``none`` nothing. Only entries with a ``fixed_in_version_N`` status count.
+    and ``none`` nothing. Only entries with a ``fixed_in_version_N`` status count. Every item is planned as the
+    attempt after its latest one in ``store`` and in the ``earlier`` reruns of that run, so the item folders of
+    the run and of its reruns pack into one upload (``tabarena.store pack --items <run> --items <rerun>``), in
+    which the last attempt governs.
 
     Args:
         store: The run whose failures were triaged.
         folder: The folder of the worklists.
         batch: The batch of the run; read from the store when ``None``.
+        earlier: The run stores of the reruns that were planned from ``store`` before. An attempt one of them
+            planned is taken, whether it ran or not: two stores with the same attempt of an item do not pack.
         certificates: Per method, the key of the certificate of its fixed version. Given, every item states the
             key of its method, or none. ``None`` keeps the keys the items were planned with.
         uncertified: Per method that reruns without a certificate that holds, the reason; kept in the batch.
@@ -191,8 +198,19 @@ def rerun_batch(
         if entry.get("rerun") == "all":
             methods.add(failure.item.method)
         elif entry.get("rerun") == "affected":
-            keys.add((failure.item.method, WorkItem.from_dict({**failure.item.to_dict(), "attempt": 0}).key))
-    items = [item for item in batch.items if item.method in methods or (item.method, item.key) in keys]
+            keys.add((failure.item.method, base_key(failure.item)))
+    taken: dict[tuple[str, str], int] = {}
+    for other in earlier:
+        for state in other.scan(other.batch().items):
+            at = (state.item.method, base_key(state.item))
+            taken[at] = max(taken.get(at, -1), state.item.attempt)
+    items = []
+    for state in store.scan(batch.items):
+        at = (state.item.method, base_key(state.item))
+        if at[0] not in methods and at not in keys:
+            continue
+        item = state.item.retry() if state.status != "missing" else state.item
+        items.append(dataclasses.replace(item, attempt=max(item.attempt, taken.get(at, -1) + 1)))
     if certificates is not None:
         items = [dataclasses.replace(item, certificate=certificates.get(item.method, "")) for item in items]
     return WorkBatch(

@@ -10,6 +10,8 @@ from typing import ClassVar
 
 import numpy as np
 import pandas as pd
+from data_foundry.metrics import METRICS
+from data_foundry.schema import MetricSpec
 from data_foundry.task import Predictions, Task, TestData, TrainData
 from sklearn.linear_model import LogisticRegression, Ridge
 
@@ -40,6 +42,22 @@ def toy_frame(n: int = 240, *, problem: str = "binary", seed: int = 0) -> pd.Dat
     return pd.DataFrame({"a": a, "b": b, "c": rng.integers(0, 4, size=n).astype(float), "y": y})
 
 
+def shipped_as_log(name: str) -> MetricSpec:
+    """The spec of a regression metric on a target that ships as its logarithm."""
+    registered = METRICS[name]
+    return MetricSpec(
+        name=name,
+        kind=registered.kind,
+        prediction="value",
+        greater_is_better=registered.greater_is_better,
+        origin="context",
+        params={},
+        inputs={},
+        reason="A toy price.",
+        target_transform="log",
+    )
+
+
 def toy_task(
     tmp: Path, *, n: int = 240, problem: str = "binary", metric: str | None = None, folds: int = 3, **options
 ) -> Task:
@@ -67,6 +85,7 @@ class ToyFitted:
     validation: Validation | None
     fit_report: FitReport = field(default_factory=FitReport)
     prepared: bool = False
+    wild: int = 0
 
     def prepare_predict(self) -> None:
         self.prepared = True
@@ -74,6 +93,8 @@ class ToyFitted:
     def predict(self, test: TestData) -> Predictions:
         assert self.prepared, "predict before prepare_predict"
         outs = [_predict(model, test.X, self.info) for model in self.models]
+        for out in outs:
+            out[: self.wild] = WILD
         kind = "value" if self.info.problem_type == "regression" else "proba"
         self.fit_report.children_test = tuple(Predictions(o, kind=kind, index=test.X.index) for o in outs)
         return Predictions(np.mean(outs, axis=0).astype(np.float32), kind=kind, index=test.X.index)
@@ -83,6 +104,10 @@ class ToyFitted:
 
     def report(self) -> FitReport:
         return self.fit_report
+
+
+WILD = 1e6
+"""What the toy system predicts for its first ``wild`` rows: far outside any toy target."""
 
 
 def _model(info, seed: int):
@@ -128,6 +153,8 @@ class ToySystem(SystemMethod):
             model = _model(info, ctx.seeds.model + k).fit(train.X.iloc[fold.fit], train.y.iloc[fold.fit])
             values[k // splits.n_folds][fold.validate] = _predict(model, train.X.iloc[fold.validate], info)
             models.append(model)
+        wild = int(self.hyperparameters.get("wild", 0))
+        values[:, :wild] = WILD
         layers = [
             Predictions(values[r][fold_of[r] >= 0], kind=kind, index=train.X.index[fold_of[r] >= 0])
             for r in range(splits.repeats)
@@ -141,9 +168,8 @@ class ToySystem(SystemMethod):
             child_seeds=[ctx.seeds.model + k for k in range(len(models))],
             memory_estimate_gb=self.hyperparameters.get("estimate_gb"),
         )
-        return ToyFitted(
-            models, info, Validation(oof=tuple(layers), fold_of=fold_of, kind="kfold", dropped=splits.dropped), report
-        )
+        validation = Validation(oof=tuple(layers), fold_of=fold_of, kind="kfold", dropped=splits.dropped)
+        return ToyFitted(models, info, validation, report, wild=wild)
 
 
 TOY_WEIGHTS = HubWeights("toy/net", "c" * 40)

@@ -82,7 +82,8 @@ class MethodSettings(ModelSpec):
     cheap_hyperparameters: dict | None = None
     """Hyperparameters for the warm-up fit and the smoke fit."""
     version: str = ""
-    """The method version the settings are frozen with."""
+    """The method version the settings are frozen with. A class that leaves it empty has the version its history
+    ends with (:mod:`tabarena.method.history`); one that states it has to agree with the history."""
     fork_certified: bool = False
     """Whether a worker may fork the item's process after its imports, with no fresh interpreter per item."""
     weights: tuple[HubWeights, ...] = ()

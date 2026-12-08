@@ -1,4 +1,4 @@
-"""Time budgets: a property of the task, the same for every method."""
+"""Time budgets and the machine tier: properties of the task, the same for every method."""
 
 from __future__ import annotations
 
@@ -12,6 +12,10 @@ HARD_FACTOR = 1.1
 """A deadline is this multiple of its limit, plus the grace."""
 GRACE_S = 120.0
 """Seconds a phase may run over ``HARD_FACTOR`` times its limit before it counts as a time-out."""
+DEFAULT_MACHINE, LARGE_MACHINE = "default", "large"
+MACHINES = (DEFAULT_MACHINE, LARGE_MACHINE)
+"""The machine tiers of a plan: the machine of the track, and the larger one for the tasks above a size bound.
+A launch decides what the larger machine is (more memory, a GPU with more memory)."""
 
 
 @dataclass(frozen=True)
@@ -54,13 +58,23 @@ class BudgetPolicy:
     system_multiple: float = 4.0
     """A system's fit budget, in per-config budgets."""
     part_caps: dict[str, float] | None = None
+    large_above_cells: float | None = None
+    """A task with more cells is planned for the ``large`` machine tier; ``None`` plans every task for the
+    default one."""
+
+    @staticmethod
+    def cells(spec: TaskSpec) -> int:
+        """The size of a task: the train rows of its largest outer split, after the row budget, times the features."""
+        return max(facts.n_train for facts in spec.split_facts) * len(spec.info.features)
+
+    def machine(self, spec: TaskSpec) -> str:
+        """The machine tier of every item on the task of ``spec``: a rule of the task's size, for every method."""
+        large = self.large_above_cells is not None and self.cells(spec) > self.large_above_cells
+        return LARGE_MACHINE if large else DEFAULT_MACHINE
 
     def budget(self, spec: TaskSpec, *, system: bool = False) -> Budget:
-        """The budget of every item on the task of ``spec``.
-
-        The cells are the train rows of the largest outer split, after the row budget, times the features.
-        """
-        cells = max(facts.n_train for facts in spec.split_facts) * len(spec.info.features)
+        """The budget of every item on the task of ``spec``, from its :meth:`cells`."""
+        cells = self.cells(spec)
         fit_s = min(max(self.a * cells**self.b, self.fit_min_s), self.fit_max_s)
         predict_s = fit_s if self.predict == "fit" else self.predict
         if system:

@@ -31,12 +31,13 @@ from tabarena.pipeline import (
     NoValidation,
     Refit,
     check_validation,
+    hold_to_range,
 )
 from tabarena.run import read_arrays, run_item
 from tabarena.run.machine import ENV_CPUS, ENV_GPUS
 from tabarena.utils.ray_utils import DISABLE_RAY_WARMUP_ENV
 from tests.tabarena.method.helpers import LimitedSpyModel, RefitsInItsBag, SpyModel, TargetMean, fit_method, logs
-from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
+from tests.tabarena.run.helpers import shipped_as_log, toy_env, toy_frame, toy_item, toy_task
 
 
 def _rows(train, positions) -> list[int]:
@@ -626,3 +627,27 @@ def test_run_item_with_lightgbm(tmp_path, problem):
     assert np.allclose(arrays.pred_test.values, mean, atol=1e-6)
     assert arrays.validation.fold_of.shape == (1, 600)
     assert isinstance(arrays.fit_rows, pd.Index)
+
+
+class _WildSpy(SpyModel):
+    """A spy whose prediction for the first row of every call is far outside the targets."""
+
+    ag_key = "WILDSPY"
+    ag_name = "WildSpy"
+
+    def _predict_proba(self, X, **kwargs):
+        out = np.asarray(super()._predict_proba(X, **kwargs), dtype=np.float64).copy()
+        out[0] = 1e6
+        return out
+
+
+def test_a_wild_validation_prediction_is_scored_inside_the_fit_as_the_run_stores_it(tmp_path):
+    frame = toy_frame(300, problem="regression")
+    task = toy_task(tmp_path, frame=frame, problem="regression", metric=shipped_as_log("rmse"))
+    # the fit scores each child's validation rows with the task scorer: unheld, the exponential of 1e6 fails it
+    _, train, _, _, fitted = fit_method(_WildSpy, task, {"log": str(tmp_path / "log")})
+    assert max(float(np.max(layer.values)) for layer in fitted.validation.oof) == 1e6
+    held = hold_to_range(fitted, train)
+    check_validation(held.validation, train)
+    assert held.bounds_report["validation"] > 0
+    assert all(np.isfinite(error) for error in held.report().child_val_errors)

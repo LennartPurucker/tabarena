@@ -116,6 +116,7 @@ def plan(
             spec = specs[name]
             budget = policy.budget(spec, system=system)
             preemptible = on_demand_above_s is None or budget.fit_s <= on_demand_above_s
+            machine = policy.machine(spec)
             pairs = [(f.repeat, f.fold) for f in spec.split_facts] if splits is None else list(splits(spec))
             task = TaskRef(name=name, release=release)
             key = (certificates or {}).get(method, "")
@@ -132,6 +133,7 @@ def plan(
                     study,
                     certificate=key,
                     study_name=study_name,
+                    machine=machine,
                 )
                 for repeat, fold in pairs
                 for config in range(_n_configs(method, configs))

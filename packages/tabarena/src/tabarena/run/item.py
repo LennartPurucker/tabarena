@@ -7,6 +7,7 @@ holds the split or the task.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import time
@@ -20,10 +21,17 @@ from data_foundry.task import (
 )
 
 from tabarena.method import FitContext, build, build_method
+from tabarena.method.history import method_version
 from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
-from tabarena.pipeline import FeatureCache, check_validation
+from tabarena.pipeline import (
+    FeatureCache,
+    build_dataset_entries,
+    build_split_entries,
+    check_validation,
+    hold_to_range,
+)
 from tabarena.pipeline.post import as_scored
-from tabarena.run.machine import RunEnv
+from tabarena.run.machine import Machine, RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
 from tabarena.run.recorder import (
     HEARTBEAT_FILE,
@@ -40,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from tabarena.method import Runner
+    from tabarena.pipeline import Pipeline
     from tabarena.run.work import WorkBatch, WorkItem
 
 DATA_FOLDER = "data"
@@ -95,7 +104,7 @@ def run_item(
                     steps, train = pipe.features.fit_transform(train, cache=record.cache)
                     record.features(steps)
                 with record.timed("model"):
-                    fitted = method.fit(train, ctx=ctx)
+                    fitted = hold_to_range(method.fit(train, ctx=ctx), train)
                 with record.timed("post", limit=budget.limit("post")):
                     _checked(fitted.validation, train)
                     post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
@@ -218,6 +227,75 @@ def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | Non
     return cache.prefetch(patterns)
 
 
+def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str], None] | None = None) -> list[str]:
+    """Compute the feature cache entries the items of a batch can read and store them in ``<mirror>/features``.
+
+    An entry is computed for every cached feature step, per task and outer split of the batch, on the rows the
+    sampler of the item draws. The data seed of a split is the same for every method and config, so methods
+    that share a sampler and the steps share the entries, and so does every later run of the same study. An
+    entry that exists is left as it is. An entry stores the seconds its step took here, which a run that reads
+    it counts on its clocks: build on the kind of machine the items run on.
+
+    Args:
+        batch: The planned items.
+        mirror: The run mirror, with the tasks of the batch in it (:func:`prepare`).
+        say: Told one line per task and split that is computed.
+
+    Returns:
+        The paths that were written.
+    """
+    mirror = Path(mirror)
+    cache, machine = FeatureCache(None, mirror / "features"), Machine.detect()
+    pipes: dict[tuple, Pipeline] = {}
+    tasks: dict[str, Task] = {}
+    splits_done: set[tuple] = set()
+    datasets_done: set[tuple] = set()
+    written: list[str] = []
+    for item in batch.items:
+        method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
+        if method not in pipes:
+            pipes[method] = build(item.method, item.config, item.study).settings.pipeline
+        pipe = pipes[method]
+        if item.task.name not in tasks:
+            store = None if item.task.path is not None else mirror / DATA_FOLDER
+            tasks[item.task.name] = Task.open(item.task, store=store)
+        task = tasks[item.task.name]
+        scopes = {step.scope for _, step in pipe.features.steps if step.cached and step.consumes(task.info)}
+        seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
+        refs = pipe.refs()
+        elements = json.dumps([dataclasses.asdict(refs["sampler"]), dataclasses.asdict(refs["features"])])
+        split_key = (task.name, item.repeat, item.fold, seeds.data, elements)
+        if not scopes or split_key in splits_done:
+            continue
+        splits_done.add(split_key)
+        bound = cache.bound(
+            dataset=task.name,
+            data_fp=task.spec.fingerprints.data,
+            fit_key=task.fit_key,
+            repeat=item.repeat,
+            fold=item.fold,
+        )
+        if say is not None:
+            say(f"{task.name} r{item.repeat}_f{item.fold}: {', '.join(sorted(scopes))} steps")
+        if scopes & {"value", "row"} and (task.name, elements) not in datasets_done:
+            datasets_done.add((task.name, elements))
+            written += build_dataset_entries(pipe.features, bound, task.frame(), task.info)
+        if "split" in scopes:
+            split = task.split(item.repeat, item.fold)
+            ctx = FitContext(
+                seeds=seeds,
+                cpus=machine.cpus,
+                gpus=machine.gpus,
+                memory_gb=machine.memory_gb,
+                gpu_memory_gb=machine.gpu_memory_gb,
+                scratch_dir=mirror,
+                metric=task.info.metric,
+            )
+            rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+            written += build_split_entries(pipe.features, bound, split.train(rows), split.test())
+    return written
+
+
 def stage(
     item: WorkItem, mirror: str | Path, local: str | Path | None = None, *, out: str | Path | None = None
 ) -> RunEnv:
@@ -333,7 +411,7 @@ def record_failure(
         failure=failure,
         item=ItemKey(
             method=item.method,
-            method_version="",
+            method_version=method_version(item.method),
             config=item.config,
             dataset=item.task.name,
             fit_key=beat.get("fit_key") or "",

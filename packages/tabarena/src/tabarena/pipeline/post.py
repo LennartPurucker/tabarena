@@ -1,5 +1,5 @@
-"""After the fit: the check of a method's validation report, the pooled validation prediction,
-calibration and the decision rule.
+"""After the fit: the range a value prediction is held to, the check of a method's validation report, the pooled
+validation prediction, calibration and the decision rule.
 """
 
 from __future__ import annotations
@@ -22,6 +22,140 @@ CLIP = 1e-15
 """A probability is clipped to this before its logarithm is taken."""
 CHECK_FOLDS = 5
 """Folds of the kept-or-not check when the validation has a single fold."""
+BOUND_SPANS = 1.0
+"""How far a value prediction may leave the range of the train targets, in spans of that range, on a task whose
+target ships transformed (:class:`ValueBounds`)."""
+
+
+@dataclass(frozen=True)
+class ValueBounds:
+    """The range a value prediction is held to on a regression task whose target ships transformed.
+
+    Such a task is scored after the inverse of the transform (the exponential of a ``log`` target), and one
+    prediction far outside the targets overflows there: the metric has no value and the record is invalid. The
+    range is the one of the targets of the rows the method is given, widened by ``BOUND_SPANS`` of its span on each
+    side, on the scale the target ships on, and narrowed at the top until the inverse of its end is a finite number.
+    A finite prediction outside is moved to the nearest end. A prediction that is NaN or infinite stays as it is and
+    fails the checks that follow, as it does on a task without a transform. A metric that reads only the order of
+    the predictions is scored without the inverse, so its task has no range: moving values would tie them.
+    """
+
+    low: float
+    high: float
+
+    @classmethod
+    def of(cls, train: TrainData) -> ValueBounds | None:
+        """The range for the task of ``train``, from its targets; ``None`` for a task that needs none."""
+        from data_foundry.metrics import INVERSE_TRANSFORMS, rank_only
+
+        info = train.info
+        if info.problem_type != "regression" or info.metric.target_transform == "identity" or rank_only(info.metric):
+            return None
+        targets = train.y.to_numpy(dtype=np.float64)
+        low, high = float(np.nanmin(targets)), float(np.nanmax(targets))
+        margin = BOUND_SPANS * ((high - low) or 1.0)
+        inverse, above = INVERSE_TRANSFORMS[info.metric.target_transform], margin
+        with np.errstate(over="ignore"):
+            for _ in range(64):  # the widened end overflows only for targets near the largest float
+                if np.isfinite(inverse(np.float64(high + above))):
+                    break
+                above /= 2
+        return cls(low - margin, high + above)
+
+    def hold(self, pred: Predictions) -> tuple[Predictions, int]:
+        """``pred`` with the values outside the range moved to its ends, and how many were moved."""
+        if pred.kind != "value":
+            return pred, 0
+        values = np.asarray(pred.values)
+        outside = np.isfinite(values) & ((values < self.low) | (values > self.high))
+        if not outside.any():
+            return pred, 0
+        held = np.where(outside, np.clip(values, self.low, self.high), values).astype(values.dtype)
+        return dataclasses.replace(pred, values=held), int(outside.sum())
+
+    def hold_validation(self, validation: Validation | None) -> tuple[Validation | None, int]:
+        """A validation report with every layer and the pooled prediction held to the range, and the values moved."""
+        if validation is None:
+            return None, 0
+        layers = [self.hold(layer) for layer in validation.oof]
+        pooled, moved = (None, 0) if validation.pooled is None else self.hold(validation.pooled)
+        moved += sum(count for _, count in layers)
+        if not moved:
+            return validation, 0
+        return dataclasses.replace(validation, oof=tuple(layer for layer, _ in layers), pooled=pooled), moved
+
+
+class HeldToRange:
+    """A fitted method whose value predictions are held to a range; everything else is the method's own.
+
+    The prediction of the children is held child by child, like the validation layers, and the prediction of the
+    method after its own mean over the children. So the mean of the stored children can differ from the stored
+    prediction where one child left the range.
+    """
+
+    def __init__(self, fitted: Any, bounds: ValueBounds):
+        self._fitted, self._bounds = fitted, bounds
+        self.validation, moved = bounds.hold_validation(fitted.validation)
+        self.bounds_report = {"low": bounds.low, "high": bounds.high, "validation": moved, "test": 0}
+
+    def predict(self, *args: Any, **kwargs: Any) -> Predictions:
+        """The method's prediction, held to the range."""
+        pred, moved = self._bounds.hold(self._fitted.predict(*args, **kwargs))
+        self.bounds_report["test"] += moved
+        return pred
+
+    def _held_report(self, report: Any) -> Any:
+        """A report of the method with the test predictions of its children held to the range."""
+        children = getattr(report, "children_test", None)
+        if not children or not dataclasses.is_dataclass(report):
+            return report
+        return dataclasses.replace(report, children_test=tuple(self._bounds.hold(child)[0] for child in children))
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") or name in ("_fitted", "_bounds"):  # an object that is being copied or unpickled
+            raise AttributeError(name)
+        value = getattr(self._fitted, name)
+        if name == "report" and callable(value):
+            return lambda *args, **kwargs: self._held_report(value(*args, **kwargs))
+        return value
+
+
+class HeldScorer:
+    """A task scorer that holds value predictions to a range before it scores them; the rest is the scorer's own."""
+
+    def __init__(self, scorer: Scorer, bounds: ValueBounds):
+        self._scorer, self._bounds = scorer, bounds
+
+    def __call__(self, pred: Predictions) -> float:
+        return self._scorer(self._bounds.hold(pred)[0])
+
+    def on(self, rows: np.ndarray) -> HeldScorer:
+        """The same metric and range on ``rows``."""
+        return HeldScorer(self._scorer.on(rows), self._bounds)
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") or name in ("_scorer", "_bounds"):
+            raise AttributeError(name)
+        return getattr(self._scorer, name)
+
+
+def held_scorer(scorer: Scorer, train: TrainData) -> Scorer:
+    """``scorer`` as a method uses it inside its fit: it scores what a run would store, held to the task's range."""
+    bounds = ValueBounds.of(train)
+    return scorer if bounds is None else HeldScorer(scorer, bounds)
+
+
+def hold_to_range(fitted: Any, train: TrainData) -> Any:
+    """``fitted`` as a run reads it: with its value predictions held to :class:`ValueBounds` of the task.
+
+    The validation predictions, every later prediction and the test predictions of the children are held, so
+    what a run checks, stores and scores, and what an ensemble of stored predictions averages, is within the
+    range. A method that scores its own validation predictions inside its fit holds them to the same range
+    there (the task scorer of ``tabarena.method.autogluon``, :func:`held_scorer` for a system). A task that
+    needs no range gets ``fitted`` back as it is.
+    """
+    bounds = ValueBounds.of(train)
+    return fitted if bounds is None else HeldToRange(fitted, bounds)
 
 
 class Calibrator(Protocol):

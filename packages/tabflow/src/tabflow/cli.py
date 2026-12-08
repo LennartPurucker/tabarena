@@ -3,12 +3,19 @@
 ```text
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --arena tabarena-v0.2
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --budget-a 0.5 --budget-b 0.6
-tabflow prepare  --store RUN --mirror MIRROR
+tabflow prepare  --store RUN --mirror MIRROR --features ORG/NAME
+tabflow features --store RUN --mirror MIRROR --publish ORG/NAME
 tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
-tabflow triage   --store RUN --worklists triage/
+tabflow rerun    --store RUN --cause infra --reason "the bucket could not be reached for an hour" --by NAME
+tabflow triage   --store RUN --worklists triage/ --rerun-store RERUN
 ```
+
+A failed item runs again in one of two ways. ``rerun`` asks for one more attempt in the same run and the same
+environment, for a crash that came from outside the method. After a fix in the code the environment is another
+one, so ``triage --rerun-store`` plans the items into a new run store. Neither gives an item another machine
+than its task was planned for: the machine tier follows from the size of the task (``launch --machine``).
 """
 
 from __future__ import annotations
@@ -30,6 +37,8 @@ if TYPE_CHECKING:
 ARENAS = ("tabarena-v0.2",)
 """The arenas ``tabflow plan --arena`` knows."""
 
+MACHINE_TIERS = ("default", "large")
+"""The machine tiers of a plan: those of :data:`tabarena.run.budget.MACHINES`."""
 CERTIFY_TIERS = ("fast", "large", "contamination")
 """The tiers ``tabflow certify --tier`` offers: those of :data:`tabarena.certify.certificate.TIERS`."""
 
@@ -87,11 +96,31 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _prepare(args: argparse.Namespace) -> int:
-    from tabarena.run import prepare
+    import dataclasses
 
-    fetched = prepare(RunStore.open(args.store).batch(), args.mirror)
+    from tabarena.run import RunEnv, prepare
+
+    env = RunEnv.from_environment()
+    if args.features:
+        env = dataclasses.replace(env, feature_cache=args.features)
+    fetched = prepare(RunStore.open(args.store).batch(), args.mirror, env=env)
     if fetched:
         print(f"{len(fetched):,} feature cache files fetched into {args.mirror}/features.")
+    elif env.feature_cache:
+        print(f"No feature cache file of this batch was fetched from {env.feature_cache}.")
+    return 0
+
+
+def _features(args: argparse.Namespace) -> int:
+    """Compute the feature cache entries of a batch in its mirror, and publish them when a cache is named."""
+    from tabarena.pipeline import FeatureCache
+    from tabarena.run import build_features
+
+    written = build_features(RunStore.open(args.store).batch(), args.mirror, say=print)
+    print(f"{len(written):,} feature cache entries computed into {args.mirror}/features.")
+    if args.publish:
+        published = FeatureCache(args.publish, Path(args.mirror) / "features").publish()
+        print(f"{len(published):,} feature cache files published to {args.publish}.")
     return 0
 
 
@@ -118,6 +147,9 @@ def _estimate(args: argparse.Namespace) -> int:
         if args.workers:
             line += f", {hours / args.workers:,.1f} hours with {args.workers:,} workers"
         print(line)
+    large = sum(found.hours(preemptible=kind, machine="large") for kind in (True, False))
+    if large:
+        print(f"{large:,.1f} of the hours at most are on the large machine tier, which has its own price.")
     if seconds is not None:
         measured, items = sum(line.measured for line in found.lines), sum(line.items for line in found.lines)
         print(f"{measured:,} of {items:,} items are measured; the others count with their limit.")
@@ -152,8 +184,11 @@ def _launch(args: argparse.Namespace) -> int:
         hours=args.hours,
         preemptible=not args.on_demand,
         methods=tuple(args.method or ()),
+        datasets=tuple(args.dataset or ()),
+        machine=args.machine,
         stage_to=args.stage_to,
         instance_type=args.instance_type,
+        accelerator=args.accelerator,
         setup=setup,
         options=tuple(args.sbatch or ()),
         **shipped,
@@ -161,6 +196,15 @@ def _launch(args: argparse.Namespace) -> int:
     folder = args.folder or f"tabflow_launches/{launch.name}"
     for command in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(command))
+    wanted = [
+        item
+        for item in store.batch().items
+        if (not launch.methods or item.method in launch.methods)
+        and (not launch.datasets or item.task.name in launch.datasets)
+    ]
+    for tier in sorted({item.machine for item in wanted} - {launch.machine}):
+        count = sum(item.machine == tier for item in wanted)
+        print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
     return 0
 
 
@@ -281,6 +325,7 @@ def _certify(args: argparse.Namespace) -> int:
         preemptible=not args.on_demand,
         methods=tuple(args.method),
         instance_type=args.instance_type,
+        accelerator=args.accelerator,
         setup=setup,
         options=tuple(args.sbatch or ()),
         python=python,
@@ -316,7 +361,13 @@ def _work(args: argparse.Namespace) -> int:
     store = RunStore.open(args.store)
     preemptible = None if args.preemptible is None else bool(args.preemptible)
     queue = Queue(
-        store, rank=args.rank, methods=args.method or None, preemptible=preemptible, max_attempts=args.max_attempts
+        store,
+        rank=args.rank,
+        methods=args.method or None,
+        datasets=args.dataset or None,
+        preemptible=preemptible,
+        machine=args.machine,
+        max_attempts=args.max_attempts,
     )
     return work(
         queue,
@@ -331,6 +382,30 @@ def _status(args: argparse.Namespace) -> int:
     from tabflow.progress import progress
 
     print(progress(RunStore.open(args.store)))
+    return 0
+
+
+def _rerun_failed(args: argparse.Namespace) -> int:
+    from tabflow.triage import failures
+
+    store = RunStore.open(args.store)
+    wanted = {
+        "method": lambda f: f.item.method,
+        "dataset": lambda f: f.item.task.name,
+        "cause": lambda f: f.record.failure.exit_cause,
+        "signature": lambda f: f.signature,
+    }
+    found = [
+        failure
+        for failure in failures(store, max_attempts=args.max_attempts)
+        if all(not getattr(args, name) or read(failure) in getattr(args, name) for name, read in wanted.items())
+    ]
+    for failure in found:
+        cause = failure.record.failure.exit_cause
+        asked = args.dry_run or store.ask_rerun(failure.item, args.reason, by=args.by)
+        print(f"{failure.item.method}/{failure.item.key}: {cause}" + ("" if asked else " (already asked)"))
+    verb = "would run" if args.dry_run else "run"
+    print(f"{len(found):,} failed items {verb} once more. Start workers for them with `tabflow launch`.")
     return 0
 
 
@@ -357,7 +432,8 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
     from tabflow.triage import rerun_batch
 
     planned = store.batch()
-    rerun = rerun_batch(store, args.worklists, planned)
+    earlier = [RunStore.open(url) for url in args.earlier_rerun or ()]
+    rerun = rerun_batch(store, args.worklists, planned, earlier=earlier)
     gated = sorted({item.method for item in rerun.items if item.certificate})
     if not gated:
         return rerun
@@ -372,7 +448,7 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
         print("Certify the fixed versions, or pass --uncertified REASON.", file=sys.stderr)
         return None
     reasons = {method: f"{args.uncertified} ({why})" for method, why in without.items()}
-    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons)
+    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, earlier=earlier)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -427,6 +503,24 @@ def parser() -> argparse.ArgumentParser:
 
     sub = command("prepare", _prepare, "Fill the run mirror: the tasks of the batch and what the methods fetch.")
     sub.add_argument("--mirror", required=True)
+    sub.add_argument(
+        "--features",
+        help="the feature cache to fetch the entries of the batch from: a Hub dataset repository (org/name or "
+        "org/name@branch) or a folder; the one TABARENA_FEATURE_CACHE names when absent",
+    )
+
+    sub = command(
+        "features",
+        _features,
+        "Compute the feature cache entries the items of the batch can read, in the mirror that prepare filled. "
+        "An entry stores the seconds its step took, so run this on the kind of machine the items run on.",
+    )
+    sub.add_argument("--mirror", required=True)
+    sub.add_argument(
+        "--publish",
+        help="copy every entry of the mirror to this cache: a Hub dataset repository that exists (org/name or "
+        "org/name@branch, the branch is created) or a folder. An entry the cache holds is left as it is",
+    )
 
     command("explain", _explain, "Print the resolved pipeline, the largest fit and the limits of every item.")
 
@@ -458,8 +552,17 @@ def parser() -> argparse.ArgumentParser:
         "--on-demand", action="store_true", help="machines that are not preempted, for the items planned so"
     )
     sub.add_argument("--method", action="append")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument(
+        "--machine",
+        choices=MACHINE_TIERS,
+        default="default",
+        help="the machine tier of the workers: they take the items planned for it. The large tier is for the "
+        "tasks above the size bound of the plan, on a machine with more memory (--memory-gb, --accelerator)",
+    )
+    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of a worker with --gpus")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
     sub.add_argument(
         "--ship",
@@ -502,6 +605,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
     sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of the machine with --gpus")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
     sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
     sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")
@@ -512,7 +616,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--mirror")
     sub.add_argument("--rank", type=int, default=0, help="the worker's number in its launch")
     sub.add_argument("--method", action="append")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--preemptible", type=int, choices=(0, 1), help="only items planned for such machines")
+    sub.add_argument("--machine", choices=MACHINE_TIERS, help="only items planned for this machine tier")
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")
@@ -522,9 +628,32 @@ def parser() -> argparse.ArgumentParser:
 
     command("status", _status, "Count the planned items by status.")
 
+    sub = command(
+        "rerun",
+        _rerun_failed,
+        "Ask for one more attempt of items that failed for good, in the same run and environment: for a crash "
+        "that came from outside the method. After a fix in the code, plan a rerun with `triage --rerun-store`.",
+    )
+    sub.add_argument("--reason", required=True, help="what ended the attempt from outside; kept next to it")
+    sub.add_argument("--by", required=True, help="who asks")
+    sub.add_argument("--method", action="append", help="only items of this method; repeat for more")
+    sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
+    sub.add_argument("--cause", action="append", help="only items with this exit cause; repeat for more")
+    sub.add_argument("--signature", action="append", help="only items with this failure signature; repeat for more")
+    sub.add_argument(
+        "--max-attempts", type=int, default=3, help="the attempts the workers of the run give an item by themselves"
+    )
+    sub.add_argument("--dry-run", action="store_true", help="print the items and ask for nothing")
+
     sub = command("triage", _triage, "Group the failures by signature into worklists; exit 1 while one is open.")
     sub.add_argument("--worklists", required=True, help="the folder of the worklists")
     sub.add_argument("--rerun-store", help="plan the reruns the worklists decide into this new run store")
+    sub.add_argument(
+        "--earlier-rerun",
+        action="append",
+        help="with --rerun-store: the run store of a rerun planned from this run before, whose attempts are taken; "
+        "repeat for more",
+    )
     sub.add_argument("--uncertified", help="the reason to rerun methods without a certificate of the fixed version")
     return top
 

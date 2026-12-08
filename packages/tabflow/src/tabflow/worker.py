@@ -6,6 +6,7 @@ every computation happens in the item's process.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import os
 import platform
@@ -47,6 +48,16 @@ LEFT_BEHIND_MESSAGE = (
 SLURM_PREEMPTED_MESSAGE = (
     "The heartbeat stopped and the item left no record. SLURM's accounting states that the job was preempted."
 )
+
+
+def runs_again(state: ItemState, max_attempts: int = MAX_ATTEMPTS) -> bool:
+    """Whether a failed attempt is followed by another one: a cause in :data:`RETRIED`, or a rerun someone asked for.
+
+    A cause in :data:`RETRIED` counts as long as the item has attempts left, counted from the attempt it was
+    planned as or from the one a person asked for (:attr:`ItemState.since`). A rerun that a person asked for
+    (``tabflow rerun``) counts whatever the cause and the attempts before it.
+    """
+    return state.rerun or (state.cause in RETRIED and state.item.attempt - state.since + 1 < max_attempts)
 
 
 class EnvironmentMismatchError(RuntimeError):
@@ -182,7 +193,8 @@ class Queue:
     """The items of a batch that nobody has run yet, claimed one at a time.
 
     A claim is the creation of the item's heartbeat in the store. An attempt whose heartbeat stopped gets its
-    failure record here, and an attempt that failed for a cause in :data:`RETRIED` runs again as the next one.
+    failure record here, and an attempt that failed for a cause in :data:`RETRIED`, or that a person asked to
+    run again (``tabflow rerun``), runs again as the next one (:func:`runs_again`).
 
     A stopped heartbeat is recorded as ``preempted`` in two cases, and as ``infra`` otherwise. The attempt
     belongs to this worker's own job, and the job has its id from a scheduler: such a job finds no stale attempt
@@ -201,7 +213,9 @@ class Queue:
         owner: The worker's id; :func:`worker_id` of ``rank`` when ``None``.
         rank: The worker's rank in its launch, which sets the group of items it starts at.
         methods: Only items of these methods.
+        datasets: Only items of these datasets, for workers on a machine that only some tasks need.
         preemptible: Only items planned for such machines.
+        machine: Only items planned for this machine tier; every tier when ``None``.
         max_attempts: The attempts an item gets before it stays failed.
         job_state: Reads the state of a SLURM job from its worker id.
         restartable: Whether ``owner`` stays the same when a scheduler starts the worker's job again;
@@ -216,7 +230,9 @@ class Queue:
         owner: str | None = None,
         rank: int = 0,
         methods: Sequence[str] | None = None,
+        datasets: Sequence[str] | None = None,
         preemptible: bool | None = None,
+        machine: str | None = None,
         max_attempts: int = MAX_ATTEMPTS,
         job_state: Callable[[str], str | None] = slurm_job_state,
         restartable: bool | None = None,
@@ -229,7 +245,10 @@ class Queue:
         self.items = [
             item
             for item in self.batch.items
-            if (methods is None or item.method in methods) and (preemptible is None or item.preemptible == preemptible)
+            if (methods is None or item.method in methods)
+            and (datasets is None or item.task.name in datasets)
+            and (preemptible is None or item.preemptible == preemptible)
+            and (machine is None or item.machine == machine)
         ]
 
     @property
@@ -280,7 +299,7 @@ class Queue:
             cause = record.failure.exit_cause
         elif state.status != "failed":
             return None
-        if cause in RETRIED and item.attempt + 1 < self.max_attempts:
+        if runs_again(dataclasses.replace(state, item=item, cause=cause), self.max_attempts):
             return item.retry()
         return None
 

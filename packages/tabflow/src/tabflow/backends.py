@@ -46,13 +46,18 @@ class Launch:
     """Whether the machines may be preempted. The workers then take the items planned for such machines."""
     methods: tuple[str, ...] = ()
     """The methods to work on; every method of the batch when empty."""
+    datasets: tuple[str, ...] = ()
+    """The datasets to work on; every dataset of the batch when empty."""
+    machine: str = "default"
+    """The machine tier of the launch's machines: its workers take the items planned for that tier."""
     python: str = sys.executable
     stage_to: str | None = None
     """A folder on each worker's local disk that an item's task is copied to before it is read."""
     instance_type: str | None = None
     """SkyPilot: the machine type; the cores and memory above are requested when ``None``."""
     accelerator: str = "L4"
-    """SkyPilot: the GPU, when ``gpus`` is not 0."""
+    """SkyPilot: the GPU, when ``gpus`` is not 0. ``L4`` is the card of the GPU track; a larger one
+    (``RTXPRO6000``) is the one of the ``large`` machine tier, and a record names the machine it ran on."""
     setup: str = ""
     """Shell lines that make the environment on a new machine (SkyPilot) or activate it (SLURM)."""
     workdir: str | None = None
@@ -80,6 +85,8 @@ class Launch:
             self.store,
             "--preemptible",
             str(int(self.preemptible)),
+            "--machine",
+            self.machine,
         ]
         if self.mirror is not None:
             parts += ["--mirror", self.mirror]
@@ -87,6 +94,8 @@ class Launch:
             parts += ["--stage-to", self.stage_to]
         for method in self.methods:
             parts += ["--method", method]
+        for dataset in self.datasets:
+            parts += ["--dataset", dataset]
         return " ".join(shlex.quote(part) for part in parts) + f" --rank {rank}"
 
 

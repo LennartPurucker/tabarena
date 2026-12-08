@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from tabflow.store import base_key
@@ -121,3 +122,26 @@ def test_a_stale_attempt_gets_a_failure_record_from_its_last_heartbeat(flow):
     assert "its machine is gone" in first.failure.exception["message"]
     assert flow.store.record(item) == first
     assert json.loads(flow.storage.read(flow.store.key(item, "heartbeat.json")))["owner"] == "gone"
+
+
+def test_an_attempt_that_failed_after_its_test_predictions_were_written_is_not_done(flow):
+    lost, late, scored = flow.item(1), flow.item(fold=1), flow.item(fold=2)
+    # the machine went away between the upload of the test predictions and of the record
+    flow.store.claim(lost, "gone")
+    flow.storage.write(flow.store.key(lost, "test.parquet"), b"predictions nobody scored")
+    flow.store.fail_stale(lost, "its machine is gone", cause="preempted")
+    # a second worker took the attempt for lost while its own worker committed it
+    flow.store.commit(late, _ran(flow, late))
+    flow.store.fail_stale(late, "seen as lost a moment too early")
+    # an item that fails after its predict phase commits its files with a failure record
+    folder = _ran(flow, scored)
+    (folder / "record.json").unlink()
+    results = folder.parents[len(Path(scored.method, scored.key).parts) - 1]
+    record_failure(scored, "invalid", 0, "the score has no value", store=results)
+    assert flow.store.commit(scored, folder) == "failed"
+    assert flow.store.key(scored, "test.parquet") in flow.storage.files
+
+    states = {base_key(s.item): s for s in flow.store.scan([lost, late, scored])}
+    assert (states[base_key(lost)].status, states[base_key(lost)].cause) == ("failed", "preempted")
+    assert states[base_key(late)].status == "done"  # the record that was written first governs
+    assert (states[base_key(scored)].status, states[base_key(scored)].cause) == ("failed", "invalid")

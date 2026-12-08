@@ -301,10 +301,12 @@ class Recorder:
 
     # ----------------------------------------------------------------- records
     def _item_key(self) -> ItemKey:
+        from tabarena.method.history import method_version
+
         item, task = self.item, self.task
         return ItemKey(
             method=item.method,
-            method_version=str(getattr(self.settings, "version", "") or ""),
+            method_version=method_version(item.method, self.settings),
             config=item.config,
             dataset=item.task.name,
             fit_key="" if task is None else task.fit_key,
@@ -435,8 +437,10 @@ class Recorder:
                 train_labels_hash=arrays.labels_hash(train.y),
                 test_labels_hash=scores.test_labels_hash,
             )
+            held = getattr(fitted, "bounds_report", None)  # of a task whose value predictions are held to a range
+            post_report = {**post.report, **({"bounds": held} if isinstance(held, dict) else {})}
             predictions = PredictionRefs(
-                files=files, post_params=_jsonable(post.params), post_report=_jsonable(post.report), derived=derived
+                files=files, post_params=_jsonable(post.params), post_report=_jsonable(post_report), derived=derived
             )
             reported = _jsonable(fitted.metadata() or {})
         self.close()

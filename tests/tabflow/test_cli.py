@@ -12,7 +12,7 @@ from tabflow.cli import main, parser
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import ENV_CERTIFICATES, gate_names
-from tabarena.run import run_item
+from tabarena.run import record_failure, run_item
 from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 from tests.tabarena.store.helpers import RELEASE, register_toys, release
@@ -63,11 +63,46 @@ def test_a_worker_checks_its_environment_unless_told_not_to(flow):
 
 
 def test_every_command_names_its_store():
-    for command in ("plan", "prepare", "explain", "launch", "work", "status", "triage"):
+    for command in ("plan", "prepare", "features", "explain", "launch", "work", "status", "triage"):
         with pytest.raises(SystemExit):
             parser().parse_args([command])
     args = parser().parse_args(["launch", "--store", "s", "--backend", "slurm", "--workers", "4", "--dry-run"])
     assert (args.backend, args.workers, args.dry_run) == ("slurm", 4, True)
+
+
+def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_them(flow, monkeypatch, capsys):
+    store, mirror, seen = flow.tmp / "run", flow.tmp / "mirror", {}
+    batch = flow.batch(flow.item(method="FlowToy"))
+    RunStore.open(store).save_batch(batch)
+
+    def build(planned, into, say=None):
+        seen.update(items=planned.items, mirror=into)
+        say("toy r0_f0: split steps")
+        return ["slow@1-abc/toy/k/r0_f0-ff.parquet"]
+
+    def publish(cache):
+        seen.update(hub=cache.hub, local=cache.local)
+        return ["slow@1-abc/toy/k/r0_f0-ff.parquet", "slow@1-abc/step.json"]
+
+    monkeypatch.setattr("tabarena.run.build_features", build)
+    monkeypatch.setattr("tabarena.pipeline.FeatureCache.publish", publish)
+    assert main(["features", "--store", str(store), "--mirror", str(mirror)]) == 0
+    assert seen == {"items": batch.items, "mirror": str(mirror)}  # nothing is published unless a cache is named
+    assert "1 feature cache entries computed" in capsys.readouterr().out
+    assert main(["features", "--store", str(store), "--mirror", str(mirror), "--publish", "org/name@cache"]) == 0
+    assert (seen["hub"], seen["local"]) == ("org/name@cache", mirror / "features")
+    assert "2 feature cache files published to org/name@cache" in capsys.readouterr().out
+
+
+def test_prepare_fetches_from_the_feature_cache_it_is_told(flow, monkeypatch, capsys):
+    store, seen = flow.tmp / "run", []
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    monkeypatch.setattr("tabarena.run.prepare", lambda batch, mirror, env: seen.append(env.feature_cache) or [])
+    monkeypatch.setenv("TABARENA_FEATURE_CACHE", "org/from-the-environment")
+    assert main(["prepare", "--store", str(store), "--mirror", str(flow.tmp / "mirror")]) == 0
+    assert "No feature cache file of this batch was fetched from org/from-the-environment" in capsys.readouterr().out
+    assert main(["prepare", "--store", str(store), "--mirror", str(flow.tmp / "mirror"), "--features", "org/x"]) == 0
+    assert seen == ["org/from-the-environment", "org/x"]
 
 
 def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatch, capsys):
@@ -124,7 +159,7 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     assert main([*smoke, "--study", "smoke", "--store", str(tmp_path / "smoke")]) == 0
     planned = RunStore.open(tmp_path / "smoke").batch().items
     assert len(planned) == 5, "the first split of the five tasks, the default config"
-    assert {(item.repeat, item.fold, item.config, item.budget.predict_s) for item in planned} == {(0, 0, 0, 900.0)}
+    assert {(item.repeat, item.fold, item.config, item.budget.predict_s) for item in planned} == {(0, 0, 0, 1_800.0)}
 
 
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):
@@ -150,13 +185,78 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
 
     assert main([*triage, "--rerun-store", str(flow.tmp / "study"), "--uncertified", "the fix is on a branch"]) == 0
     study = RunStore.open(flow.tmp / "study").batch()
-    assert ([item.certificate for item in study.items], [item.key for item in study.items]) == ([""], [raised.key])
+    assert [item.certificate for item in study.items] == [""]
+    assert [item.key for item in study.items] == [raised.retry().key], "planned as the attempt after the failed one"
     assert study.uncertified == {"ForkToy": "the fix is on a branch (it has no certificate)"}
 
     key = _certify("ForkToy")
     assert main([*triage, "--rerun-store", str(flow.tmp / "rerun")]) == 0
     rerun = RunStore.open(flow.tmp / "rerun").batch()
     assert ([item.certificate for item in rerun.items], rerun.uncertified) == ([key], {})
+
+
+def test_rerun_asks_for_one_more_attempt_of_the_failures_it_is_narrowed_to(flow, capsys):
+    folder = flow.tmp / "run"
+    raised, killed = flow.item(5), flow.item(1)
+    store = RunStore.open(folder)
+    store.save_batch(flow.batch(raised, killed))
+    run_item(raised, env=toy_env(flow.tmp / "out"))
+    store.commit(raised, flow.tmp / "out" / "results" / raised.method / raised.key)
+    record_failure(killed, "oom_gpu", -9, "killed", store=flow.tmp / "killed")
+    store.commit(killed, flow.tmp / "killed" / killed.method / killed.key)
+    asked = ["rerun", "--store", str(folder), "--reason", "a card with 48 GB", "--by", "maintainer"]
+
+    assert main([*asked, "--cause", "oom_gpu", "--dry-run"]) == 0
+    assert "1 failed items would run once more" in capsys.readouterr().out
+    assert store.read_json(store.key(killed, "rerun.json")) is None
+
+    assert main([*asked, "--cause", "oom_gpu"]) == 0
+    out = capsys.readouterr().out
+    assert f"ForkToy/{killed.key}: oom_gpu" in out and raised.key not in out
+    assert store.read_json(store.key(killed, "rerun.json"))["reason"] == "a card with 48 GB"
+    assert store.read_json(store.key(raised, "rerun.json")) is None
+    assert main(["status", "--store", str(folder)]) == 0
+    status = capsys.readouterr().out
+    assert "failed: exception 1" in status and "oom_gpu" not in status, "the asked item waits for its next attempt"
+
+
+def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_path):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--gpus", "1", "--dry-run"]
+    larger = ["--accelerator", "RTXPRO6000", "--dataset", "toy", "--folder", str(tmp_path / "launch")]
+
+    assert main([*launched, *larger]) == 0
+
+    (path,) = (tmp_path / "launch").glob("*.yaml")
+    task = yaml.safe_load(path.read_text())
+    assert task["resources"]["accelerators"] == {"RTXPRO6000": 1}
+    assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
+
+
+def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow, tmp_path, capsys, monkeypatch):
+    folder = flow.tmp / "run"
+    big = dataclasses.replace(flow.item(method="FlowToy"), machine="large")
+    RunStore.open(folder).save_batch(flow.batch(flow.item(), big))
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--gpus", "1", "--dry-run"]
+
+    assert main([*launched, "--folder", str(tmp_path / "usual")]) == 0
+    assert "1 items are planned for the large machine tier: this launch takes none" in capsys.readouterr().out
+    larger = ["--machine", "large", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "large")]
+    assert main([*launched, *larger]) == 0
+    assert "1 items are planned for the default machine tier" in capsys.readouterr().out
+    (path,) = (tmp_path / "large").glob("*.yaml")
+    task = yaml.safe_load(path.read_text())
+    assert task["resources"]["accelerators"] == {"RTXPRO6000": 1} and "--machine large" in task["run"]
+    queue = ["work", "--store", str(folder), "--machine", "large"]
+    assert parser().parse_args(queue).machine == "large" and parser().parse_args(queue[:3]).machine is None
+    elsewhere = [*launched, "--dataset", "another", "--folder", str(tmp_path / "narrow")]
+    assert main(elsewhere) == 0 and "machine tier" not in capsys.readouterr().out  # no item of the dataset waits
+
+    seen = []
+    monkeypatch.setattr("tabflow.worker.work", lambda queue, *args, **kwargs: seen.append(queue) or 0)
+    assert main(queue) == 0 and main(queue[:3]) == 0
+    assert [[item.method for item in q.items] for q in seen] == [["FlowToy"], ["ForkToy", "FlowToy"]]
 
 
 def test_certify_keeps_certificates_in_the_store_and_collect_brings_them_home(tmp_path, monkeypatch, capsys):

@@ -214,16 +214,22 @@ def _frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return frame.sort_values(order, kind="stable").reset_index(drop=True)
 
 
-def find_items(items: Path, method: str | None = None, study: str | None = None) -> list[_Item]:
+def find_items(
+    items: str | Path | Sequence[str | Path], method: str | None = None, study: str | None = None
+) -> list[_Item]:
     """Every item folder below ``items`` that holds a record, for one method on the board or in one study.
+
+    ``items`` is one folder or several: the items of a run and those of its reruns.
 
     Raises:
         PackError: The folders hold several methods and ``method`` names none, hold the board results and a
             study or several studies and ``study`` names none, hold no record, or hold a failure without a
             build for a dataset that has several.
     """
+    folders = [Path(items)] if isinstance(items, (str, Path)) else [Path(folder) for folder in items]
+    items = ", ".join(str(folder) for folder in folders)
     read = []
-    for path in sorted(Path(items).rglob(RECORD_FILE)):
+    for path in sorted(path for folder in folders for path in folder.rglob(RECORD_FILE)):
         record = RunRecord.model_validate_json(path.read_text())
         if (method is None or record.item.method == method) and (study is None or record.item.study == study):
             read.append((record, path.parent))
@@ -274,7 +280,7 @@ def _triage(path: str | Path, out: Path) -> int:
 
 
 def pack(
-    items: str | Path,
+    items: str | Path | Sequence[str | Path],
     out: str | Path,
     *,
     method: str | None = None,
@@ -285,10 +291,13 @@ def pack(
     """Merge the item folders of a run into the files of one upload.
 
     The last attempt of an item governs: its arrays are merged when it succeeded, and nothing is merged for an
-    item whose last attempt failed. The records of all attempts are kept.
+    item whose last attempt failed. The records of all attempts are kept. A rerun after a fix plans its items as
+    the attempts after those of the run (``tabflow triage --rerun-store``), so the folders of both pack into
+    one upload.
 
     Args:
-        items: The folder that holds the item folders: the ``items/`` of a run store, or a copy of it.
+        items: The folder that holds the item folders: the ``items/`` of a run store, or a copy of it. Several
+            folders are the run and its reruns.
         out: An empty folder for the upload's files.
         method: The method to pack, when the folder holds several.
         study: The study to pack, when the folder holds the board results and a study, or several studies; an
@@ -308,7 +317,7 @@ def pack(
     out = Path(out)
     if out.exists() and any(out.iterdir()):
         raise PackError(f"{out} is not empty.")
-    found = find_items(Path(items), method, study)
+    found = find_items(items, method, study)
     last: dict[tuple, _Item] = {}
     seen: set[tuple] = set()
     for item in found:
