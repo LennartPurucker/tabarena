@@ -589,6 +589,16 @@ These pieces pick up the new model automatically once Step 3 lands — do not ed
 - `packages/tabarena/src/tabarena/models/_registry.py` — `discover_models()` walks `tabarena/models/*/info.py` and collects every `ModelInfo` found. As long as `info.py` exports a top-level `ModelInfo` instance, the model joins `MODEL_REGISTRY`.
 - `packages/tabarena/src/tabarena/benchmark/exec_models/registry.py` — auto-derives `tabarena_model_registry` from `get_model_registry()`, so the new class becomes available through the AG registry on the next import.
 
+## Step 5b: Freeze the settings history
+
+A method's settings are kept per version in `packages/tabarena/src/tabarena/method/frozen/<Model>.json`: the pipeline elements, the limits, the weights and the default config. A new model gets its first entry:
+
+```bash
+python -P -m tabarena.method.history freeze <Model> --note "First version."
+```
+
+Commit the file. Later, a change to what the model computes (a preprocessing step, a limit, a checkpoint, the default config) is a new version: run the same command with a note that says what changed. `tests/tabarena/method/test_history.py` fails while the settings differ from the last entry, and old entries are never edited.
+
 ## Step 6: Lint
 
 Run ruff on the new files (add `tests/tabarena/models/smoke_configs.py` only if you edited it):
