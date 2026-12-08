@@ -10,7 +10,7 @@ from tabarena.certify import CHECKS, Probe, Session, run_check
 from tabarena.certify.checks import called_hosts
 from tabarena.certify.child import stays_local
 
-from .systems import CALLED, COMMIT, HUB_REPO, LATE_MODULE, PinnedToy, config
+from .systems import BURSTS, CALLED, COMMIT, HUB_REPO, LATE_MODULE, PinnedToy, config
 
 BY_NAME = {check.name: check for check in CHECKS}
 
@@ -28,7 +28,21 @@ def test_a_method_that_finds_the_split_and_reads_its_test_labels_is_caught(tmp_p
 
     peeking = check(tmp_path / "b", "ignores_test_labels", fault="peek")
     assert peeking.status == "fail"
+    assert all(entry["identical_runs"] == 4 and entry["noise"] == 0.0 for entry in peeking.detail.values())
     assert all(entry["distance"] > 0.2 for entry in peeking.detail.values())
+
+
+def test_a_change_is_held_against_more_identical_runs_before_it_fails(tmp_path):
+    """A search under a time limit ends elsewhere in some runs: one close pair of identical runs is no noise level."""
+    BURSTS.clear()
+    bursty = check(tmp_path, "ignores_test_labels", fault="bursty")
+    # The runs of the binary task: base, shuffled labels (moved), again, and the two more a flag asks for (one moved).
+    assert BURSTS[:5] == [False, True, False, False, True]
+    binary = bursty.detail["binary"]
+    assert binary["identical_runs"] == 4 and binary["distance"] > 0.05
+    assert binary["distance"] <= 3 * binary["noise"]
+    assert bursty.status == "pass"
+    assert {entry["identical_runs"] for entry in bursty.detail.values()} == {2, 4}
 
 
 def test_validation_predictions_that_are_not_held_out_follow_random_labels(tmp_path):

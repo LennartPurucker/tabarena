@@ -44,6 +44,8 @@ Z_LIMIT = 4.0
 """Standard deviations above chance at which validation predictions count as following random labels."""
 WEIGHT_FLOOR = 0.05
 """The distance two fits under opposite weights have to be apart to count as following the weights."""
+CONFIRM_RUNS = 4
+"""The identical runs whose largest distance a gate holds a change against before it fails."""
 STATE_BYTES_PER_ROW = 1024
 """A fitted state may grow by this many bytes per train row ..."""
 STATE_TABLE_MULTIPLE = 16
@@ -160,10 +162,16 @@ class Session:
         """The run of the base toy task that the other runs are compared with."""
         return self.probe.run(self.base(problem), f"{problem}-base").ok()
 
-    def noise(self, problem: str) -> float:
-        """The method's own noise: the distance between the test predictions of two identical runs."""
-        again = self.probe.run(self.base(problem), f"{problem}-again").ok()
-        return distance(self.first_run(problem).arrays.pred_test, again.arrays.pred_test)
+    def noise(self, problem: str, runs: int = 2) -> float:
+        """The method's own noise: the largest distance between the test predictions of identical runs.
+
+        Two runs give one distance, which is enough for a method that repeats itself to rounding. A method that
+        searches under a time limit ends at another point in each run, and one pair can come out much closer
+        than the next. :data:`CONFIRM_RUNS` runs are what a gate asks for before it fails on a change.
+        """
+        tags = [f"{problem}-base", f"{problem}-again", *(f"{problem}-again-{i}" for i in range(2, runs))]
+        preds = [self.probe.run(self.base(problem), tag).ok().arrays.pred_test for tag in tags[:runs]]
+        return max(distance(a, b) for i, a in enumerate(preds) for b in preds[i + 1 :])
 
     def direct(self, problem: str) -> Direct:
         """A direct fit on the base toy task, done once."""
@@ -192,11 +200,16 @@ def ignores_test_labels(s: Session) -> Verdict:
             f"toy_{problem}_shuffled", lambda p=problem, t=test: toys.shuffled_test_labels(s.frame(p), t), problem
         )
         other = s.probe.run(other_task, f"{problem}-shuffled").ok()
-        noise = s.noise(problem)
         gap = distance(first.arrays.pred_test, other.arrays.pred_test)
+        runs = 2
+        noise = s.noise(problem, runs)
+        if moved(gap, noise):  # a change beyond one pair of identical runs is held against more of them
+            runs = CONFIRM_RUNS
+            noise = s.noise(problem, runs)
         detail[problem] = {
             "distance": gap,
             "noise": noise,
+            "identical_runs": runs,
             "labels_differ": first.record.scores.test_labels_hash != other.record.scores.test_labels_hash,
         }
         if moved(gap, noise):

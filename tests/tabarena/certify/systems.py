@@ -44,6 +44,9 @@ LATE_MODULE = "iniconfig"
 CALLED = "203.0.113.7"
 """An address of a documentation range: a lookup of it asks no name server and sends nothing."""
 
+BURSTS: list[bool] = []
+"""Whether each prediction of the ``bursty`` config in this process was moved: every third one is."""
+
 CONFIGS = {
     "honest": {},
     "peek": {"peek": True},
@@ -56,6 +59,7 @@ CONFIGS = {
     "hub_pinned": {"hub": "pinned"},
     "no_fork": {"no_fork": True},
     "noisy": {"noise": 0.05},
+    "bursty": {"burst": 0.2},
     "joint": {"joint": True},
     "names": {"names": True},
     "graceful": {"time": "graceful"},
@@ -146,8 +150,12 @@ class ToyFitted:
             numbers = X.select_dtypes("number")
             X = X.assign(**{c: numbers[c] - numbers[c].mean() for c in numbers.columns})
         values = np.mean([model.predict(X) for model in self.models], axis=0)
-        if self.flags.get("noise"):
-            values = values + np.random.default_rng(self.seed).normal(scale=self.flags["noise"], size=values.shape)
+        scale = self.flags.get("noise")
+        if self.flags.get("burst"):
+            BURSTS.append(len(BURSTS) % 3 == 1)
+            scale = self.flags["burst"] if BURSTS[-1] else None
+        if scale:
+            values = values + np.random.default_rng(self.seed).normal(scale=scale, size=values.shape)
             if kind == "proba":
                 values = np.abs(values) / np.abs(values).sum(axis=1, keepdims=True)
         if self.answers is not None:
