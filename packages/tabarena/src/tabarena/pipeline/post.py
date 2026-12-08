@@ -30,7 +30,9 @@ class Calibrator(Protocol):
     min_rows: int
     """Validated rows needed before it is tried."""
 
-    def triggered(self, info: TaskInfo, pred: Predictions) -> bool: ...
+    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
+        """Whether the element is tried on ``pred``, the validated rows ``scorer`` is bound to."""
+        ...
 
     def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> object:
         """Fit on validated rows, with the scorer bound to them; returns the fitted state."""
@@ -43,15 +45,22 @@ DecisionRule = Calibrator
 """A decision rule has the shape of a calibrator; it turns probabilities into labels."""
 
 
-@element("temperature", version=1)
+@element("temperature", version=2)
 @dataclass(frozen=True)
 class Temperature:
-    """One temperature for all classes, fitted with the task scorer, for metrics that take probabilities."""
+    """One temperature for all classes, fitted with the task scorer, for metrics that take probabilities.
+
+    It is not tried on a binary task whose scorer reads the order of the predictions alone (ROC AUC or average
+    precision with every row scored, ``Scorer.rank_only``): one temperature keeps the order of the probabilities
+    of the positive class, so it cannot lower that error, and a search for it costs dozens of scorer calls.
+    """
 
     min_rows: int = 500
 
-    def triggered(self, info: TaskInfo, pred: Predictions) -> bool:
-        return info.problem_type != "regression" and info.metric.prediction == "proba" and pred.kind == "proba"
+    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
+        if info.problem_type == "regression" or info.metric.prediction != "proba" or pred.kind != "proba":
+            return False
+        return not (info.problem_type == "binary" and scorer.rank_only)
 
     def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> float:
         from scipy.optimize import minimize_scalar
@@ -85,7 +94,7 @@ class Threshold:
     grid: int = 99
     """Thresholds tried on a binary task, evenly spaced inside (0, 1)."""
 
-    def triggered(self, info: TaskInfo, pred: Predictions) -> bool:
+    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
         return info.problem_type != "regression" and info.metric.prediction == "label" and pred.kind == "proba"
 
     def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> dict:
@@ -167,7 +176,7 @@ def fit_post(
             continue
         entry = {"triggered": False, "kept": False, "rows": len(pred.index)}
         report[name] = entry
-        if not step.triggered(info, pred):
+        if not step.triggered(info, pred, scorer):
             entry["why"] = "the metric and the prediction do not call for it"
             continue
         if len(pred.index) < step.min_rows:

@@ -46,6 +46,10 @@ class Scorer:
     def on(self, rows: Any) -> Scorer:
         return dataclasses.replace(self, y=self.y.loc[rows])
 
+    @property
+    def rank_only(self) -> bool:
+        return self.metric == "roc_auc"
+
 
 @dataclass(frozen=True)
 class Info:

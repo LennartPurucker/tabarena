@@ -181,9 +181,10 @@ def _check_post(element: Calibrator, cases: Iterable[tuple[TrainData, Validation
     acted = False
     for train, validation in cases:
         pred, info = pooled_oof(validation), train.info
-        triggered = element.triggered(info, pred) and len(pred.index) >= element.min_rows
+        scorer = train.scorer.on(pred.index)
+        triggered = element.triggered(info, pred, scorer) and len(pred.index) >= element.min_rows
         if triggered:
-            out = element.transform(pred, element.fit(pred, train.scorer.on(pred.index), info))
+            out = element.transform(pred, element.fit(pred, scorer, info))
             assert out.index.equals(pred.index), "the output is for the rows of the input"
             if out.kind == "proba":
                 assert np.isfinite(out.values).all(), "probabilities are finite"
