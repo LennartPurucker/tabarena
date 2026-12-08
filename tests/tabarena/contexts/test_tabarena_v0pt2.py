@@ -143,3 +143,31 @@ def test_a_study_the_arena_names_is_planned_with_its_change_on_the_tasks_it_runs
     with pytest.raises(KeyError, match="names no study"):
         context.plan_study("other", ["ToySystem"], **options)
     assert all(plan.question.endswith("?") for plan in STUDY_PLANS.values())
+
+
+def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short_budget(context):
+    smoke = STUDY_PLANS["smoke"]
+    register_method(MethodEntry("Generated", ToySystem, lambda position: {"folds": 3 + position}), replace=True)
+
+    batch = context.plan_study("smoke", ["ToySystem", "Generated"], uncertified="a test")
+
+    assert len(batch.items) == 2 * 3, "two methods, the first split of three tasks, the default config"
+    assert {(item.repeat, item.fold, item.config, item.study_name) for item in batch.items} == {(0, 0, 0, "smoke")}
+    assert {item.budget.fit_s for item in batch.items} == {smoke.budget.system_multiple * 900.0}, "toys are systems"
+    assert {item.budget.predict_s for item in batch.items} == {900.0}
+    assert settings_of(ToySystem, {}, batch.items[0].study).pipeline.validation == DefaultValidation(folds=3)
+
+    counts = {"ToySystem": 9, "Generated": 2}
+    more = context.plan_study("smoke", ["ToySystem", "Generated"], configs=counts, subset="full", uncertified="a test")
+    per_method = {name: {item.config for item in more.items if item.method == name} for name in counts}
+    assert per_method == {"ToySystem": set(range(5)), "Generated": {0, 1}}, "a shorter list runs whole"
+    assert len(more.items) == (5 + 2) * 3 * 3, "every split when the plan names the full subset"
+
+    of_smoke = context.of_study("smoke", n_configs={"Generated": 2})
+    assert of_smoke.policy == smoke.budget
+    assert (of_smoke.configs_of("Generated"), of_smoke.configs_of("ToySystem")) == (2, 1)
+    assert len(of_smoke.planned("Generated", "pilot")) == 3 * 2
+    assert context.of_study("smoke").configs_of("Generated") == 1
+    assert context.of_study("temporal-gap").policy == context.policy
+    with pytest.raises(KeyError, match="names no study"):
+        context.of_study("other")

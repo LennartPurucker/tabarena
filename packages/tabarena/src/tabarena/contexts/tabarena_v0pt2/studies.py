@@ -3,7 +3,8 @@
 A study is a plan with other settings of a method, another budget policy or other seeds. Its results are stored
 under its name (:func:`tabarena.store.layout.study_arena`) and are in no leaderboard. The functions here put the
 entries of a study next to the board entries of the same methods. :data:`STUDY_PLANS` are the studies the arena
-names: what each changes and the tasks it runs on, so a plan needs the name alone.
+names: what each changes and the tasks it runs on, so a plan needs the name alone. One of them, ``smoke``, is the
+end-to-end check of the benchmark itself: every task of a release under a short budget.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import pandas as pd
 
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 from tabarena.pipeline import DefaultValidation
+from tabarena.run import BudgetPolicy
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -29,6 +31,10 @@ STUDY_COLUMNS = (*COLUMNS, "study", "seed_replicate")
 """The columns of :func:`study_entries`: the entry columns, the study (empty on the board), the seed replicate."""
 ENTRY = ["method", "base_method", "dataset"]
 SPLIT = ["repeat", "outer_fold"]
+
+
+def _every_task(spec: TaskSpec) -> bool:
+    return True
 
 
 def _temporal(spec: TaskSpec) -> bool:
@@ -55,6 +61,12 @@ class StudyPlan:
     off. An element replaces the method's whole: a method with a validation of its own gets the one named here."""
     on: Callable[[TaskSpec], bool]
     """Whether the study runs on a task. A task on which the change changes nothing is left out."""
+    budget: BudgetPolicy | None = None
+    """The budget policy of the study; the arena's when ``None``."""
+    subset: str | None = None
+    """The subset of the arena the study runs on when a plan names none; ``full`` when ``None``."""
+    configs: int | None = None
+    """The configs per method when a plan names no count; the arena's count when ``None``."""
 
 
 STUDY_PLANS: dict[str, StudyPlan] = {
@@ -79,10 +91,22 @@ STUDY_PLANS: dict[str, StudyPlan] = {
             {"validation": DefaultValidation(keep_entities_apart=False)},
             _temporal_with_entities,
         ),
+        StudyPlan(
+            "smoke",
+            "Does every stage run end to end on every task of the release, from the plan to a leaderboard?",
+            {"validation": DefaultValidation(folds=3)},
+            _every_task,
+            budget=BudgetPolicy(a=0.0, b=1.0, fit_min_s=900.0, fit_max_s=900.0, system_multiple=2.0),
+            subset="pilot",
+            configs=1,
+        ),
     )
 }
-"""The three ablations of the default validation on temporal tasks. Each is read against the board with
-:func:`against_board`."""
+"""The three ablations of the default validation on temporal tasks, each read against the board with
+:func:`against_board`, and ``smoke``, the check of the run path: the first split of every task, the default
+config, three inner folds, 15 minutes for a fit and for a prediction, and 30 minutes for the fit of a system.
+:meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a study as a leaderboard of
+its own."""
 
 
 def study_entries(

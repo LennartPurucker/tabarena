@@ -176,6 +176,8 @@ TabArena-v0.2 runs on Data Foundry releases through a run path of its own (`taba
 
 Certify checks a method once per version before a plan schedules it (`python -P -m tabarena.certify <Method>`, or `tabflow certify --store <run store> --method <Method>` to run it on a machine of a backend and keep the certificate in the run store). It has three tiers. `fast` holds the gates of the arena. `large` adds a dataset of a release (`--task`, `--release`). `contamination` asks whether a pretrained model predicts the test rows of a release better in their published column order (`--tier contamination --release <name@version>`, optionally `--datasets`); the arena does not require it yet.
 
+A smoke run takes every stage once, from the plan to a leaderboard, in a few machine hours: `scripts/run_v0pt2_smoke.py plan --release <name@version> --store <root>` plans a small roster under the study `smoke` (the first split of every task, the default config unless the roster names a count, three inner folds, 15 minutes per fit and per prediction, 30 minutes for a system), one run store per kind of machine, and prints the `tabflow` commands that run them. `scripts/run_v0pt2_smoke.py evaluate --release <name@version> --run <run store>... --out <folder>` packs the stores, evaluates them as the study and writes `leaderboard.csv`, `leaderboard.png` and the website output. A study's results are in no leaderboard of the arena, so the run can be repeated after any change to the run path.
+
 The website output of v0.2 comes from the context:
 
 ```python

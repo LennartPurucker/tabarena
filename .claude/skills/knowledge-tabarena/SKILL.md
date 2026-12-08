@@ -177,6 +177,7 @@ name that is gone.
 | R-STORE-6 | Results are read for a release. A record counts when it is of the dataset build the release holds (the same fit key), with scores under the release's scorer (the same score fingerprint): the stored ones, or the ones a rescore of the upload wrote. Any other record is no record of its planned item. | `tabarena/store/source.py::for_release` |
 | R-STORE-7 | A study is a plan that departs from the arena: other settings of a method, another budget policy, a seed replicate other than 0. It needs a name, its items and records state the name, and its results are stored under `<arena>.study/<name>`, beside the board results of the method and never as their live upload. | `tabarena/store/layout.py::study_arena` |
 | R-STORE-8 | A study the arena names carries its change and the tasks it runs on, so a plan needs the name alone. A task on which the change changes nothing is not planned. An item stores the elements of a study override as references. | `tabarena/contexts/tabarena_v0pt2/studies.py::STUDY_PLANS` |
+| R-STORE-9 | A study may name a budget policy, a subset and a config count of its own. A plan of the study takes them unless the caller names others, and its results are evaluated under them (`TabArenaV0pt2Context.of_study`), so a record is held against the deadline it ran under. `smoke` is such a study: every stage once on the first split of every task, under a short budget. | `tabarena/contexts/tabarena_v0pt2/studies.py::StudyPlan` |
 
 ### Arenas
 

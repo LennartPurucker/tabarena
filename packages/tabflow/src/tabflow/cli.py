@@ -40,7 +40,6 @@ def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
 
     context = TabArenaV0pt2Context(args.release)
     options = {
-        "subset": args.subset,
         "datasets": args.dataset or None,
         "configs": args.configs,
         "seed_replicates": args.seed_replicate or (0,),
@@ -48,9 +47,9 @@ def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
         "uncertified": args.uncertified,
     }
     try:
-        if args.study in STUDY_PLANS:  # a study the arena names brings its change and its tasks
-            return context.plan_study(args.study, args.method, **options)
-        return context.plan(args.method, study_name=args.study, **options)
+        if args.study in STUDY_PLANS:  # a study the arena names brings its change, its tasks and its budget
+            return context.plan_study(args.study, args.method, subset=args.subset, **options)
+        return context.plan(args.method, subset=args.subset or "full", study_name=args.study, **options)
     except (CertificateError, ValueError) as error:  # no certificate, a study without a name or without a task
         print(error, file=sys.stderr)
         return None
@@ -398,7 +397,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--arena", choices=ARENAS, help="plan as this arena does: its budgets, config count and certificate gate"
     )
-    sub.add_argument("--subset", default="full", help="with --arena: a subset of the arena")
+    sub.add_argument(
+        "--subset", help="with --arena: a subset of the arena; when absent, the subset of a named study, else full"
+    )
     sub.add_argument(
         "--seed-replicate",
         type=int,
@@ -409,8 +410,9 @@ def parser() -> argparse.ArgumentParser:
         "--study",
         default="",
         help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
-        "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together) is planned with its "
-        "change, on the tasks it runs on",
+        "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together, smoke) is planned with "
+        "its change, on the tasks it runs on. smoke is the end-to-end check: the first split of every task, the "
+        "default config, 15 minutes per fit",
     )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")
