@@ -7,7 +7,8 @@ Every path is derived from fingerprints, so an entry never changes once written.
   <step>@.../<dataset>/<data_fp>/values-<column>.parquet         scope value: one row per distinct value
   <step>@.../<dataset>/<data_fp>/rows.parquet                    scope row: one row per dataset row
   <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.parquet   scope split: the train and the test rows
-  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.unused    scope split: no column of the step was left there
+  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>-<pipeline>.unused    scope split: a note that the
+                                                                 pipeline left no column of the step there
 """
 
 from __future__ import annotations
@@ -233,27 +234,35 @@ class FeatureCache:
                 return new
         raise RuntimeError(f"{self.hub} changed under {PUBLISH_TRIES} tries to publish to it; nothing was written.")
 
-    def split_built(self, step: FeatureStep) -> bool:
+    def split_built(self, step: FeatureStep, *, context: str) -> bool:
         """Whether the local folder holds something of a split step for the bound split.
 
-        That is an entry under any parameters and any steps before it, or the note that the step had no column
-        left there. It reads names only, so an entry for other rows than a run asks for counts as well.
+        That is an entry under any parameters and any steps before it, or the note of the pipeline ``context``
+        that the step had no column left there (:meth:`note_unused`). It reads names only, so an entry or a
+        note for other rows than a run asks for counts as well.
         """
         found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern))
-        return any(p.suffix in (".parquet", UNUSED) for p in found)
+        return any(p.suffix == ".parquet" or p.name.endswith(f"-{context}{UNUSED}") for p in found)
 
-    def note_unused(self, step: FeatureStep, *, rows_hash: str) -> str | None:
+    def note_unused(self, step: FeatureStep, *, rows_hash: str, context: str) -> str | None:
         """Note that a cached split step finds none of its columns on the rows of the bound split.
 
         The steps before it took them away there, so it does not run and has no entry. A run never reads the
         note. It tells the check of a launch, which reads what a task declares and expects an entry, that the
         split was built and has none.
 
+        Args:
+            step: The step.
+            rows_hash: The hash of the train rows.
+            context: Names the sampler and the feature steps that left no column. Under other ones the step
+                can have columns on the same split, so the note counts for these only.
+
         Returns:
             The relative path of the note, or ``None`` when it is there already.
         """
         s = self.split
-        path = f"{_root(step, [])}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows_hash}{UNUSED}"
+        name = f"r{s['repeat']}_f{s['fold']}-{rows_hash}-{context}{UNUSED}"
+        path = f"{_root(step, [])}/{s['dataset']}/{s['fit_key']}/{name}"
         file = self.local / path
         if file.exists():
             return None
@@ -347,13 +356,15 @@ class FeatureCache:
         return file
 
 
-def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainData, test: TestData) -> list[str]:
+def build_split_entries(
+    steps: FeatureSteps, cache: FeatureCache, train: TrainData, test: TestData, *, context: str = ""
+) -> list[str]:
     """Compute the split steps of ``steps`` on one outer split and store their entries. Returns the paths written.
 
     A step whose entry the local folder holds is read and not computed, so building again costs the steps that
-    are still missing. A cached split step that finds none of the columns the task declares for it, since the
-    steps before it took them away on these rows, gets a note instead of an entry
-    (:meth:`FeatureCache.note_unused`).
+    are still missing. A cached split step that finds none of its columns, since the steps before it took them
+    away on these rows, gets a note instead of an entry (:meth:`FeatureCache.note_unused`) when ``context``
+    names the sampler and the steps. A step that names columns the rows never had gets none.
     """
     X, X_test, info, written = train.X, test.X, train.info, []
     rows, made_by, by_dataset = rows_hash(train.X.index), {}, steps.dataset_cached(info)
@@ -361,8 +372,9 @@ def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainDa
         declared = step.consumes(info) if step.scope != "fold" else []
         columns = [c for c in declared if c in X.columns]
         if not columns:
-            if declared and step.cached and step.scope == "split" and cache.split is not None:
-                note = cache.note_unused(step, rows_hash=rows)
+            taken_away = any(c in train.X.columns for c in declared)
+            if taken_away and context and step.cached and step.scope == "split" and cache.split is not None:
+                note = cache.note_unused(step, rows_hash=rows, context=context)
                 written += [note] if note else []
             continue
         upstream = [ref_of(steps[u]) for u in sorted({made_by[c] for c in columns if c in made_by})]

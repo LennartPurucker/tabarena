@@ -156,6 +156,7 @@ def _features(args: argparse.Namespace) -> int:
     to its workers and ``--publish`` sends them to a cache.
     """
     from tabarena.pipeline import FeatureCache
+    from tabarena.pipeline.feature_cache import UNUSED
     from tabarena.run import build_features
 
     store = RunStore.open(args.store)
@@ -201,7 +202,9 @@ def _features(args: argparse.Namespace) -> int:
                 keep()
 
         written = build_features(store.batch(), args.mirror, say=say)
-        print(f"{len(written):,} feature cache entries computed into {cache.local}.")
+        notes = sum(path.endswith(UNUSED) for path in written)
+        noted = f", {notes:,} of them notes of a step that has no column left on a split" if notes else ""
+        print(f"{len(written):,} feature cache entries computed into {cache.local}{noted}.")
         if args.keep:
             keep()
             print(f"{count:,} feature cache files kept in the run store {args.store}.")

@@ -488,6 +488,15 @@ class _SplitC(FeatureStep):
         return X * 2
 
 
+@element("test_split_no_such", version=1)
+@dataclass(frozen=True)
+class _SplitNoSuch(_SplitC):
+    """A cached split step that names a column no toy task has."""
+
+    def consumes(self, info):
+        return ["no_such_column"]
+
+
 def test_the_launch_the_builder_and_the_run_agree_on_a_value_step_behind_another(tmp_path):
     """One of the two columns of the value step is taken away before it: no entry is built, asked for or read."""
     features = FeatureSteps((("take", _TakeC()), ("two", _ValueTwo())))
@@ -540,6 +549,22 @@ def test_a_split_step_whose_columns_are_all_taken_away_gets_a_note_from_the_buil
     assert (mirror / "features" / note.split("/")[0] / "step.json").is_file()
     assert features_lacking(batch, mirror) == []
     assert build_features(batch, mirror) == [], "a note that is there is not written again"
+    # the note is of these steps: where nothing takes the column away the step has an entry to lack
+    _value_toy("AliveToy", FeatureSteps((("split", _SplitC()),)))
+    alive = WorkBatch(items=(toy_item(task, method="AliveToy"),), release="none", lock_hash="", code_sha="")
+    assert features_lacking(alive, mirror) == ["test_split_c@1 for toy (1 split)"]
+    both = WorkBatch(items=(*batch.items, *alive.items), release="none", lock_hash="", code_sha="")
+    assert features_lacking(both, mirror) == ["test_split_c@1 for toy (1 split)"]
+    # and of this sampler: other rows can have what these lack
+    sampled = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=60)))}
+    other_rows = toy_item(task, method="DeadToy", study=sampled)
+    fewer = WorkBatch(items=(other_rows,), release="none", lock_hash="", code_sha="")
+    assert features_lacking(fewer, mirror) == ["test_split_c@1 for toy (1 split)"]
+    # a step that names a column the task never had is no step whose columns were taken away: no note
+    _value_toy("NamesNothing", FeatureSteps((("split", _SplitNoSuch()),)))
+    broken = WorkBatch(items=(toy_item(task, method="NamesNothing"),), release="none", lock_hash="", code_sha="")
+    assert build_features(broken, mirror) == []
+    assert features_lacking(broken, mirror) == ["test_split_no_such@1 for toy (1 split)"]
     elsewhere = tmp_path / "elsewhere"  # the note travels as an entry does: from the cache into another mirror
     fetched = item_module.prefetch_features(
         batch, elsewhere, env=RunEnv(out=tmp_path, feature_cache=str(mirror / "features"))

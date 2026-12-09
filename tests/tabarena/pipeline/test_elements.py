@@ -34,8 +34,12 @@ def test_a_reference_rebuilds_its_element():
     assert ref.params["folds"] == 5 and ref.params["stop_fraction"] is None
     assert from_ref(ref) == splitter
     assert from_ref({"id": "holdout", "version": 3, "params": {"fraction": 0.25}}) == Holdout(0.25)
-    with pytest.raises(ValueError, match="No element"):
+    with pytest.raises(
+        ValueError, match="No element 'holdout' at version 99 .* has version 3 of it.* plan the batch again"
+    ):
         from_ref({"id": "holdout", "version": 99, "params": {}})
+    with pytest.raises(ValueError, match="No element 'no_such_element' .* has no element of that id"):
+        from_ref({"id": "no_such_element", "version": 1, "params": {}})
 
 
 def test_the_elements_that_are_not_the_default_ones_are_named_as_tags():

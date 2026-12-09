@@ -256,8 +256,9 @@ def features_lacking(
     reads them before it: the type step reads the columns of the group context and leaves them in place.
     What the steps before it leave of those columns on a split shows only when they run. Where they leave
     none, the step does not run and has no entry, and the builder of the entries leaves a note in its place
-    (:meth:`~tabarena.pipeline.feature_cache.FeatureCache.note_unused`), which counts here. A step that names
-    a column its task does not have is reported for good; the step suite refuses such a step
+    (:meth:`~tabarena.pipeline.feature_cache.FeatureCache.note_unused`), which counts here for the items with
+    that sampler and those feature steps. A step that names only columns its task does not have gets neither
+    and is reported for good; the step suite refuses such a step
     (:func:`~tabarena.pipeline.checks.check_feature_step`).
 
     Args:
@@ -271,7 +272,7 @@ def features_lacking(
     """
     mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
     cache = FeatureCache(None, mirror / "features")
-    steps_of: dict[tuple, FeatureSteps] = {}
+    steps_of: dict[tuple, tuple[FeatureSteps, str]] = {}
     reads_of: dict[tuple, tuple[dict, set[str]]] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
@@ -281,11 +282,12 @@ def features_lacking(
             continue
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
         if method not in steps_of:
-            steps_of[method] = build(item.method, item.config, item.study).settings.pipeline.features
+            pipe = build(item.method, item.config, item.study).settings.pipeline
+            steps_of[method] = (pipe.features, _steps_context(pipe))
         if item.task.name not in tasks:
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
-        task, features = tasks[item.task.name], steps_of[method]
+        task, (features, context) = tasks[item.task.name], steps_of[method]
         bound = cache.bound(
             dataset=task.name,
             data_fp=task.spec.fingerprints.data,
@@ -301,12 +303,13 @@ def features_lacking(
             ref = ref_of(step)
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
             expected = step.cached and (step.scope == "split" or name in by_dataset)
-            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold)
+            noted = context if step.scope == "split" else ""  # a note is of one sampler and its steps
+            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold, noted)
             if not expected or key in looked:
                 continue
             looked.add(key)
             if step.scope == "split":
-                held = bound.split_built(step)
+                held = bound.split_built(step, context=context)
             else:
                 paths = bound.paths(step, list(columns), upstream=[], rows_hash="")
                 held = all((cache.local / path).exists() for path in paths.values())
@@ -316,6 +319,13 @@ def features_lacking(
         f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'})"
         for (step, name), found in sorted(splits.items())
     ]
+
+
+def _steps_context(pipe: Pipeline) -> str:
+    """Names the sampler and the feature steps of a pipeline: they decide which columns a step finds on a split."""
+    refs = pipe.refs()
+    elements = [dataclasses.asdict(refs["sampler"]), dataclasses.asdict(refs["features"])]
+    return hashlib.sha256(json.dumps(elements, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:
@@ -424,7 +434,8 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
                 metric=task.info.metric,
             )
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
-            written += build_split_entries(pipe.features, bound, split.train(rows), split.test())
+            context = _steps_context(pipe)
+            written += build_split_entries(pipe.features, bound, split.train(rows), split.test(), context=context)
     return written
 
 

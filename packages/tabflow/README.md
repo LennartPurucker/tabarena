@@ -31,7 +31,8 @@ steps) into the mirror, and `prepare --features` fetches the ones a cache holds.
 that has no entry. `launch --require-features` fails the item instead, so every method of a run reads the same
 columns with the same seconds: launch a board run with it, after `features` computed what was missing. It needs
 `--mirror`. With a mirror the launching machine sees (the one it ships, or a shared disk), it starts no machine
-while a cached step has no entry there for a task of its items.
+while a cached step has no entry there for a task of its items. Where a step has no column left on a split,
+`features` writes a note in place of the entry, which that check reads.
 
 `estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run
 it is a bound: every item at its deadlines. With `--measured STORE` an item is expected to take the mean time

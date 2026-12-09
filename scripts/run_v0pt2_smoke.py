@@ -264,6 +264,11 @@ def _unfinished(runs: list[Path], method: str) -> list[str]:
     return lines
 
 
+def _has_record(run: Path, method: str) -> bool:
+    """Whether an item of ``method`` ended in a run store: a folder with a heartbeat alone is of an item that did not."""
+    return any((run / "items" / method).rglob("record.json"))
+
+
 def _packed(runs: list[Path], methods: list[str], bucket: Path, packs: Path, release: str) -> bool:
     """Pack every method over its run stores and upload it into the folder that stands for the bucket."""
     from tabarena.store.cli import main as store_cli
@@ -272,7 +277,7 @@ def _packed(runs: list[Path], methods: list[str], bucket: Path, packs: Path, rel
         pack = packs / method
         packed = ["pack", "--out", str(pack), "--method", method, "--study", STUDY]
         for run in runs:
-            if (run / "items" / method).is_dir():
+            if _has_record(run, method):
                 packed += ["--items", str(run / "items")]
         uploaded = ["upload", "--run", str(pack), "--arena", ARENA, "--method", method, "--root", str(bucket)]
         if store_cli(packed) or store_cli([*uploaded, "--no-dry-run"]):
@@ -308,7 +313,7 @@ def _evaluate(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
-    absent = [method for method in counts if not any((run / "items" / method).is_dir() for run in runs)]
+    absent = [method for method in counts if not any(_has_record(run, method) for run in runs)]
     if absent:  # reached with failures allowed only
         print(f"Left out, as none of its items has a record: {', '.join(absent)}.", file=sys.stderr)
         counts = {method: count for method, count in counts.items() if method not in absent}
@@ -343,11 +348,10 @@ def _evaluate(args: argparse.Namespace) -> int:
         print(f"Left out, as no reference has a result there: {', '.join(unfilled)}.")
         evaluation = evaluation.on(set(results.dataset) - set(unfilled))
     entries = sorted(set(evaluation.results.method))
-    board_written = len(entries) >= 2  # an Elo compares entries
-    if not board_written:
+    if len(entries) < 2:  # an Elo compares entries
         evaluation.results.to_csv(out / "results.csv", index=False)
         if unfinished or absent:
-            missing = "no other planned method has a result, as the lines above say."
+            missing = "no other planned method is complete, as the lines above say."
         else:
             missing = "plan a second config (--method NAME=2) or a second method for a board."
         print(
@@ -365,8 +369,7 @@ def _evaluate(args: argparse.Namespace) -> int:
             print(f"{len(tables):,} website tables written below {out / 'site'}.")
         print(f"The leaderboard is {out / 'leaderboard.csv'}, its figure {out / 'leaderboard.png'}.")
     if unfinished:
-        what = "This board has imputed cells and" if board_written else "Planned items did not finish: this"
-        print(f"{what} is no result of a smoke run.", file=sys.stderr)
+        print("Planned items did not finish: this is no result of a smoke run.", file=sys.stderr)
         return 1
     print("The smoke run passed: every planned item of every method finished, and no cell is imputed.")
     return 0
