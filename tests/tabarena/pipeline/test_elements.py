@@ -132,6 +132,13 @@ def test_samplers():
     budget = SimpleNamespace(train=300, test=None)
     assert np.array_equal(ContainerSample()(rows, budget=budget, seed=1, ctx=None), np.arange(0, 1000, 2))
     assert len(StratifiedSubsample(max_rows=400)(rows, budget=budget, seed=1, ctx=None)) == 300
+    # a bound on the cells gives a wide task fewer rows: the rows times the feature columns the task ships
+    columns = list(train.X.columns)
+    rows.info = SimpleNamespace(problem_type=train.info.problem_type, features=columns)
+    wide = StratifiedSubsample(max_rows=400, max_cells=120 * len(columns))
+    assert len(wide(rows, budget=None, seed=1, ctx=None)) == 120
+    assert len(StratifiedSubsample(max_rows=400, max_cells=10**9)(rows, budget=None, seed=1, ctx=None)) == 400
+    assert len(StratifiedSubsample(max_rows=400, max_cells=1)(rows, budget=None, seed=1, ctx=None)) == 1
     assert len(StratifiedSubsample(max_rows=200)(rows, budget=None, seed=1, ctx=None)) == 200
     assert len(StratifiedSubsample(max_rows=5000)(rows, budget=None, seed=1, ctx=None)) == 1000
     assert not ContainerSample.seeded and StratifiedSubsample.seeded
