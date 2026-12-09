@@ -16,7 +16,11 @@ what the method computes without changing a declaration, so such a change is fro
 python -P -m tabarena.method.history check
 python -P -m tabarena.method.history freeze LightGBM --note "text step: 64 components"
 python -P -m tabarena.method.history freeze LightGBM --code-change --note "wrapper: categories keep their order"
+python -P -m tabarena.method.history freeze --before-release
 ```
+
+Versions count from the first release of an arena's results. Until then a history has one entry at version 1, and
+a change is written into that entry (``--before-release``) with no new version.
 
 A history is kept once per method, under its name in TabArena's registries. A run may call a model by its display
 name (``Linear`` for ``LinearModel``) and calls a system by the name of its config generator (``AutoGluon`` for
@@ -281,6 +285,16 @@ def lineage(name: str, folder: str | Path | None = None) -> list[Origin]:
     return found
 
 
+def lineage_cycle(name: str, folder: str | Path | None = None) -> list[str] | None:
+    """The methods of a circle in where ``name`` comes from, starting at the one stated twice; ``None`` without one."""
+    walked = [registry_name(name)]
+    while (origin := derived_from(walked[-1], folder)) is not None:
+        if origin.method in walked:
+            return [*walked[walked.index(origin.method) :], origin.method]
+        walked.append(origin.method)
+    return None
+
+
 def current_version(name: str, folder: str | Path | None = None) -> str:
     """The version of the method ``name`` its history ends with; empty for a method without a history."""
     versions = read_history(name, folder)
@@ -319,6 +333,20 @@ def _changes(old: Any, new: Any, path: str = "") -> list[str]:
     return [] if old == new else [path]
 
 
+def _origin_fault(name: str, folder: str | Path | None) -> str | None:
+    """What is wrong with where the history of ``name`` says the method comes from; ``None`` when nothing is."""
+    circle = lineage_cycle(name, folder)
+    if circle is not None:
+        return f"{name}: the histories state a circle of methods made from each other: {' from '.join(circle)}."
+    origin = derived_from(name, folder)
+    if origin is not None and origin.version not in {v.version for v in read_history(origin.method, folder)}:
+        return (
+            f"{name}: its history says it was made from version {origin.version!r} of {origin.method}, and the "
+            f"history of {origin.method} has no such version."
+        )
+    return None
+
+
 def stale(name: str, folder: str | Path | None = None) -> str | None:
     """Why the history of the method ``name`` does not cover its settings as they are; ``None`` when it does."""
     from tabarena.method.registry import method_entry
@@ -330,12 +358,9 @@ def stale(name: str, folder: str | Path | None = None) -> str | None:
     edited = [v.version for v in versions if fingerprint(v.frozen) != v.fingerprint]
     if edited:
         return f"{name}: the entries of the versions {edited} were edited after they were frozen."
-    origin = derived_from(name, folder)
-    if origin is not None and origin.version not in {v.version for v in read_history(origin.method, folder)}:
-        return (
-            f"{name}: its history says it was made from version {origin.version!r} of {origin.method}, and the "
-            f"history of {origin.method} has no such version."
-        )
+    unfounded = _origin_fault(name, folder)
+    if unfounded is not None:
+        return unfounded
     entry = method_entry(run_name(name))
     stated = settings_of(entry.cls, entry.config(0)).version
     last, now = versions[-1], frozen(name)
@@ -366,8 +391,12 @@ def freeze(
     folder: str | Path | None = None,
     code_change: bool = False,
     derived_from: str | None = None,
+    before_release: bool = False,
 ) -> Version | None:
     """Append the settings of the method ``name`` as they are to its history, as a new version.
+
+    Versions count from the first release of the benchmark. Until then a history has one entry, and a change is
+    written into that entry (``before_release``) with no new version.
 
     Args:
         name: The registry name.
@@ -379,14 +408,18 @@ def freeze(
             changed what it computes (its wrapper, the pin of its package), which no setting shows.
         derived_from: The method this one was made from, for the first entry of a new method: the history
             then states that method and the version it has now (:func:`lineage`).
+        before_release: Write the settings as they are into the one entry of the history, which keeps its
+            version, for a change made before the first release. A history without an entry gets its first one.
 
     Returns:
-        The new entry, or ``None`` when the last entry holds these settings already and no code changed.
+        The new entry (with ``before_release`` the entry as it is written), or ``None`` when the last entry holds
+        these settings already and no code changed.
 
     Raises:
         ValueError: The history has a version of that name, the name cannot name a version, a code change
-            comes without a note of what changed, or ``derived_from`` comes with a history that has an entry,
-            names the method itself or names a method without a history.
+            comes without a note of what changed, ``derived_from`` comes with a history that has an entry,
+            names the method itself or names a method without a history, or ``before_release`` comes with a
+            history of several versions, with ``version`` or with ``code_change``.
     """
     versions, now = read_history(name, folder), frozen(name)
     if code_change and not note:
@@ -400,8 +433,17 @@ def freeze(
         if parent == registry_name(name) or not current_version(parent, folder):
             raise ValueError(f"{name} cannot be made from {derived_from}: name another method that has a history.")
         origin = {"method": parent, "version": current_version(parent, folder)}
+    if before_release and (version is not None or code_change or len(versions) > 1):
+        raise ValueError(
+            f"{name}: only the one entry of a history is written again before the first release, and it keeps "
+            f"its version. The history has {len(versions)} versions."
+            if len(versions) > 1
+            else f"{name}: the entry that is written again before the first release keeps its version."
+        )
     if versions and versions[-1].frozen == now and not code_change:
         return None
+    if before_release and versions:
+        version, note, versions = versions[0].version, note or versions[0].note, []
     taken = {v.version for v in versions}
     if version is None:
         version = next(str(n) for n in range(len(versions) + 1, 2 * len(versions) + 2) if str(n) not in taken)
@@ -459,10 +501,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar="METHOD",
         help="freeze: the method the one named was made from, for the first version of a new method",
     )
+    top.add_argument(
+        "--before-release",
+        action="store_true",
+        help="freeze: write the settings as they are into the one entry of each history, which keeps its version; "
+        "for a change before the first release of the benchmark",
+    )
     top.add_argument("--folder", help="the folder of the histories; the one of TabArena's registries when absent")
     args = top.parse_args(argv)
     names = args.methods or registry_methods()
     if args.command == "check":
+        given = {"--version": args.version, "--note": args.note, "--code-change": args.code_change}
+        given |= {"--derived-from": args.derived_from, "--before-release": args.before_release}
+        if any(given.values()):
+            top.error(f"check freezes nothing: {', '.join(flag for flag, value in given.items() if value)}")
         found = [why for name in names if (why := stale(name, args.folder)) is not None]
         print("\n".join(found) if found else f"The histories of {len(names):,} methods cover their settings.")
         if not args.methods and unbuilt():
@@ -482,6 +534,7 @@ def main(argv: list[str] | None = None) -> int:
             folder=args.folder,
             code_change=args.code_change,
             derived_from=args.derived_from,
+            before_release=args.before_release,
         )
         if new is not None:
             origin = derived_from(name, args.folder)

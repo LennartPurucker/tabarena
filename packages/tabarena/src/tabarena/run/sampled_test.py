@@ -31,8 +31,9 @@ class SampledTest:
     group, else the scored unit) is kept whole, so a prediction that reads the other rows of its group reads the
     same rows as on the whole side. A unit with more rows than the sample has room for is left out; when no unit
     fits, part of the smallest one is drawn. Labels are not read, so the classes are not balanced: a sample
-    can lack a class, and a metric that needs two then cannot score it. Keep the sample large enough for the
-    rarest class of the tasks it is used on.
+    can lack a class, and a metric that needs two then gives no finite score. Such an item fails
+    (:class:`SampleNotScoredError`), as a failure of the study and not of the method. Keep the sample large
+    enough for the rarest class of the tasks it is used on.
     """
 
     max_rows: int
@@ -70,6 +71,10 @@ class SampledTest:
         return dataclasses.asdict(self)
 
 
+class SampleNotScoredError(ValueError):
+    """The metric of a task gives no finite score on the sampled test rows of a split."""
+
+
 def positions_in(whole: np.ndarray, rows: pd.Index | np.ndarray) -> np.ndarray | None:
     """Where stored test predictions stand in their test side; ``None`` when they are the whole side.
 
@@ -96,4 +101,4 @@ def sampled_rows(test_sample: dict | None, index: TestIndex, *, seed: int) -> np
     return None if test_sample is None else SampledTest(**test_sample).positions(index, seed=seed)
 
 
-__all__ = ["SampledTest", "positions_in", "sampled_rows"]
+__all__ = ["SampleNotScoredError", "SampledTest", "positions_in", "sampled_rows"]

@@ -380,10 +380,15 @@ class TabArenaV0pt2Context:
         """
         import pandas as pd
 
-        from tabarena.contexts.tabarena_v0pt2.evaluation import evaluate
+        from tabarena.contexts.tabarena_v0pt2.evaluation import evaluate, scored_other_rows
         from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 
         states = {method: self.state(store, method, subset=subset) for method in methods}
+        apart = scored_other_rows(store, methods)
+        if apart:
+            raise ValueError(
+                "The methods of an evaluation are scored on the same test rows:\n  " + "\n  ".join(apart[:10])
+            )
         cells = self.cells(subset)
         frames = [
             self.entries(store, method, subset=subset, workers=workers, ks=ks)

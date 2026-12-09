@@ -170,7 +170,7 @@ class TaskScoredEnsembleScorer(EnsembleScorer):
         fold_of = np.zeros(len(train), dtype=np.int64) if parts is None else parts[at]
         report = Validation(oof=(oof,), fold_of=fold_of[None, :], kind="own")
         post = fit_post(calibration, decision, report, train, seed=side.seed)
-        rows = positions_in(side.reference.positions("test"), side.test_rows)  # a study predicts a sample
+        rows = positions_in(side.reference.positions("test"), side.test_rows) if side.sampled else None
         scores = side.reference.score(post.transform(raw), raw=as_scored(raw, info), rows=rows)
 
         results: dict[str, object] = {

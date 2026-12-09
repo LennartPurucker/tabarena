@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -46,7 +47,7 @@ from tabarena.run.recorder import (
     read_heartbeat,
     write_json,
 )
-from tabarena.run.sampled_test import sampled_rows
+from tabarena.run.sampled_test import SampleNotScoredError, sampled_rows
 from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
@@ -163,9 +164,15 @@ def _test_sample(
 def _scored(split: Split, final, raw, test_rows: np.ndarray | None = None):
     """The scores of the final prediction and of the raw output, the latter as labels when the metric takes labels."""
     try:
-        return split.score(final, raw=as_scored(raw, split.task.info), rows=test_rows)
+        scores = split.score(final, raw=as_scored(raw, split.task.info), rows=test_rows)
     except ValueError as error:
         raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
+    if test_rows is not None and not math.isfinite(scores.test_error):
+        raise SampleNotScoredError(
+            f"The metric gives no finite score on the {len(test_rows):,} sampled test rows of this split: a class "
+            "or a unit it needs is not among them. The study needs a larger sample of the test side."
+        )
+    return scores
 
 
 def _manifest_sha256(item: WorkItem, env: RunEnv) -> str | None:
@@ -273,9 +280,11 @@ def features_lacking(
 
     A run that requires its cached steps (``RunEnv.feature_cache_mode``) fails an item on an entry its mirror
     lacks, on the machine and after its setup. A launch of such a run reads this before it starts a machine. It
-    looks at the files of the mirror and computes nothing, so it finds a step without any entry for a task and
-    split: a cache that was not built or fetched for the batch, or the entries of another version of the step.
-    An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
+    looks at the files of the mirror and computes no step, so it finds a step without any entry for a task and
+    split: a cache that was not built or fetched for the batch, the entries of another version of the step, or
+    entries of the whole test side for a study that samples it (the sample is drawn here, from the role keys
+    of the test side). An entry for other train rows or other parameters than the item asks for shows on the
+    machine only. A value or
     row step has an entry only where it is the first to read every one of its columns
     (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
@@ -302,6 +311,7 @@ def features_lacking(
     reads_of: dict[tuple, tuple[dict, set[str]]] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
+    drawn: dict[tuple, FeatureCache] = {}
     splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
     for item in batch.items:
         if (methods and item.method not in methods) or (datasets and item.task.name not in datasets):
@@ -316,13 +326,7 @@ def features_lacking(
         task, (features, elements) = tasks[item.task.name], steps_of[method]
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
         context = _steps_context(elements, seeds.data)
-        bound = cache.bound(
-            dataset=task.name,
-            data_fp=task.spec.fingerprints.data,
-            fit_key=task.fit_key,
-            repeat=item.repeat,
-            fold=item.fold,
-        )
+        bound = _split_cache(cache, task, item, seeds.data, drawn)
         if (method, task.name) not in reads_of:
             reads_of[method, task.name] = (features.first_reads(task.info), features.dataset_cached(task.info))
         reads, by_dataset = reads_of[method, task.name]
@@ -332,7 +336,9 @@ def features_lacking(
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
             expected = step.cached and (step.scope == "split" or name in by_dataset)
             noted = context if step.scope == "split" else ""  # a note is of one sampler, its steps and a seed
+            tested = bound.split.get("test_rows", "") if step.scope == "split" else ""
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold, noted)
+            key = (*key, tested)
             if not expected or key in looked:
                 continue
             looked.add(key)
@@ -347,6 +353,26 @@ def features_lacking(
         f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'})"
         for (step, name), found in sorted(splits.items())
     ]
+
+
+def _split_cache(cache: FeatureCache, task: Task, item: WorkItem, data_seed: int, drawn: dict) -> FeatureCache:
+    """The cache bound to the split of an item and to the test rows it predicts; ``drawn`` keeps it per split.
+
+    The sample of a study's item is drawn from the role keys of its test side, as the run draws it.
+    """
+    key = (task.name, item.repeat, item.fold, data_seed, json.dumps(item.test_sample, sort_keys=True))
+    if key not in drawn:
+        bound = cache.bound(
+            dataset=task.name,
+            data_fp=task.spec.fingerprints.data,
+            fit_key=task.fit_key,
+            repeat=item.repeat,
+            fold=item.fold,
+        )
+        if item.test_sample is not None:
+            _, bound = _test_sample(item, task.split(item.repeat, item.fold), data_seed, bound)
+        drawn[key] = bound
+    return drawn[key]
 
 
 def _steps_elements(pipe: Pipeline) -> str:
@@ -385,6 +411,7 @@ def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | Non
     cache = FeatureCache(env.feature_cache, mirror / "features", mode=env.feature_cache_mode)
     steps_of: dict[tuple, tuple] = {}
     tasks: dict[str, Task] = {}
+    drawn: dict[tuple, FeatureCache] = {}
     patterns: set[str] = set()
     for item in batch.items:
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
@@ -394,13 +421,8 @@ def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | Non
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
         task = tasks[item.task.name]
-        split = cache.bound(
-            dataset=task.name,
-            data_fp=task.spec.fingerprints.data,
-            fit_key=task.fit_key,
-            repeat=item.repeat,
-            fold=item.fold,
-        )
+        seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
+        split = _split_cache(cache, task, item, seeds.data, drawn)
         patterns.update(pattern for _, step in steps_of[method] for pattern in split.patterns(step))
     return cache.prefetch(patterns)
 

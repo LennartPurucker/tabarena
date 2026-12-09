@@ -29,7 +29,7 @@ from tabarena.store import (
 from tabarena.store.cli import main
 from tabarena.store.folder import folder_bucket
 
-from .helpers import ARENA, RELEASE, run
+from .helpers import ARENA, RELEASE, register_toys, release, run
 
 
 @pytest.fixture
@@ -140,6 +140,39 @@ def test_a_study_on_a_sample_of_the_test_side_is_verified_against_a_new_draw(sam
         ]
     other_seed = record.model_copy(update={"seeds": dataclasses.replace(record.seeds, data=record.seeds.data + 1)})
     assert "test rows" in [line.split(":")[0] for line in mismatches(other_seed, held, reference)]
+    # the board predicts every test row: a record of the board that states a sample is no record of the board
+    on_board = record.model_copy(update={"item": record.item.model_copy(update={"study": ""})})
+    assert [line.split(":")[0] for line in mismatches(on_board, held, reference)] == ["test_sample"]
+    assert "the board predicts every row" in mismatches(on_board, held, reference)[0]
+    named_none = [line for line in mismatches(stating({"max_rows": 0}), held, reference) if "names no sample" in line]
+    assert len(named_none) == 1 and named_none[0].startswith("test_sample: the record states {'max_rows': 0}")
+
+
+def test_a_sample_of_a_task_with_units_of_rows_holds_whole_units_and_is_verified(tmp_path, monkeypatch):
+    register_toys()
+    release(tmp_path, monkeypatch, grouped=True)
+    sample = {"max_rows": 80, "max_cells": None, "min_rows": 1}
+    run(tmp_path, "ToySystem", "toy_group", study_name="small", test_sample=sample)
+    write_references(RELEASE, tmp_path / "bucket", datasets=["toy_group"])
+    pack(tmp_path / "items" / "ToySystem", tmp_path / "packed", study="small")
+    upload(tmp_path / "packed", arena=ARENA, method="ToySystem", bucket=folder_bucket(tmp_path / "bucket"))
+    store = ResultStore(tmp_path / "bucket", ARENA).of_study("small")
+
+    record = store.record(method="ToySystem", config=0, dataset="toy_group", repeat=0, fold=0)
+    held, reference = store.arrays(record), store.reference(record)
+
+    assert record.status == "ok" and record.data.test_sample == sample
+    frame = get_release(RELEASE).task("toy_group").split(0, 0).test().X
+    units = frame.get("g", None)
+    predicted = set(held.pred_test.index)
+    assert 0 < len(predicted) <= 80 < len(reference.positions("test"))
+    if units is not None:  # a unit is in the sample with every row or with none
+        inside = units.index.isin(predicted)
+        assert set(units[inside]).isdisjoint(units[~inside])
+    store.verify(record)
+    store.verify(record, against="container")
+    assert mismatches(record, held, reference) == []
+    assert rescore(record, held, reference, reference.train_rows(held.fit_rows.to_numpy())) == record.scores
 
 
 def test_the_stored_predictions_of_a_sample_are_scored_again_and_ensembled_on_its_rows(sampled):
@@ -150,6 +183,10 @@ def test_the_stored_predictions_of_a_sample_are_scored_again_and_ensembled_on_it
     assert rescore(record, held, reference, train) == record.scores
     split = get_release(RELEASE).task("toy_multi").split(0, 0)
     assert rescore(record, held, split, split.train()) == record.scores, "the split of the container scores the same"
+    # only a record that states its sample is scored on fewer rows than the test side has
+    whole = record.model_copy(update={"data": record.data.model_copy(update={"test_sample": None})})
+    with pytest.raises(ValueError):
+        rescore(whole, held, reference, train)
     assert set(sampled.rows(record, "test").index) == set(held.pred_test.index)
 
     source = RecordSource(sampled, "ToyCalibrated")

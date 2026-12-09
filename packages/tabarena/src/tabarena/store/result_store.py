@@ -64,7 +64,15 @@ def mismatches(record: RunRecord, held: CoreArrays, reference: SplitReference) -
     held_against("uuid", data.uuid, spec.uuid)
     test_rows, predicted = held.pred_test.index, reference.positions("test")
     if data.test_sample is not None:  # a study's item: the rows its sample draws, with the seed of the record
-        drawn = sampled_rows(data.test_sample, reference.test_index(), seed=record.seeds.data)
+        if not record.item.study:
+            out.append(
+                "test_sample: a record of the board states a sample of the test side; the board predicts every row."
+            )
+        try:
+            drawn = sampled_rows(data.test_sample, reference.test_index(), seed=record.seeds.data)
+        except (TypeError, ValueError) as error:
+            out.append(f"test_sample: the record states {data.test_sample!r}, which names no sample ({error}).")
+            drawn = None
         predicted = predicted if drawn is None else predicted[drawn]
     held_against("test rows", run_arrays.rows_hash(predicted), run_arrays.rows_hash(test_rows))
     held_against("n_test_rows", data.n_test_rows, len(test_rows))

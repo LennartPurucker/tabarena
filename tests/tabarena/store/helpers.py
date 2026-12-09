@@ -200,11 +200,24 @@ def _temporal_source(name: str, n: int, *, gap: float | None = None):
     )
 
 
-def release(tmp: Path, monkeypatch, *, label_metric: bool = False, temporal: bool = False) -> Path:
+def _grouped_source(name: str, n: int, groups: int):
+    """A binary task of ``groups`` units of rows, with every unit on one side of each of its three splits."""
+    unit = np.arange(n) % groups
+    frame = toy_frame(n).assign(g=unit)
+    splits = [(np.flatnonzero(unit % 3 != k), np.flatnonzero(unit % 3 == k)) for k in range(3)]
+    return source_from_frame(
+        frame, name=name, target="y", metric="roc_auc", splits=splits, problem_type="binary", group="g"
+    )
+
+
+def release(
+    tmp: Path, monkeypatch, *, label_metric: bool = False, temporal: bool = False, grouped: bool = False
+) -> Path:
     """A local release of three toy tasks, set as the store that task references are read from.
 
     ``label_metric`` adds ``toy_f1``, a binary task whose metric takes labels. ``temporal`` adds ``toy_time`` and
-    ``toy_time_gap``, two tasks with a time column, the second with a gap.
+    ``toy_time_gap``, two tasks with a time column, the second with a gap. ``grouped`` adds ``toy_group``, a task
+    whose rows come in 60 units.
     """
     folder = tmp / "released"
     sources = [
@@ -216,6 +229,8 @@ def release(tmp: Path, monkeypatch, *, label_metric: bool = False, temporal: boo
         sources.append(_source("toy_f1", "binary", "f1", 450))
     if temporal:
         sources += [_temporal_source("toy_time", 300), _temporal_source("toy_time_gap", 300, gap=5.0)]
+    if grouped:
+        sources.append(_grouped_source("toy_group", 600, 60))
     build_release(RELEASE, sources, folder)
     monkeypatch.setenv(RELEASE_STORE_ENV, str(folder))
     return folder

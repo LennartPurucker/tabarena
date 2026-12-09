@@ -103,6 +103,14 @@ def test_a_plan_with_a_sample_of_the_test_side_is_a_study_and_every_item_states_
     old = {key: value for key, value in batch.items[0].to_dict().items() if key != "test_sample"}
     assert type(batch.items[0]).from_dict(old).test_sample is None  # a batch planned before the sample
 
+    # the sample is drawn with the data seed and belongs to a study: no other seeds, and never the board
+    with pytest.raises(ValueError, match="samples the test side or has a seed replicate other than 0, not both"):
+        plan("Toy@1", ["ToySystem"], test_sample=sample, study_name="small", seed_replicates=(0, 1), **options)
+    with pytest.raises(ValueError, match="belongs to a study: the board predicts every test row"):
+        dataclasses.replace(batch.items[0], study_name="")
+    with pytest.raises(ValueError, match="is of seed replicate 0"):
+        dataclasses.replace(batch.items[0], seed_replicate=1)
+
 
 def test_a_plan_can_be_narrowed_and_names_what_it_cannot_plan(release):
     first = plan(

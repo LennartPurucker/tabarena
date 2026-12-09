@@ -723,7 +723,7 @@ def parser() -> argparse.ArgumentParser:
         help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
         "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together, smoke) is planned with "
         "its change, on the tasks it runs on. smoke is the end-to-end check: the first split of every task, the "
-        "default config, a small sample of the train rows, 30 minutes per fit",
+        "default config, a small sample of the train rows and of the test rows, 30 minutes per fit",
     )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")

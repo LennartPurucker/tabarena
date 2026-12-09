@@ -68,9 +68,18 @@ class WorkItem:
     ``None`` for the whole test side, which is what the board predicts."""
 
     def __post_init__(self) -> None:
-        """A study name can be a segment of a key."""
+        """A study name can be a segment of a key, and a sample of the test side is of a study and its first seeds."""
         if self.study_name:
             check_study_name(self.study_name)
+        if self.test_sample is not None and not self.study_name:
+            raise ValueError(
+                "An item with a sample of the test side belongs to a study: the board predicts every test row."
+            )
+        if self.test_sample is not None and self.seed_replicate:
+            raise ValueError(
+                "An item with a sample of the test side is of seed replicate 0: the sample is drawn with the data "
+                "seed, which another replicate changes, and the configs of a split predict the same rows."
+            )
 
     @property
     def key(self) -> str:

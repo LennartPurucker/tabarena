@@ -6,10 +6,11 @@ import pandas as pd
 import pytest
 
 from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, post_effect, seed_spread
-from tabarena.store import RecordSource, pack, upload
+from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
+from tabarena.store import RecordSource, ResultStore, pack, upload, write_references
 from tabarena.store.folder import folder_bucket
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
-from tests.tabarena.store.helpers import ARENA, RELEASE, TUNED_CONFIGS, run
+from tests.tabarena.store.helpers import ARENA, RELEASE, TUNED_CONFIGS, register_toys, release, run
 
 
 @pytest.fixture(scope="module")
@@ -97,3 +98,24 @@ def test_the_effect_of_calibration_and_the_decision_rule_is_read_from_the_two_er
     stored = post_effect(results)
     assert set(stored.dataset) == set(results.dataset)
     assert stored.n_records.sum() == len(results)
+
+
+def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_together(tmp_path, monkeypatch):
+    """Two plans under one study name, each with a sample of its own: their errors are of other rows."""
+    register_toys()
+    release(tmp_path, monkeypatch)
+    bucket = folder_bucket(tmp_path / "bucket")
+    for method, rows in (("ToyCalibrated", 60), ("ToySystem", 60), ("ToyTuned", 50)):
+        sample = {"max_rows": rows, "max_cells": None, "min_rows": 1}
+        run(tmp_path, method, "toy_multi", study_name="small", test_sample=sample)
+        pack(tmp_path / "items" / method, tmp_path / f"packed-{method}", study="small")
+        upload(tmp_path / f"packed-{method}", arena=ARENA, method=method, bucket=bucket)
+    write_references(RELEASE, tmp_path / "bucket", datasets=["toy_multi"])
+    store = ResultStore(tmp_path / "bucket", ARENA).of_study("small")
+
+    assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "NoUpload"]) == []
+    assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "ToyTuned"]) == [
+        "toy_multi r0_f0: ToyCalibrated and ToyTuned scored other test rows."
+    ]
+    with pytest.raises(ValueError, match="scored on the same test rows:\\n  toy_multi r0_f0"):
+        TabArenaV0pt2Context(RELEASE).evaluate(store, ["ToySystem", "ToyTuned"])

@@ -87,7 +87,9 @@ def rescore(record: RunRecord, held: CoreArrays, split: ScoredSplit, train: Trai
             "a change to what the scorer reads needs a refit."
         )
     post = Pipeline.post_from_refs(record.pipeline).fit_post(held.validation, train, seed=record.seeds.data)
-    rows = positions_in(split.positions("test"), held.pred_test.index)  # a study's item predicted a sample
+    # the item of a study that samples its test side predicted those rows; any other record is of the whole side
+    sampled = record.data is not None and record.data.test_sample is not None
+    rows = positions_in(split.positions("test"), held.pred_test.index) if sampled else None
     scores = split.score(post.transform(held.pred_test), raw=as_scored(held.pred_test, train.info), rows=rows)
     if held.validation is None:
         return scores

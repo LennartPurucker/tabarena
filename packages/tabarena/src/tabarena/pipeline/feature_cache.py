@@ -38,6 +38,8 @@ if TYPE_CHECKING:
     from data_foundry.task import TaskInfo, TestData, TrainData
 
 SECONDS_KEY = b"tabarena_seconds"
+ROWS_HASH_CHARS = 16
+"""The characters of a rows hash in the name of a split entry (:func:`tabarena.pipeline.features.rows_hash`)."""
 PUBLISH_TRIES = 5
 """How often a publish to the Hub starts over because someone else committed to the repository meanwhile."""
 
@@ -141,8 +143,9 @@ class FeatureCache:
 
         A value or row step has one folder. The folder of a split step is named with the steps before it that
         wrote its columns, and which those are shows only when the steps run. Its patterns therefore match the
-        step with any parameters and any steps before it, and the note that it had no column left on the split
-        (:meth:`note_unused`).
+        step with any parameters, any steps before it and any train rows, and the note that it had no column left
+        on the split (:meth:`note_unused`). They match the entries of the test rows the cache is bound to and
+        no other: those of the whole test side, or those of the sample :meth:`on_test_rows` names.
         """
         if self.split is None or step.scope == "fold" or not step.cached:
             return []
@@ -151,8 +154,10 @@ class FeatureCache:
         if step.scope == "split":
             ref = ref_of(step)
             root = f"{escape(f'{ref.id}@{ref.version}')}-*"
-            split = f"{root}/{dataset}/{escape(s['fit_key'])}/r{s['repeat']}_f{s['fold']}-*"
-            return [f"{root}/step.json", f"{split}.parquet", f"{split}{UNUSED}"]
+            split = f"{root}/{dataset}/{escape(s['fit_key'])}/r{s['repeat']}_f{s['fold']}-"
+            rows = "?" * ROWS_HASH_CHARS  # the hash of the train rows, whatever they are
+            rows += f"-t{s['test_rows']}" if s.get("test_rows") else ""
+            return [f"{root}/step.json", f"{split}{rows}.parquet", f"{split}*{UNUSED}"]
         root = escape(_root(step, []))
         return [f"{root}/step.json", f"{root}/{dataset}/{escape(s['data_fp'])}/*.parquet"]
 
@@ -251,8 +256,9 @@ class FeatureCache:
         """Whether the local folder holds something of a split step for the bound split.
 
         That is an entry under any parameters and any steps before it, or the note of ``context`` that the
-        step had no column left there (:meth:`note_unused`). It reads names only, so an entry for other rows
-        than a run asks for counts as well. A note is of its rows by its context.
+        step had no column left there (:meth:`note_unused`). It reads names only, so an entry for other train
+        rows than a run asks for counts as well; an entry for other test rows than the cache is bound to does
+        not (the whole side, or the sample of :meth:`on_test_rows`). A note is of its rows by its context.
         """
         found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern))
         return any(p.suffix == ".parquet" or p.name.endswith(f"-{context}{UNUSED}") for p in found)

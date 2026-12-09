@@ -78,7 +78,8 @@ def plan(
             ``test_sample`` or with a seed replicate other than 0 is a study and needs one: every item and its
             record state the name, and the results are stored under it, beside the board results of the method.
         test_sample: The test rows every item predicts and scores in place of the whole test side; the whole
-            side when ``None``. The sample is of the plan, the same for every method.
+            side when ``None``. The sample is of the plan, the same for every method. Not with a seed replicate
+            other than 0.
         on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
         store: Where the release is read from; Data Foundry's default when ``None``.
         certificates: Per method, the key of the certificate it is planned under; every item of the method and
@@ -90,7 +91,8 @@ def plan(
 
     Raises:
         KeyError: A dataset is not in the release.
-        ValueError: The plan is a study and has no name, or the name cannot name a study.
+        ValueError: The plan is a study and has no name, the name cannot name a study, or the plan samples the
+            test side under a seed replicate other than 0.
     """
     from data_foundry.release import get_release
 
@@ -112,6 +114,11 @@ def plan(
         )
     if study_name:
         check_study_name(study_name)
+    if test_sample is not None and any(seed_replicates):
+        raise ValueError(
+            "A plan samples the test side or has a seed replicate other than 0, not both: the sample is drawn "
+            "with the data seed, which another replicate changes."
+        )
     study = stored_study(study)
     sampled = None if test_sample is None else test_sample.to_dict()
     specs = {spec.name: spec for spec in get_release(release, store=store).tasks()}

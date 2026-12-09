@@ -517,6 +517,37 @@ def _describe(
     return pd.DataFrame(rows, columns=columns)
 
 
+def scored_other_rows(store: ResultStore, methods: Sequence[str]) -> list[str]:
+    """Where the methods of one evaluation scored other test rows of the same split of the same dataset build.
+
+    Every finished record states the hash of the test labels it was scored on in its run. On the board that
+    is the whole test side, so the hashes agree. In a study that samples its test side they agree when every
+    method ran under the same sample: a rerun planned under another one, or two plans under one study name,
+    would put errors of other rows next to each other. Records are held against each other when they are of
+    one dataset build and one scorer, so a method that ran before a label was corrected is not held against
+    one that ran after. An upload packed without the column states nothing.
+
+    Returns:
+        One sentence per split with more than one hash; empty when the methods agree.
+    """
+    columns = ["dataset", "fit_key", "score_fp", "repeat", "fold", "test_labels_hash"]
+    held: dict[tuple, dict[str, str]] = {}
+    for method in methods:
+        try:
+            rows = store.records(method, governs=True, status="ok")
+        except FileNotFoundError:  # the arena has no upload of the method
+            continue
+        if "test_labels_hash" not in rows:
+            continue
+        for *key, labels in rows[columns].dropna().drop_duplicates().itertuples(index=False):
+            held.setdefault(tuple(key), {}).setdefault(labels, method)
+    return [
+        f"{dataset} r{int(repeat)}_f{int(fold)}: {' and '.join(sorted(by_hash.values()))} scored other test rows."
+        for (dataset, _, _, repeat, fold), by_hash in sorted(held.items())
+        if len(by_hash) > 1
+    ]
+
+
 def evaluate(
     entries: pd.DataFrame,
     states: dict[str, MethodState],

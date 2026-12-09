@@ -721,10 +721,27 @@ def test_the_entries_of_a_sampled_test_side_hold_its_rows_and_are_entries_of_the
         assert record.status == "ok", record.failure
         assert record.timing.feature_cache == {"slow": "hit"}
     (mirror / "features" / written[1]).unlink()  # the entry of the whole side does not stand for the sample's
+    lacking = [features_lacking(batch, mirror) for batch in batches]
+    assert lacking[0] == [] and len(lacking[1]) == 1 and "slow" in lacking[1][0]
     lost = run_item(
         dataclasses.replace(study, attempt=1), env=RunEnv(out=out, mirror=mirror, feature_cache_mode="require")
     )
     assert lost.status == "failed" and "slow" in lost.failure.exception["message"]
+
+
+def test_a_sample_of_the_test_side_that_cannot_be_scored_fails_its_item(tmp_path):
+    register_toy()
+    task = toy_task(tmp_path, n=240)  # binary, scored by the area under the curve: one row has one class
+    one_row = toy_item(task, study_name="small", test_sample=SampledTest(max_rows=1).to_dict())
+
+    record = run_item(one_row, env=toy_env(tmp_path))
+
+    assert record.status == "failed" and record.scores is None
+    raised = record.failure.exception
+    assert (raised["raised_by"], raised["type"].rpartition(".")[2]) == ("harness", "SampleNotScoredError")
+    assert "sample" in record.failure.exception["message"]
+    enough = toy_item(task, study_name="small", test_sample=SampledTest(max_rows=40).to_dict())
+    assert run_item(enough, env=toy_env(tmp_path)).status == "ok"
 
 
 def _item_dirs(out: Path) -> list[Path]:
