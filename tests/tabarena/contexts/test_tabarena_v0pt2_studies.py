@@ -143,9 +143,14 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
             "x r0_f1: Own, in records of its own, scored other test rows."
         ], "the methods that agree are not named for the two samples of another"
         assert scored_other_rows(store, ["M0", "Odd", "Own", "Two"]) == [
-            "x r0_f1: Odd scored other test rows than M0, Own, Two; Own, Two, in records of its own, scored other "
-            "test rows."
+            "x r0_f1: Odd scored other test rows than M0, Own, Two; Own, Two, each in records of its own, scored "
+            "other test rows."
         ]
+        late = [f"L{n}" for n in range(6)]
+        held |= {name: pd.DataFrame([key | {HASH: "b"}]) for name in late}
+        assert scored_other_rows(store, [*(f"M{n}" for n in range(7)), *late]) == [
+            f"x r0_f1: {', '.join(late)} scored other test rows than M0, M1, M2, M3, M4 and 2 more."
+        ], "every method that differs is named, however many"
         assert scored_other_rows(store, ["M0", "M1", "Apart"]) == [
             "x r0_f1: Apart scored other test rows than M0, M1; Apart, in records of its own, scored other test rows."
         ], "two samples in one upload are named also when neither is the common one"

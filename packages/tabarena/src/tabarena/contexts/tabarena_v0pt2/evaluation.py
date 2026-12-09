@@ -553,8 +553,9 @@ def scored_other_rows(
             are held against those of the study.
 
     Returns:
-        One sentence per split with more than one hash; empty when the records agree. It names the methods
-        that differ from the most common hash of the split, and the methods with two hashes in one upload.
+        One sentence per split with more than one hash; empty when the records agree. It names every method
+        that differs from the most common hash of the split and every method with two hashes in one upload,
+        and the first five of the methods that agree.
     """
     held: dict[tuple, dict[str, set[str]]] = {}
     for side, where in ((store, ""), (board, " on the board")):
@@ -574,9 +575,10 @@ def scored_other_rows(
             twice = sorted(name for name in most.union(*rest) if sum(name in names for names in by_hash.values()) > 1)
             said = []
             if others:
-                said.append(f"{_named(others)} scored other test rows than {_named(sorted(most))}")
+                said.append(f"{', '.join(others)} scored other test rows than {_named(sorted(most))}")
             if twice:  # one upload with records of two samples
-                said.append(f"{_named(twice)}, in records of its own, scored other test rows")
+                each = "each " if len(twice) > 1 else ""
+                said.append(f"{', '.join(twice)}, {each}in records of its own, scored other test rows")
             out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {'; '.join(said)}.")
     return out
 

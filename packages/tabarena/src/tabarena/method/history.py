@@ -531,7 +531,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     top.add_argument("--folder", help="the folder of the histories; the one of TabArena's registries when absent")
     args = top.parse_args(argv)
-    names = list(dict.fromkeys(args.methods)) or registry_methods()
+    named: dict[str, str] = {}
+    for name in args.methods:  # two names of one method are one history
+        named.setdefault(registry_name(name), name)
+    names = list(named.values()) or registry_methods()
     if args.command == "check":
         given = {"--version": args.version, "--note": args.note, "--code-change": args.code_change}
         given |= {"--derived-from": args.derived_from, "--before-release": args.before_release}
@@ -546,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
         top.error("--version names the new version of one method")
     if args.code_change and not (args.methods and args.note):
         top.error("--code-change names its methods and comes with --note")
-    if args.derived_from and len(args.methods) != 1:
+    if args.derived_from and not (args.methods and len(names) == 1):
         top.error("--derived-from names where one method comes from")
     options = {"version": args.version, "note": args.note, "folder": args.folder, "code_change": args.code_change}
     options |= {"derived_from": args.derived_from, "before_release": args.before_release}
