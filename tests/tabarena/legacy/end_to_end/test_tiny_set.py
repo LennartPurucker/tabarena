@@ -25,7 +25,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostin
 from tabarena.contexts.tabarena_v0pt2.tuning import Tuner, split_position
 from tabarena.method import MethodEntry, MethodSettings, SystemMethod, register_method
 from tabarena.pipeline import SYSTEM_PIPELINE
-from tabarena.run import Budget, RunEnv, WorkBatch, WorkItem, prepare, read_arrays, run_item
+from tabarena.run import Budget, RunEnv, WorkBatch, WorkItem, mirror_lacks, prepare, read_arrays, run_item
 from tabarena.simulation.task_scored import TaskScoredEnsembleScorer
 from tabarena.store import RecordSource, repository_of, sides_of, write_references
 from tests.tabarena.store.conftest import host
@@ -124,6 +124,23 @@ def ran(tiny):
     """The record of every item of the tiny set, each run once."""
     _, items, env = tiny
     return [(item, run_item(item, env=env)) for item in items]
+
+
+def test_a_mirror_names_the_tasks_of_a_batch_it_does_not_hold(tiny, tmp_path):
+    specs, items, env = tiny
+    batch = WorkBatch(items=tuple(items), release=RELEASE, lock_hash="test", code_sha="test")
+    assert mirror_lacks(batch, env.mirror) == []
+    (lacks,) = mirror_lacks(batch, tmp_path / "nobody_prepared")
+    assert lacks.startswith(f"the release {RELEASE}")
+    first = specs[0].name
+    part = WorkBatch(items=tuple(i for i in items if i.task.name == first), release=RELEASE, lock_hash="", code_sha="")
+    prepare(part, tmp_path / "part")
+    assert mirror_lacks(batch, tmp_path / "part") == [f"the task {spec.name}" for spec in sorted_by_name(specs[1:])]
+    assert mirror_lacks(batch, tmp_path / "part", datasets=[first]) == []
+
+
+def sorted_by_name(specs):
+    return sorted(specs, key=lambda spec: spec.name)
 
 
 def test_two_models_and_a_system_run_on_every_task_of_the_tiny_set(tiny, ran):

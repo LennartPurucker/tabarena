@@ -43,6 +43,7 @@ from tabarena.run import (
     build_features,
     item_status,
     labels_hash,
+    mirror_lacks,
     prepare,
     read_arrays,
     read_heartbeat,
@@ -605,9 +606,8 @@ def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
     item, env = toy_item(task, study=study), toy_env(tmp_path)
     record = run_item(item, env=env)
     assert record.status == "ok", record.failure
-    assert record.pipeline["sampler"].id == "stratified_subsample" and record.pipeline["sampler"].params == {
-        "max_rows": 100
-    }
+    assert record.pipeline["sampler"].id == "stratified_subsample"
+    assert record.pipeline["sampler"].params == {"max_rows": 100, "max_cells": None}
     assert record.data.n_fit_rows == 100
     assert record.timing.fit_s == pytest.approx(record.timing.parts["fit"] + record.timing.parts["sampler"])
     default = run_item(toy_item(task, fold=1), env=env)
@@ -728,6 +728,51 @@ def _fake_hub(monkeypatch, content: bytes = b"weights"):
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     return calls
+
+
+def test_a_mirror_filled_for_another_batch_names_the_weights_it_lacks(tmp_path, monkeypatch):
+    """A launch reads this before it starts a machine: on the machine every item of the method would fail."""
+    _fake_hub(monkeypatch)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "cache_of_the_machine"))
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    task = toy_task(tmp_path)
+    plain, weighted = toy_item(task), toy_item(task, method="WeightsToy")
+    both = WorkBatch(items=(plain, weighted), release="none", lock_hash="", code_sha="")
+    mirror, env = tmp_path / "mirror", RunEnv(out=tmp_path / "out")
+    prepare(WorkBatch(items=(plain,), release="none", lock_hash="", code_sha=""), mirror, env=env)
+
+    assert mirror_lacks(both, mirror) == [f"the weights toy/net@{TOY_WEIGHTS.commit} of WeightsToy"]
+    assert mirror_lacks(both, mirror, methods=[plain.method]) == []
+    assert mirror_lacks(both, mirror, datasets=["another"]) == []
+    prepare(both, mirror, env=env)
+    assert mirror_lacks(both, mirror) == []
+
+
+def test_a_mirror_names_the_tasks_of_a_release_it_does_not_hold(tmp_path, monkeypatch):
+    from data_foundry.task import TaskRef
+
+    from tabarena.run import WorkItem
+    from tests.tabarena.store.helpers import RELEASE, release
+
+    release(tmp_path, monkeypatch)
+    register_toy()
+    budget = Budget(fit_s=60.0, predict_s=60.0, setup_s=60.0)
+
+    def batch(*names):
+        items = tuple(WorkItem("ToySystem", 0, TaskRef(name=name, release=RELEASE), 0, 0, budget) for name in names)
+        return WorkBatch(items=items, release=RELEASE, lock_hash="", code_sha="")
+
+    both, mirror, env = batch("toy_binary", "toy_reg"), tmp_path / "mirror", RunEnv(out=tmp_path / "out")
+    (nothing,) = mirror_lacks(both, tmp_path / "nobody_prepared")
+    assert nothing.startswith(f"the release {RELEASE}")
+    prepare(batch("toy_binary"), mirror, env=env)
+    assert mirror_lacks(both, mirror) == ["the task toy_reg"]
+    assert mirror_lacks(both, mirror, datasets=["toy_binary"]) == []
+    assert mirror_lacks(batch("not_released"), mirror) == [
+        f"the task not_released, which the release {RELEASE} does not hold"
+    ]
+    prepare(both, mirror, env=env)
+    assert mirror_lacks(both, mirror) == []
 
 
 def test_prepare_fetches_declared_weights_and_an_item_reads_them_with_the_hub_offline(tmp_path, monkeypatch):

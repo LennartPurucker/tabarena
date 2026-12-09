@@ -42,13 +42,20 @@ class ContainerSample:
 @element("stratified_subsample", version=1)
 @dataclass(frozen=True)
 class StratifiedSubsample:
-    """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole."""
+    """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole.
+
+    With ``max_cells``, also at most that many cells: the rows times the feature columns of the task, as it
+    ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too.
+    """
 
     max_rows: int
+    max_cells: int | None = None
     seeded: ClassVar[bool] = True
 
     def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
         n = min(self.max_rows, budget.train if budget else len(rows), len(rows))
+        if self.max_cells is not None:
+            n = max(1, min(n, self.max_cells // max(1, len(rows.info.features))))
         return stratified_positions(
             rows.y, n=n, keep_whole=rows.sampling_unit, seed=seed, stratify=rows.info.problem_type != "regression"
         )

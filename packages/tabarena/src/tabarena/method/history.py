@@ -18,6 +18,10 @@ python -P -m tabarena.method.history freeze LightGBM --note "text step: 64 compo
 python -P -m tabarena.method.history freeze LightGBM --code-change --note "wrapper: categories keep their order"
 ```
 
+A history is kept once per method, under its name in TabArena's registries. A run may call a model by its display
+name (``Linear`` for ``LinearModel``) and calls a system by the name of its config generator (``AutoGluon`` for
+``AutoGluon_16_extreme``); every such name reads the one history (:func:`registry_name`).
+
 A method outside TabArena's registries keeps its history in a folder of its own (``--folder``) and states the
 current version on its class (``MethodSettings.version``), which its records then state.
 """
@@ -144,6 +148,57 @@ def _config_list(entry: Any) -> dict:
     return {"count": len(configs), "sha256": hashlib.sha256(json.dumps(configs, sort_keys=True).encode()).hexdigest()}
 
 
+def registry_name(name: str) -> str:
+    """The name in TabArena's registries of the method that a run builds by ``name``.
+
+    The run path decides. A method someone registered by that name (``register_method``) is none of the
+    registries and keeps its name. Otherwise it is the first model whose registry name or display name is
+    ``name``, as ``get_model_info_from_name`` finds it for the run, and then the system whose config generator
+    has that name. Two registry entries that one name builds (a model and its GPU entry with the same display
+    name) therefore share the history of the entry the run finds. Any other name is returned as it is: the
+    registry name of a system, and a name of no registry.
+    """
+    with contextlib.suppress(Exception):  # read for failure records too, whatever state the registries are in
+        from tabarena.method.registry import registered_outside
+        from tabarena.models import get_model_registry
+        from tabarena.systems import get_system_registry
+
+        if registered_outside(name):
+            return name
+        models = get_model_registry()
+        for _ in models:  # the entry a display name finds can be found by its own name through an earlier one
+            found = next(
+                (
+                    key
+                    for key, info in models.items()
+                    if info.method_metadata is not None
+                    and name in (info.method_metadata.display_name, info.method_metadata.method)
+                ),
+                None,
+            )
+            if found in (None, name):
+                break
+            name = found
+        if name in models:
+            return name
+        for key, info in get_system_registry().items():
+            if info.config_generator.name == name:
+                return key
+    return name
+
+
+def run_name(name: str) -> str:
+    """The name a run builds the method ``name`` by: a system's is the name of its config generator."""
+    name = registry_name(name)
+    with contextlib.suppress(Exception):
+        from tabarena.systems import get_system_registry
+
+        info = get_system_registry().get(name)
+        if info is not None:
+            return info.config_generator.name
+    return name
+
+
 def frozen(name: str) -> dict:
     """What a version of the method ``name`` freezes, as it is now.
 
@@ -153,7 +208,7 @@ def frozen(name: str) -> dict:
     from tabarena.method.registry import method_entry
     from tabarena.method.settings import settings_of
 
-    entry = method_entry(name)
+    entry = method_entry(run_name(name))
     default = entry.config(0)
     settings = settings_of(entry.cls, default)
     return {
@@ -182,7 +237,8 @@ def fingerprint(what: dict) -> str:
 
 
 def history_file(name: str, folder: str | Path | None = None) -> Path:
-    """The history file of the method ``name``, in ``folder`` or in :data:`FOLDER`."""
+    """The history file of the method ``name``, in ``folder`` or in :data:`FOLDER`; one file for every name of it."""
+    name = registry_name(name)
     return Path(FOLDER if folder is None else folder) / f"{re.sub(r'[^A-Za-z0-9._+-]', '_', name)}.json"
 
 
@@ -217,7 +273,7 @@ def method_version(name: str, settings: Any = None) -> str:
         from tabarena.method.registry import method_entry
         from tabarena.method.settings import settings_of
 
-        entry = method_entry(name)
+        entry = method_entry(run_name(name))
         return str(settings_of(entry.cls, entry.config(0)).version or "")
     return ""
 
@@ -243,7 +299,7 @@ def stale(name: str, folder: str | Path | None = None) -> str | None:
     edited = [v.version for v in versions if fingerprint(v.frozen) != v.fingerprint]
     if edited:
         return f"{name}: the entries of the versions {edited} were edited after they were frozen."
-    entry = method_entry(name)
+    entry = method_entry(run_name(name))
     stated = settings_of(entry.cls, entry.config(0)).version
     last, now = versions[-1], frozen(name)
     if stated and stated != last.version:
@@ -306,7 +362,7 @@ def freeze(
     new = Version(version, today or time.strftime("%Y-%m-%d"), note, fingerprint(now), now, environment())
     file = history_file(name, folder)
     file.parent.mkdir(parents=True, exist_ok=True)
-    content = {"method": name, "versions": [dataclasses.asdict(v) for v in (*versions, new)]}
+    content = {"method": registry_name(name), "versions": [dataclasses.asdict(v) for v in (*versions, new)]}
     file.write_text(json.dumps(content, indent=1, sort_keys=True) + "\n")
     return new
 
@@ -319,16 +375,18 @@ def _registry_names() -> list[str]:
 
 
 def registry_methods() -> list[str]:
-    """The methods of TabArena's model and system registries that a run can build, by name."""
+    """The methods of TabArena's model and system registries that a run can build, each by the name of its history."""
     from tabarena.method.legacy_registry import entry_from_registries
 
-    return [name for name in _registry_names() if entry_from_registries(name) is not None]
+    built = [name for name in _registry_names() if entry_from_registries(run_name(name)) is not None]
+    return sorted({registry_name(name) for name in built})
 
 
 def unbuilt() -> list[str]:
     """The names of TabArena's registries that build no method of the run path, so no history covers them."""
-    built = set(registry_methods())
-    return [name for name in _registry_names() if name not in built]
+    from tabarena.method.legacy_registry import entry_from_registries
+
+    return [name for name in _registry_names() if entry_from_registries(run_name(name)) is None]
 
 
 def main(argv: list[str] | None = None) -> int:

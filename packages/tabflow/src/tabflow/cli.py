@@ -160,6 +160,16 @@ def _launch(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
     store = RunStore.open(args.store)
+    if args.mirror and Path(args.mirror).is_dir():  # a mirror this machine sees: shipped, or on a shared disk
+        from tabarena.run import mirror_lacks
+
+        lacks = mirror_lacks(store.batch(), args.mirror, methods=args.method or (), datasets=args.dataset or ())
+        if lacks:
+            print(
+                f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
+                f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
+            )
+            return 2
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
     shipped: dict = {}
     if args.ship:
@@ -490,7 +500,7 @@ def parser() -> argparse.ArgumentParser:
         help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
         "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together, smoke) is planned with "
         "its change, on the tasks it runs on. smoke is the end-to-end check: the first split of every task, the "
-        "default config, 15 minutes per fit",
+        "default config, a small sample of the train rows, 30 minutes per fit",
     )
     sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")

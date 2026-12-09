@@ -45,7 +45,7 @@ from tabarena.run.recorder import (
 from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
@@ -184,6 +184,58 @@ def prepare(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) 
         with pinned(method.settings.weights, mirror / HUB_FOLDER):
             method.warmup()  # no task here, so no dummy fit: the item runs that
     return prefetch_features(batch, mirror, env=env)
+
+
+def mirror_lacks(
+    batch: WorkBatch, mirror: str | Path, *, methods: Iterable[str] = (), datasets: Iterable[str] = ()
+) -> list[str]:
+    """What a run mirror lacks for the items of a batch: the files of a task, or the weights a method declares.
+
+    A mirror is filled for one batch (:func:`prepare`). One that was filled for another batch fails every item of
+    a method whose weights it lacks and of a task whose files it lacks, on the machine and after its setup. A
+    launch reads this before it starts a machine.
+
+    Args:
+        batch: The planned items.
+        mirror: The run mirror.
+        methods: Look at the items of these methods only.
+        datasets: Look at the items of these datasets only.
+
+    Returns:
+        One line per task and per declared commit that is missing; empty for a mirror that holds all of them.
+    """
+    from data_foundry.release import get_release
+
+    mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
+    items = [
+        item
+        for item in batch.items
+        if (not methods or item.method in methods) and (not datasets or item.task.name in datasets)
+    ]
+    lacks: list[str] = []
+    released = sorted({item.task.name for item in items if item.task.path is None})
+    if released:
+        try:
+            release = get_release(batch.release, store=mirror / DATA_FOLDER)
+        except (OSError, ValueError, KeyError) as error:
+            lacks.append(f"the release {batch.release} ({type(error).__name__}: {error})")
+        else:
+            for name in released:
+                try:
+                    entry = release.manifest.entry(name)
+                except KeyError:
+                    lacks.append(f"the task {name}, which the release {batch.release} does not hold")
+                    continue
+                if entry.store is None and not all(release.store.has(file) for file in entry.files):
+                    lacks.append(f"the task {name}")
+    built = sorted({(item.method, item.config, json.dumps(item.study, sort_keys=True)) for item in items})
+    for name, config, study in built:
+        for weights in build(name, config, json.loads(study)).settings.weights:
+            line = f"the weights {weights.repo}@{weights.commit} of {name}"
+            placed = not weights.folder_env or weights.placed(mirror / HUB_FOLDER).is_dir()
+            if (weights.fetched(mirror / HUB_FOLDER) is None or not placed) and line not in lacks:
+                lacks.append(line)
+    return lacks
 
 
 def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:

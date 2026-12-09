@@ -78,6 +78,23 @@ def test_a_fetch_is_complete_once_and_points_the_branch_at_the_commit(tmp_path, 
     assert HubWeights("toy/net", OTHER).fetched(tmp_path) is None
 
 
+def test_two_methods_that_declare_one_commit_with_other_files_are_both_fetched(tmp_path, hub):
+    """The sizes of one model: each names its own file of the same commit, and one mirror serves them all."""
+    small = HubWeights("toy/net", COMMIT, files=("*.ckpt",))
+    card = HubWeights("toy/net", COMMIT, files=("README.md",))
+    fetch_weights([small], tmp_path)
+    fetch_weights([card], tmp_path)
+    assert small.fetched(tmp_path) is not None and card.fetched(tmp_path) is not None
+    assert len(hub.calls) == 2
+    with pinned([small], tmp_path), pinned([card], tmp_path):
+        pass
+    assert HubWeights("toy/net", COMMIT).fetched(tmp_path) is None  # every file of the commit is another fetch
+    whole = HubWeights("toy/net", COMMIT)
+    fetch_weights([whole], tmp_path)
+    fetch_weights([small], tmp_path)  # fetched already: nothing is asked of the Hub and nothing is undone
+    assert len(hub.calls) == 3 and all(w.fetched(tmp_path) is not None for w in (small, card, whole))
+
+
 def test_a_commit_the_hub_lacks_or_that_lacks_a_declared_file_is_reported(tmp_path, hub):
     with pytest.raises(WeightsUnavailableError, match="history was rewritten"):
         fetch_weights([HubWeights("toy/net", OTHER)], tmp_path)

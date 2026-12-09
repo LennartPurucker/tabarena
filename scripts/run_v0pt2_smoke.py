@@ -1,8 +1,8 @@
 """The smoke run of TabArena-v0.2: a small roster through every stage, from a plan to a leaderboard.
 
 The arena names a study ``smoke`` (:data:`tabarena.contexts.tabarena_v0pt2.STUDY_PLANS`): the first split of every
-task of a release, at most 10,000 train rows drawn with the seed all methods share, three inner folds, 15 minutes
-for a fit, 30 minutes for the fit of a system and for a prediction. This script plans a roster under it and turns
+task of a release, at most 10,000 train rows and a million train cells drawn with the seed all methods share,
+three inner folds, and 30 minutes each for a fit, for the fit of a system and for a prediction. This script plans a roster under it and turns
 the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
 prints their commands.
 
@@ -33,7 +33,7 @@ The default roster holds one method of every kind the run path treats differentl
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation
 models. ``--method NAME`` or ``--method NAME=CONFIGS`` names another roster. The results are those of a study, so
 they are in no leaderboard of the arena, and the numbers are never published: a fit on 10,000 rows that stops
-after 15 minutes says that the run path works, and little about the method.
+after 30 minutes says that the run path works, and little about the method.
 
 Every method's default is a reference of the board, in the order of the roster, and the first one anchors the
 Elo. ``--allow-failures`` writes a board while items are still failed, to look at a run that is not finished: a

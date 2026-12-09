@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from tabarena.pipeline import Pipeline
 
 _METHODS: dict[str, MethodEntry] = {}
+_FROM_REGISTRIES: set[str] = set()
+"""The names in ``_METHODS`` that :func:`method_entry` took from TabArena's registries."""
 ENV_METHOD_MODULES = "TABARENA_METHOD_MODULES"
 """Modules that register methods when they are imported, separated by commas. A process of its own, such as
 the one of a work item, learns methods outside TabArena's registry from this variable."""
@@ -73,7 +75,13 @@ def register_method(entry: MethodEntry, *, replace: bool = False) -> MethodEntry
     if known is not None and known.cls is not entry.cls and not replace:
         raise ValueError(f"The method {entry.name!r} is already registered as {known.cls.__name__}.")
     _METHODS[entry.name] = entry
+    _FROM_REGISTRIES.discard(entry.name)
     return entry
+
+
+def registered_outside(name: str) -> bool:
+    """Whether the method a run builds by ``name`` was registered here and is none of TabArena's registries."""
+    return name in _METHODS and name not in _FROM_REGISTRIES
 
 
 def method_entry(name: str) -> MethodEntry:
@@ -92,6 +100,7 @@ def method_entry(name: str) -> MethodEntry:
         if entry is None:
             raise KeyError(f"No method {name!r} is registered. Known: {sorted(_METHODS)}.")
         _METHODS[name] = entry
+        _FROM_REGISTRIES.add(name)
     return _METHODS[name]
 
 
