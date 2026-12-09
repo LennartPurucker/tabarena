@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from tabarena.contexts.tabarena_v0pt2.bridge import bridge_agreement, bridge_panel, shared_datasets
 from tabarena.contexts.tabarena_v0pt2.budget import N_CONFIGS, POLICY
-from tabarena.contexts.tabarena_v0pt2.context import CertificateError, TabArenaV0pt2Context
+from tabarena.contexts.tabarena_v0pt2.context import FEATURE_CACHE, CertificateError, TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
 from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS, StudyPlan, against_board, post_effect, seed_spread
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
@@ -20,6 +20,7 @@ from tabarena.contexts.tabarena_v0pt2.website import (
 )
 
 __all__ = [
+    "FEATURE_CACHE",
     "GRID_AXES",
     "N_CONFIGS",
     "POLICY",

@@ -122,7 +122,7 @@ def _plan(args: argparse.Namespace) -> int:
     from tabflow.store import RunStore
 
     from tabarena.contexts import TabArenaV0pt2Context
-    from tabarena.contexts.tabarena_v0pt2 import CertificateError
+    from tabarena.contexts.tabarena_v0pt2 import FEATURE_CACHE, CertificateError
 
     roster = _roster(args.method)
     context = TabArenaV0pt2Context(args.release)
@@ -159,11 +159,11 @@ def _plan(args: argparse.Namespace) -> int:
         print(
             f"{kind}: {len(batch.items):,} items planned into {store} ({counts}); at most {hours:,.1f} machine hours."
         )
-        print(f"  tabflow prepare --store {store} --mirror <mirror> --features <cache>")
+        print(f"  tabflow prepare --store {store} --mirror <mirror> --features {FEATURE_CACHE}")
         print(
             f"  tabflow features --store {store} --mirror <mirror>  # the entries the cache lacks: none when "
             "the study ran before with these steps and this sampler. --backend skypilot --ship computes them on a "
-            "run machine (then --collect), --publish <cache> keeps them"
+            f"run machine (then --collect), --publish {FEATURE_CACHE} keeps them"
         )
         for line in _launch_commands(store, kind, methods, batch.items):
             print(f"  {line}")

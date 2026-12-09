@@ -20,6 +20,14 @@ if TYPE_CHECKING:
     from tabarena.run import BudgetPolicy, SampledTest, WorkBatch
     from tabarena.store import ResultStore
 
+FEATURE_CACHE = "TabArena/TabArena-v0.2-features"
+"""The feature cache of the arena: a Hub dataset repository of its own, apart from every release.
+
+It holds the outputs of the costly feature steps for the board and for the studies the arena names
+(``tabflow prepare --features``, ``tabflow features --publish``, or ``TABARENA_FEATURE_CACHE``). A release holds
+no entry: the cache grows with every study and step version, and it can be deleted and built again.
+"""
+
 
 class CertificateError(RuntimeError):
     """A method is planned without a certificate that holds for the installed code."""
