@@ -162,6 +162,7 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
         "the test side is the task's own, so a prediction gets the limit of the board"
     )
     assert set(board.values()) == {3_600.0}
+    assert smoke.budget.large_above_cells == context.policy.large_above_cells, "and runs on the tier of the board"
     pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
     assert pipeline.validation == DefaultValidation(folds=3)
     small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS)

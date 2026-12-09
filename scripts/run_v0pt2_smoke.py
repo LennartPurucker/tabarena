@@ -3,7 +3,8 @@
 The arena names a study ``smoke`` (:data:`tabarena.contexts.tabarena_v0pt2.STUDY_PLANS`): the first split of every
 task of a release, at most 10,000 train rows and a million train cells drawn with the seed all methods share,
 three inner folds, and 30 minutes for a fit and for the fit of a system. The test side is the task's own, so a
-prediction gets the limit the board gives the task. This script plans a roster under it and turns
+prediction gets the limit the board gives the task, and the task runs on the machine tier of the board. This
+script plans a roster under it and turns
 the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
 prints their commands.
 
@@ -52,6 +53,8 @@ import sys
 from pathlib import Path
 
 STUDY = "smoke"
+LARGE_ACCELERATOR = "RTXPRO6000"
+"""The card of the large machine tier on the GPU track, for the launch commands the plan prints."""
 ARENA = "tabarena-v0.2"
 DEFAULT_ROSTER = {
     "LightGBM": 2,
@@ -83,6 +86,28 @@ def _machine_kind(method: str) -> str:
     entry = method_entry(method)
     default = entry.configs(0) if callable(entry.configs) else entry.configs[0]
     return "gpu" if settings_of(entry.cls, default).gpus else "cpu"
+
+
+def _launch_commands(store: str, kind: str, methods: list[str], items) -> list[str]:
+    """The ``tabflow launch`` commands of a run store: one per method and machine tier that has items.
+
+    Workers take the items of their machine tier, so the tasks the board runs on the large machine have a launch
+    of their own, with the larger card on the GPU track.
+    """
+    from tabarena.run import DEFAULT_MACHINE
+
+    gpus, lines = (" --gpus 1" if kind == "gpu" else ""), []
+    for tier in sorted({item.machine for item in items}):
+        large = "" if tier == DEFAULT_MACHINE else f" --machine {tier}"
+        large += f" --accelerator {LARGE_ACCELERATOR}" if large and kind == "gpu" else ""
+        for name in methods:
+            count = sum(item.method == name and item.machine == tier for item in items)
+            if count:
+                lines.append(
+                    f"tabflow launch --store {store} --mirror <mirror> --backend skypilot --ship{gpus}{large} "
+                    f"--method {name} --workers <n> --hours 4  # {count:,} items"
+                )
+    return lines
 
 
 def _plan(args: argparse.Namespace) -> int:
@@ -127,13 +152,9 @@ def _plan(args: argparse.Namespace) -> int:
         print(
             f"{kind}: {len(batch.items):,} items planned into {store} ({counts}); at most {hours:,.1f} machine hours."
         )
-        gpus = " --gpus 1" if kind == "gpu" else ""
         print(f"  tabflow prepare --store {store} --mirror <mirror>")
-        for name in methods:
-            print(
-                f"  tabflow launch --store {store} --mirror <mirror> --backend skypilot --ship{gpus} "
-                f"--method {name} --workers <n> --hours 4"
-            )
+        for line in _launch_commands(store, kind, methods, batch.items):
+            print(f"  {line}")
     print(f"Then copy every run store into a folder and run: {Path(__file__).name} evaluate --run <folder> ...")
     print("A failed item is fixed and run again (tabflow rerun, or tabflow triage --rerun-store after a fix).")
     return 0

@@ -51,3 +51,21 @@ def test_a_run_is_finished_when_the_latest_planned_attempt_of_every_item_is(tmp_
     _batch(again).save(rerun / "batch.json")
     assert run_item(again, env=RunEnv(out=rerun / "items", scratch=tmp_path / "scratch")).status == "ok"
     assert smoke._unfinished([run, rerun], "ToySystem") == []
+
+
+def test_the_plan_prints_a_launch_per_method_and_machine_tier(tmp_path):
+    """Workers take the items of their tier, so the tasks of the large machine need a launch of their own."""
+    import dataclasses
+
+    smoke = _script()
+    task = toy_task(tmp_path)
+    small, large = toy_item(task, method="A"), dataclasses.replace(toy_item(task, method="A", fold=1), machine="large")
+    other = toy_item(task, method="B")
+    lines = smoke._launch_commands("gs://run/gpu", "gpu", ["A", "B"], [small, large, other])
+    assert [line.split("--ship")[1] for line in lines] == [
+        " --gpus 1 --method A --workers <n> --hours 4  # 1 items",
+        " --gpus 1 --method B --workers <n> --hours 4  # 1 items",
+        " --gpus 1 --machine large --accelerator RTXPRO6000 --method A --workers <n> --hours 4  # 1 items",
+    ]
+    (cpu,) = smoke._launch_commands("gs://run/cpu", "cpu", ["A"], [large])
+    assert "--machine large --method A" in cpu and "--accelerator" not in cpu and "--gpus" not in cpu

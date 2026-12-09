@@ -108,7 +108,13 @@ STUDY_PLANS: dict[str, StudyPlan] = {
             },
             _every_task,
             budget=BudgetPolicy(
-                a=0.0, b=1.0, fit_min_s=1_800.0, fit_max_s=1_800.0, predict=POLICY, system_multiple=1.0
+                a=0.0,
+                b=1.0,
+                fit_min_s=1_800.0,
+                fit_max_s=1_800.0,
+                predict=POLICY,
+                system_multiple=1.0,
+                large_above_cells=POLICY.large_above_cells,
             ),
             subset="pilot",
             configs=1,
@@ -123,9 +129,10 @@ is drawn with the seed every method shares on a split, so every method of a smok
 method's own sampler is replaced. The cells bound is there for the wide tasks: a method that cannot stop early
 pays for every column of its rows, and a text step multiplies the columns. The 30 minutes cover the slow case
 of a small sample, the 25 inner fits (5 folds, 5 repeats) of a small train side. The test side is the task's
-own, so a prediction gets the limit the board gives the task (:data:`~tabarena.contexts.tabarena_v0pt2.budget.POLICY`):
-a model that predicts from its train rows in context pays for every test row and column whatever the sample
-is, and one that misses this limit would miss it on the board. The limits are set so that no item of a registry
+own, so what follows from it is the board's (:data:`~tabarena.contexts.tabarena_v0pt2.budget.POLICY`): the
+limit of a prediction and the machine tier of the task. A model that predicts from its train rows in context
+pays for every test row and column whatever the sample is, in time and in memory, and one that misses the
+limit on the machine of the board would miss it on the board. The limits are set so that no item of a registry
 method fails; a smoke run with a failed item has found something to fix, in the method, the run path or the
 study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
 study as a leaderboard of its own."""
