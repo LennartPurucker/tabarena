@@ -1106,12 +1106,21 @@ def test_a_mirror_filled_for_another_batch_names_the_weights_it_lacks(tmp_path, 
 
 
 def test_a_mirror_names_the_tasks_of_a_release_it_does_not_hold(tmp_path, monkeypatch):
-    from data_foundry.task import TaskRef
+    from data_foundry.release import RELEASE_STORE_ENV, build_release
+    from data_foundry.task import TaskRef, source_from_frame
 
     from tabarena.run import WorkItem
-    from tests.tabarena.store.helpers import RELEASE, release
 
-    release(tmp_path, monkeypatch)
+    RELEASE, rows = "Toy-v1@2026.12.1", np.arange(240)
+    splits = [(rows[rows % 3 != k], rows[rows % 3 == k]) for k in range(3)]
+    sources = [
+        source_from_frame(
+            toy_frame(240, problem=problem), name=name, target="y", metric=metric, splits=splits, problem_type=problem
+        )
+        for name, problem, metric in (("toy_binary", "binary", "roc_auc"), ("toy_reg", "regression", "rmse"))
+    ]
+    build_release(RELEASE, sources, tmp_path / "released")
+    monkeypatch.setenv(RELEASE_STORE_ENV, str(tmp_path / "released"))
     register_toy()
     budget = Budget(fit_s=60.0, predict_s=60.0, setup_s=60.0)
 
