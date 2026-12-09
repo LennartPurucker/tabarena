@@ -94,6 +94,78 @@ def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_th
     assert "2 feature cache files published to org/name@cache" in capsys.readouterr().out
 
 
+def test_features_on_a_backend_is_one_job_that_keeps_its_entries_in_the_store(flow, capsys):
+    """An entry stores the seconds of the machine that computed it, so a run computes its entries on such a one."""
+    store, mirror, launch = flow.tmp / "run", flow.tmp / "mirror", flow.tmp / "launch"
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    sky = ["--backend", "skypilot", "--cpus", "8", "--dry-run", "--folder", str(launch)]
+    assert main(["features", "--store", str(store), "--mirror", str(mirror), *sky]) == 0
+    (task_file,) = launch.glob("features-*.yaml")
+    task = yaml.safe_load(task_file.read_text())
+    assert task["resources"] == {"use_spot": True, "cpus": "8+", "memory": "64+"}
+    ran = f"-P -m tabflow features --store {store} --mirror {mirror} --backend local --keep"
+    assert task["run"].strip().endswith(ran)
+    printed = capsys.readouterr().out
+    assert "would run: sky jobs launch" in printed
+    assert f"tabflow features --store {store} --mirror {mirror} --collect" in printed
+    assert not (store / "features").exists()  # a dry run computes nothing and keeps nothing
+
+
+def test_a_machine_keeps_the_entries_it_computes_and_collect_brings_them_home(flow, monkeypatch, capsys):
+    """Three machines on one run store: one that is preempted, the one that replaces it, and the maintainer's."""
+    store, entries = flow.tmp / "run", ["slow@1-abc/toy/k/r0_f0-ff.parquet", "slow@1-abc/toy/k/r0_f1-ff.parquet"]
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    computed = []
+
+    def build(preempted_after: int | None = None):
+        def run(planned, into, say=None):
+            written = []
+            for number, entry in enumerate(entries):
+                say(f"toy split {number}")
+                if number == preempted_after:
+                    raise KeyboardInterrupt
+                file = flow.tmp / into / "features" / entry
+                if not file.exists():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(f"{into} {entry}".encode())
+                    (file.parents[2] / "step.json").write_text("{}")
+                    written.append(entry)
+            computed.append(written)
+            return written
+
+        return run
+
+    def features(mirror: str, *more: str) -> int:
+        return main(["features", "--store", str(store), "--mirror", str(flow.tmp / mirror), *more])
+
+    monkeypatch.setattr("tabarena.run.build_features", build(preempted_after=1))
+    with pytest.raises(KeyboardInterrupt):
+        features("first", "--keep")
+    kept = sorted(p.relative_to(store / "features").as_posix() for p in (store / "features").rglob("*") if p.is_file())
+    assert kept == ["slow@1-abc/step.json", entries[0]], "what was whole when the machine was lost is in the store"
+
+    monkeypatch.setattr("tabarena.run.build_features", build())
+    assert features("second", "--keep") == 0
+    assert computed == [[entries[1]]], "the machine that replaces it computes what the store lacks"
+    assert (flow.tmp / "second" / "features" / entries[0]).read_bytes().endswith(b"first " + entries[0].encode())
+    printed = capsys.readouterr().out
+    assert "2 of the 2 feature cache files" in printed and "1 feature cache files kept in the run store" in printed
+
+    published = []
+    monkeypatch.setattr("tabarena.pipeline.FeatureCache.publish", lambda cache: published.append(cache.entries()) or [])
+    monkeypatch.setattr("tabarena.run.build_features", lambda *a, **k: pytest.fail("collect computes nothing"))
+    assert features("home", "--collect", "--publish", "org/name@cache") == 0
+    assert published == [["slow@1-abc/step.json", *entries]]
+    assert "3 of the 3 feature cache files" in capsys.readouterr().out
+    assert features("home", "--collect") == 0
+    assert "0 of the 3 feature cache files" in capsys.readouterr().out, "a file the mirror holds is left as it is"
+    assert not list((flow.tmp / "home").rglob("*.part"))
+
+    monkeypatch.setattr("tabarena.run.build_features", build())
+    assert features("alone") == 0  # without --keep nothing reads or writes the store's entries
+    assert computed[-1] == entries and len(list((store / "features").rglob("*.parquet"))) == 2
+
+
 def test_prepare_fetches_from_the_feature_cache_it_is_told(flow, monkeypatch, capsys):
     store, seen = flow.tmp / "run", []
     RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
