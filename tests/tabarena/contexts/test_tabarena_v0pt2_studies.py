@@ -7,8 +7,16 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, evaluation, post_effect, seed_spread
+from tabarena.contexts.tabarena_v0pt2 import (
+    Subset,
+    TabArenaV0pt2Context,
+    against_board,
+    evaluation,
+    post_effect,
+    seed_spread,
+)
 from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
+from tabarena.contexts.tabarena_v0pt2.studies import study_entries
 from tabarena.store import RecordSource, ResultStore, pack, upload, write_references
 from tabarena.store.folder import folder_bucket
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
@@ -123,13 +131,20 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
     assert scored_other_rows(store, ["ToySystem", "ToyTuned"], datasets=["toy_binary"]) == []
     with monkeypatch.context() as patch:  # the sentence names the records that differ, and how many agree
         key = {"dataset": "x", "fit_key": "k", "repeat": 0, "fold": 1}
-        hashes = {f"M{n}": ["a"] for n in range(7)} | {"Odd": ["b"], "Own": ["a", "b"]}
+        hashes = {f"M{n}": ["a"] for n in range(7)} | {"Odd": ["b"], "Own": ["a", "b"], "Two": ["a", "b"]}
         held = {m: pd.DataFrame([key | {HASH: h} for h in found]) for m, found in hashes.items()}
         patch.setattr(evaluation, "_test_label_hashes", lambda _, method: held[method])
         assert scored_other_rows(store, [*sorted(held)[:7], "Odd"]) == [
             "x r0_f1: Odd scored other test rows than M0, M1, M2, M3, M4 and 2 more."
         ]
         assert scored_other_rows(store, ["Own"]) == ["x r0_f1: Own, in records of its own, scored other test rows."]
+        assert scored_other_rows(store, ["M0", "M1", "Own"]) == [
+            "x r0_f1: Own, in records of its own, scored other test rows."
+        ], "the methods that agree are not named for the two samples of another"
+        assert scored_other_rows(store, ["M0", "Odd", "Own", "Two"]) == [
+            "x r0_f1: Odd scored other test rows than M0, Own, Two; Own, Two, in records of its own, scored other "
+            "test rows."
+        ]
 
     # an upload packed before the records table had the column states the hash in its records
     tables = store._tables
@@ -150,3 +165,14 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
     upload(tmp_path / "packed-board", arena=ARENA, method="ToySystem", bucket=bucket)
     with pytest.raises(ValueError, match="The study small is not read next to the board"):
         context.study(store.of_study(""), "small", ["ToySystem"])
+    # a subset without the dataset is read: the rows of a dataset outside it are not looked at
+    binary = Subset("binary", tasks=lambda spec: spec.name == "toy_binary", splits=lambda spec: [(0, 0)])
+    assert (
+        scored_other_rows(store, ["ToySystem"], datasets=set(context.cells(binary).dataset), board=store.of_study(""))
+        == []
+    )
+    held = []
+    with monkeypatch.context() as patch:
+        patch.setattr(evaluation, "scored_other_rows", lambda *_, **given: held.append(given) or [])
+        study_entries(context, store.of_study(""), "small", ["ToySystem"], subset=binary)
+    assert held[0]["datasets"] == {"toy_binary"} and held[0]["board"] is not None
