@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 from pathlib import Path
 
@@ -53,10 +54,27 @@ def test_a_run_is_finished_when_the_latest_planned_attempt_of_every_item_is(tmp_
     assert smoke._unfinished([run, rerun], "ToySystem") == []
 
 
+def test_a_plan_of_some_tasks_is_evaluated_on_those_tasks(tmp_path):
+    """``plan --dataset`` names some tasks: on the whole subset every method would lack what nobody planned."""
+    from types import SimpleNamespace
+
+    from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS
+
+    smoke = _script()
+    task = toy_task(tmp_path)
+    run, rerun = tmp_path / "run", tmp_path / "rerun"
+    _batch(toy_item(task), toy_item(task, fold=1)).save(run / "batch.json")
+    _batch(toy_item(task, fold=1).retry()).save(rerun / "batch.json")
+    pilot = SUBSETS["pilot"]
+    subset, planned = smoke._planned_subset(pilot, [run, rerun])
+    assert planned == 1 and (subset.name, subset.splits, subset.published) == ("pilot", pilot.splits, False)
+    assert subset.tasks(SimpleNamespace(name="toy")) and not subset.tasks(SimpleNamespace(name="another"))
+    nothing = dataclasses.replace(pilot, tasks=lambda spec: False)  # the subset's own rule still holds
+    assert not smoke._planned_subset(nothing, [run])[0].tasks(SimpleNamespace(name="toy"))
+
+
 def test_the_plan_prints_a_launch_per_method_and_machine_tier(tmp_path):
     """Workers take the items of their tier, so the tasks of the large machine need a launch of their own."""
-    import dataclasses
-
     smoke = _script()
     task = toy_task(tmp_path)
     small, large = toy_item(task, method="A"), dataclasses.replace(toy_item(task, method="A", fold=1), machine="large")
