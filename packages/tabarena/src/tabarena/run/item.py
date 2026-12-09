@@ -252,9 +252,10 @@ def features_lacking(
     An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
     row step has an entry only where it is the first to read every one of its columns
     (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
-    step is expected to have one on every task with a column for it that no earlier step reads. Behind steps
-    that read all of its columns it is not looked at: only the run shows what they left of them, and an item
-    fails on its machine where the entry is missing.
+    step is expected to have one on every task that has columns for it, by what the task declares, whatever
+    reads them before it: the type step reads the columns of the group context and leaves them in place. A
+    pipeline whose earlier step takes all those columns away leaves the later step without an entry and
+    without a use, and this reports it as lacking until the dead step is taken out of the pipeline.
 
     Args:
         batch: The planned items.
@@ -268,6 +269,7 @@ def features_lacking(
     mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
     cache = FeatureCache(None, mirror / "features")
     steps_of: dict[tuple, FeatureSteps] = {}
+    reads_of: dict[tuple, dict] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
     splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
@@ -288,12 +290,13 @@ def features_lacking(
             repeat=item.repeat,
             fold=item.fold,
         )
-        by_dataset = features.dataset_cached(task.info)
-        for name, (columns, fresh) in features.first_reads(task.info).items():
+        if (method, task.name) not in reads_of:
+            reads_of[method, task.name] = features.first_reads(task.info)
+        for name, (columns, fresh) in reads_of[method, task.name].items():
             step = features[name]
             ref = ref_of(step)
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
-            expected = step.cached and (bool(fresh) if step.scope == "split" else name in by_dataset)
+            expected = step.cached and (step.scope == "split" or len(fresh) == len(columns))
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold)
             if not expected or key in looked:
                 continue

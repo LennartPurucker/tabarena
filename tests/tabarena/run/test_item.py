@@ -19,6 +19,7 @@ from data_foundry.task import Predictions
 import tabarena.run.item as item_module
 from tabarena.method import MethodEntry, explain_item, register_method, settings_of
 from tabarena.pipeline import (
+    DEFAULT_FEATURES,
     SYSTEM_PIPELINE,
     FeatureCache,
     FeatureStep,
@@ -458,6 +459,20 @@ class _ValueTwo(FeatureStep):
         return X + 1
 
 
+@element("test_fold_c", version=1)
+@dataclass(frozen=True)
+class _FoldOnC(FeatureStep):
+    """A step on column ``c`` that a method fits inside each inner fold."""
+
+    scope: ClassVar = "fold"
+
+    def consumes(self, info):
+        return ["c"]
+
+    def transform(self, X, state=None):
+        return X
+
+
 @element("test_split_c", version=1)
 @dataclass(frozen=True)
 class _SplitC(FeatureStep):
@@ -473,17 +488,9 @@ class _SplitC(FeatureStep):
         return X * 2
 
 
-@pytest.mark.parametrize(
-    ("steps", "use"),
-    [
-        # one of the two columns of the value step is taken away before it: no entry is built, asked for or read
-        ((("take", _TakeC()), ("two", _ValueTwo())), {"take": "off", "two": "miss"}),
-        # every column of the split step is taken away before it: it never runs, and no launch waits for its entry
-        ((("take", _TakeC()), ("split", _SplitC())), {"take": "off"}),
-    ],
-)
-def test_the_launch_the_builder_and_the_run_agree_on_a_step_behind_another(tmp_path, steps, use):
-    features = FeatureSteps(steps)
+def test_the_launch_the_builder_and_the_run_agree_on_a_value_step_behind_another(tmp_path):
+    """One of the two columns of the value step is taken away before it: no entry is built, asked for or read."""
+    features = FeatureSteps((("take", _TakeC()), ("two", _ValueTwo())))
     _value_toy("BehindToy", features)
     task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
     assert features.dataset_cached(task.info) == set()
@@ -492,7 +499,46 @@ def test_the_launch_the_builder_and_the_run_agree_on_a_step_behind_another(tmp_p
     assert build_features(batch, mirror) == []
     record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
     assert record.status == "ok", record.failure
-    assert record.timing.feature_cache == use
+    assert record.timing.feature_cache == {"take": "off", "two": "miss"}
+
+
+def test_a_launch_looks_for_the_group_context_behind_the_type_step(tmp_path):
+    """The type step reads the columns of the group context and leaves them: the later step has an entry to lack."""
+    settings = dataclasses.replace(
+        ToySystem.settings,
+        name="DefaultSteps",
+        pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=DEFAULT_FEATURES),
+    )
+    cls = type("DefaultSteps", (ToySystem,), {"settings": settings})
+    register_method(MethodEntry(name="DefaultSteps", cls=cls, configs=({},)), replace=True)
+    frame = toy_frame(240)
+    frame["g"] = np.arange(len(frame)) % 39  # whole groups per fold: the folds of the toy task take every third row
+    task, mirror = toy_task(tmp_path, frame=frame, group="g", group_context="all_rows"), tmp_path / "mirror"
+    columns, fresh = DEFAULT_FEATURES.first_reads(task.info)["group_context"]
+    assert columns and not fresh, "the type step reads every column of the group context before it"
+    batch = WorkBatch(items=(toy_item(task, method="DefaultSteps"),), release="none", lock_hash="", code_sha="")
+    assert features_lacking(batch, mirror) == ["group_context@1 for toy (1 split)"]
+    required = {"mirror": mirror, "feature_cache_mode": "require"}
+    record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "before", **required))
+    assert record.status == "failed" and record.failure.stage == "features"
+    assert "No feature cache entry for GroupContext" in record.failure.exception["message"]
+    assert len(build_features(batch, mirror)) == 1
+    assert features_lacking(batch, mirror) == []
+    record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "after", **required))
+    assert record.status == "ok", record.failure
+    assert record.timing.feature_cache["group_context"] == "hit"
+
+
+def test_a_split_step_whose_columns_are_all_taken_away_is_reported_as_lacking(tmp_path):
+    """Only the run shows that the step is dead: the launch names it until it is taken out of the pipeline."""
+    _value_toy("DeadToy", FeatureSteps((("take", _TakeC()), ("split", _SplitC()))))
+    task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
+    batch = WorkBatch(items=(toy_item(task, method="DeadToy"),), release="none", lock_hash="", code_sha="")
+    assert features_lacking(batch, mirror) == ["test_split_c@1 for toy (1 split)"]
+    assert build_features(batch, mirror) == []
+    record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
+    assert record.status == "ok", record.failure
+    assert record.timing.feature_cache == {"take": "off"}
 
 
 def test_a_step_reads_first_what_no_step_before_it_reads(tmp_path):
@@ -508,6 +554,8 @@ def test_a_step_reads_first_what_no_step_before_it_reads(tmp_path):
     alone = FeatureSteps((("slow", _SlowDouble()), ("up", _ValueUpper()), ("two", _ValueTwo())))
     assert alone.dataset_cached(task.info) == {"up"}, "a split step is no step with an entry of the dataset"
     assert alone.first_reads(task.info)["two"] == (["c", "a"], [])
+    behind_a_fold_step = FeatureSteps((("fold", _FoldOnC()), ("up", _ValueUpper())))
+    assert behind_a_fold_step.dataset_cached(task.info) == {"up"}, "a fold step runs inside a fit, after the others"
 
 
 def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path, monkeypatch):

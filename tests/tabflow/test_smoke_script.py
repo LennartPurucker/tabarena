@@ -73,6 +73,46 @@ def test_a_plan_of_some_tasks_is_evaluated_on_those_tasks(tmp_path):
     assert not smoke._planned_subset(nothing, [run])[0].tasks(SimpleNamespace(name="toy"))
 
 
+def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, capsys):
+    """From ``plan --dataset`` to a board of those tasks, and one entry alone gives its results and no board."""
+    import pandas as pd
+
+    from tests.tabarena.store.helpers import RELEASE, register_toys, release
+
+    smoke = _script()
+    register_toys()
+    release(tmp_path, monkeypatch)
+
+    def ran(name, *methods):
+        stores, out = tmp_path / name / "stores", tmp_path / name / "out"
+        plan = ["plan", "--release", RELEASE, "--store", str(stores), "--uncertified", "a test of the script"]
+        for method in methods:
+            plan += ["--method", method]
+        assert smoke.main([*plan, "--dataset", "toy_binary", "--dataset", "toy_reg"]) == 0
+        run = stores / "cpu"
+        env = RunEnv(out=run / "items", scratch=tmp_path / name / "scratch")
+        items = WorkBatch.load(run / "batch.json").items
+        assert {item.task.name for item in items} == {"toy_binary", "toy_reg"}
+        assert {run_item(item, env=env).status for item in items} == {"ok"}
+        capsys.readouterr()
+        evaluated = ["evaluate", "--release", RELEASE, "--run", str(run), "--out", str(out), "--no-website"]
+        return smoke.main(evaluated), capsys.readouterr().out, out
+
+    code, said, out = ran("two", "ToySystem", "ToyTuned=2")
+    assert code == 0, said
+    assert "The run stores planned 2 of the 3 tasks of the release: the board is of those." in said
+    assert "The smoke run passed" in said
+    board = pd.read_csv(out / "leaderboard.csv", index_col=0)
+    assert set(board.n_datasets) == {2} and "ToySystem (default)" in board.index and len(board) == 6
+
+    code, said, out = ran("one", "ToySystem")
+    assert code == 0, said
+    assert "One entry (ToySystem (default)) is no board." in said and "The smoke run passed" in said
+    assert not (out / "leaderboard.csv").exists()
+    results = pd.read_csv(out / "results.csv")
+    assert sorted(results.dataset) == ["toy_binary", "toy_reg"] and results.metric_error.notna().all()
+
+
 def test_the_plan_prints_a_launch_per_method_and_machine_tier(tmp_path):
     """Workers take the items of their tier, so the tasks of the large machine need a launch of their own."""
     smoke = _script()

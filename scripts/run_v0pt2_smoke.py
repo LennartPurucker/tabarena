@@ -35,8 +35,10 @@ fix, never something to sign off:
   store>``), so the failed items run again under the study as it is now.
 
 A smoke test of one method on a few tasks is the same three steps with ``plan --method NAME --dataset TASK``
-(both repeat): ``evaluate`` writes the board of the tasks the run stores planned. The feature cache of the study
-serves any method, because an entry is keyed by the step, the dataset build, the split and the sampled rows.
+(both repeat): ``evaluate`` writes the board of the tasks the run stores planned. A board compares entries, so
+it needs two of them: a second method, or a second config of the one (``--method NAME=2``). With one entry
+``evaluate`` writes its results per task and no board. The feature cache of the study serves any method, because
+an entry is keyed by the step, the dataset build, the split and the sampled rows.
 
 The default roster holds one method of every kind the run path treats differently: three CPU models with a second
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation
@@ -331,16 +333,24 @@ def _evaluate(args: argparse.Namespace) -> int:
     if unfilled:
         print(f"Left out, as no reference has a result there: {', '.join(unfilled)}.")
         evaluation = evaluation.on(set(results.dataset) - set(unfilled))
-    board = evaluation.leaderboard()
-    board.to_csv(out / "leaderboard.csv")
-    pd.set_option("display.width", 200, "display.max_columns", 20)
-    columns = ("elo", "elo+", "elo-", "improvability", "imputed", "n_datasets", "time_total_s")
-    print(board[[name for name in columns if name in board]].to_string())
-    _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}")
-    if not args.no_website:
-        tables = context.write_website_grid(store, evaluation, out / "site", count_categories=True)
-        print(f"{len(tables):,} website tables written below {out / 'site'}.")
-    print(f"The leaderboard is {out / 'leaderboard.csv'}, its figure {out / 'leaderboard.png'}.")
+    entries = sorted(set(evaluation.results.method))
+    if len(entries) < 2:  # an Elo compares entries
+        evaluation.results.to_csv(out / "results.csv", index=False)
+        print(
+            f"One entry ({', '.join(entries)}) is no board. Its results per task are {out / 'results.csv'}; plan "
+            "a second config (--method NAME=2) or a second method for a board."
+        )
+    else:
+        board = evaluation.leaderboard()
+        board.to_csv(out / "leaderboard.csv")
+        pd.set_option("display.width", 200, "display.max_columns", 20)
+        columns = ("elo", "elo+", "elo-", "improvability", "imputed", "n_datasets", "time_total_s")
+        print(board[[name for name in columns if name in board]].to_string())
+        _figure(board, out / "leaderboard.png", f"TabArena-v0.2 smoke run\n{args.release}")
+        if not args.no_website:
+            tables = context.write_website_grid(store, evaluation, out / "site", count_categories=True)
+            print(f"{len(tables):,} website tables written below {out / 'site'}.")
+        print(f"The leaderboard is {out / 'leaderboard.csv'}, its figure {out / 'leaderboard.png'}.")
     if unfinished:
         print("This board has imputed cells and is no result of a smoke run.", file=sys.stderr)
         return 1
