@@ -461,8 +461,8 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
     options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
     assert calls == [("org/features", options)]
-    # the folder is a run mirror that gets shipped: the locks and bookkeeping of the download do not stay in it
-    assert [path.name for path in local.iterdir()] == ["text_tfidf@1-abc"]
+    # the bookkeeping of the download stays, so a second prefetch downloads nothing again; a ship leaves it home
+    assert sorted(path.name for path in local.iterdir()) == [".cache", "text_tfidf@1-abc"]
 
     def missing(repo, **options):
         raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)

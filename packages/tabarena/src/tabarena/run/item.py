@@ -221,14 +221,19 @@ def mirror_lacks(
             lacks.append(f"the release {batch.release} ({type(error).__name__}: {error})")
         else:
             for name in released:
-                entry = release.manifest.entry(name)
+                try:
+                    entry = release.manifest.entry(name)
+                except KeyError:
+                    lacks.append(f"the task {name}, which the release {batch.release} does not hold")
+                    continue
                 if entry.store is None and not all(release.store.has(file) for file in entry.files):
                     lacks.append(f"the task {name}")
     built = sorted({(item.method, item.config, json.dumps(item.study, sort_keys=True)) for item in items})
     for name, config, study in built:
         for weights in build(name, config, json.loads(study)).settings.weights:
             line = f"the weights {weights.repo}@{weights.commit} of {name}"
-            if weights.fetched(mirror / HUB_FOLDER) is None and line not in lacks:
+            placed = not weights.folder_env or weights.placed(mirror / HUB_FOLDER).is_dir()
+            if (weights.fetched(mirror / HUB_FOLDER) is None or not placed) and line not in lacks:
                 lacks.append(line)
     return lacks
 

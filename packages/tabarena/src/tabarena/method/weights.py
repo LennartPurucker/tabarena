@@ -115,7 +115,11 @@ class HubWeights:
         return entry["files"] if whole or named else None
 
     def mark_fetched(self, cache: str | Path) -> dict[str, str]:
-        """Record the commit's files in ``cache`` as complete and point the declared branch names at the commit."""
+        """Record the commit's files in ``cache`` as complete and point the declared branch names at the commit.
+
+        Several methods may declare one commit with other files each (the sizes of one model). The record of the
+        commit then names the files of all of them, so the fetch of one does not undo the fetch of another.
+        """
         root, snapshot = Path(cache) / self.folder, self.snapshot(cache)
         files = {
             path.relative_to(snapshot).as_posix(): _sha256(path)
@@ -133,7 +137,10 @@ class HubWeights:
             target.write_text(self.commit)
         path = root / FETCHED_FILE
         known = json.loads(path.read_text()) if path.is_file() else {}
-        known[self.commit] = {"patterns": sorted(self.files), "files": files}
+        earlier = known.get(self.commit)
+        whole = not self.files or (earlier is not None and not earlier["patterns"])
+        patterns = [] if whole else sorted({*self.files, *(earlier["patterns"] if earlier else ())})
+        known[self.commit] = {"patterns": patterns, "files": files}
         path.write_text(json.dumps(known, indent=1, sort_keys=True))
         return files
 

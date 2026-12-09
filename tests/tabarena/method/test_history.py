@@ -256,3 +256,32 @@ def test_a_display_name_a_generator_name_and_a_name_of_no_registry_are_resolved(
     assert registry_name("VersionedToy") == run_name("VersionedToy") == "VersionedToy"
     assert frozen("AutoGluon") == frozen("AutoGluon_16_extreme") and frozen("AutoGluon")["kind"] == "system"
     assert unbuilt() == []
+    # two registry entries that one name builds share the history of the entry the run finds by that name
+    assert registry_name("ModernNCA (CPU)") == registry_name("ModernNCA") == registry_name("ModernNCA_GPU")
+    assert registry_name("ModernNCA_GPU") == "ModernNCA_GPU"
+    histories = {path.stem for path in history_file("LightGBM").parent.glob("*.json")}
+    assert histories == {history_file(name).stem for name in registry_methods()}  # no history that nothing reads
+
+
+def test_a_method_registered_under_a_name_of_the_registries_keeps_its_own_history(tmp_path):
+    """The run builds what was registered, so the history of TabArena's method of that name is not its history."""
+    from tabarena.method import registry
+
+    class Linear(ToySystem):
+        settings: ClassVar = dataclasses.replace(ToySystem.settings, name="Linear")
+
+    held = registry._METHODS.pop("Linear", None), "Linear" in registry._FROM_REGISTRIES
+    try:
+        register_method(MethodEntry(name="Linear", cls=Linear, configs=({},)), replace=True)
+        assert registry_name("Linear") == run_name("Linear") == "Linear"
+        assert method_version("Linear", Linear.settings) == "" and frozen("Linear")["kind"] == "system"
+        assert freeze("Linear", folder=tmp_path, note="own") is not None
+        assert [path.name for path in tmp_path.iterdir()] == ["Linear.json"]
+    finally:
+        registry._METHODS.pop("Linear", None)
+        registry._FROM_REGISTRIES.discard("Linear")
+        if held[0] is not None:
+            registry._METHODS["Linear"] = held[0]
+            if held[1]:
+                registry._FROM_REGISTRIES.add("Linear")
+    assert registry_name("Linear") == "LinearModel"

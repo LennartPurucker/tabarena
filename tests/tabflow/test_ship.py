@@ -6,6 +6,7 @@ import gzip
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from tabflow.cli import main
-from tabflow.ship import MIRROR_LINKS, SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
+from tabflow.ship import MIRROR_FILES, MIRROR_LINKS, SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
 from tabflow.storage import FolderStorage
 from tabflow.worker import EnvironmentMismatchError
 
@@ -148,7 +149,7 @@ def test_a_new_machine_builds_what_was_shipped(tmp_path, monkeypatch):
     assert calls.read_text().splitlines() == [
         f"venv --python 3.12 {root}/venv",
         "sudo apt-get update -q",
-        "sudo apt-get install -y -q nothere9",
+        "sudo apt-get install -y -q -o DPkg::Lock::Timeout=300 nothere9",
         f"pip install {python} --no-deps -r {root}/requirements.txt",
         f"pip install {python} --no-deps --index-url https://download.pytorch.org/whl/cpu -r {root}/requirements.txt",
         f"pip install {python} --no-deps -e {root}/src/repo/pkg",
@@ -258,19 +259,41 @@ def test_a_second_launch_into_a_run_writes_nothing_that_its_store_holds(tmp_path
     assert ship(storage, **options).manifest == first.manifest
     assert storage.written == []
 
-    # a file of the mirror that was written since it was shipped goes up again, and only that one
+    # a file that was only written again (another prepare) has its content, so it stays as it is in the store
+    kept = mirror / "tasks" / "a.parquet"
+    kept.write_bytes(b"rows")
+    os.utime(kept, (kept.stat().st_mtime + 60, kept.stat().st_mtime + 60))
+    ship(storage, **options)
+    assert storage.written == [f"{SHIPPED}/{MIRROR_FILES}"]  # only the time of the local file in the list of files
+    storage.written.clear()
+
+    # the content decides and not the time: a file with other content goes up, also when it is the older file
+    # (another mirror, a restored copy), and so does a new file; the state of a Hub download stays home
     changed = mirror / "tasks" / "b.parquet"
     changed.write_bytes(b"other rows")
-    later = storage.list(f"{SHIPPED}/mirror/")[f"{SHIPPED}/mirror/tasks/b.parquet"] + 5
-    os.utime(changed, (later, later))
+    os.utime(changed, (changed.stat().st_mtime - 3600, changed.stat().st_mtime - 3600))
     (mirror / "tasks" / "c.parquet").write_bytes(b"new")
+    for state in ("features/.cache/huggingface/download/x.parquet.lock", "hub/.locks/models--toy--net/abc.lock"):
+        (mirror / state).parent.mkdir(parents=True)
+        (mirror / state).write_bytes(b"")
     ship(storage, **options)
-    assert sorted(storage.written) == [f"{SHIPPED}/mirror/tasks/b.parquet", f"{SHIPPED}/mirror/tasks/c.parquet"]
+    assert sorted(storage.written) == [
+        f"{SHIPPED}/{MIRROR_FILES}",
+        f"{SHIPPED}/mirror/tasks/b.parquet",
+        f"{SHIPPED}/mirror/tasks/c.parquet",
+    ]
     assert storage.read(f"{SHIPPED}/mirror/tasks/b.parquet") == b"other rows"
+    assert sorted(json.loads(storage.read(f"{SHIPPED}/{MIRROR_FILES}"))) == [f"tasks/{n}.parquet" for n in "abc"]
+
+    # a file someone removed from the store is shipped again, whatever the list of files says
+    (tmp_path / "store" / SHIPPED / "mirror" / "tasks" / "a.parquet").unlink()
+    storage.written.clear()
+    ship(storage, **options)
+    assert storage.written == [f"{SHIPPED}/mirror/tasks/a.parquet"]
 
 
 def test_the_setup_of_a_machine_tries_again_what_fails_for_a_moment(tmp_path):
-    """A new machine holds the lock of its package manager for its first minutes."""
+    """A new machine holds the lock of its package manager for its first minutes, and a read can fail once."""
     checkout = _checkout(tmp_path / "repo")
     storage = FolderStorage(tmp_path / "store")
     sent = ship(storage, frozen=_frozen(checkout), python_version="3.12", libraries=LIBRARIES)
@@ -278,7 +301,11 @@ def test_the_setup_of_a_machine_tries_again_what_fails_for_a_moment(tmp_path):
     home.mkdir()
     tools.mkdir()
     locked = '#!/bin/bash\necho "sudo $*" >> "$UV_CALLS"\n[ "$(grep -c "^sudo" "$UV_CALLS")" -gt 2 ] || exit 100\n'
-    for name, text in (("uv", UV), ("sudo", locked), ("sleep", '#!/bin/bash\necho "sleep $*" >> "$UV_CALLS"\n')):
+    # the first read from the store fails: the store is a folder here, so the read is a `cp`
+    flaky = f'#!/bin/bash\necho x >> "{tmp_path}/cp_calls"\n[ "$(wc -l < "{tmp_path}/cp_calls")" -gt 1 ] || exit 1\n'
+    flaky += f'exec {shutil.which("cp")} "$@"\n'
+    sleep = '#!/bin/bash\necho "sleep $*" >> "$UV_CALLS"\n'
+    for name, text in (("uv", UV), ("sudo", locked), ("sleep", sleep), ("cp", flaky)):
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
     env = {**os.environ, "HOME": str(home), "UV_CALLS": str(calls), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
@@ -293,14 +320,15 @@ def test_the_setup_of_a_machine_tries_again_what_fails_for_a_moment(tmp_path):
 
     assert built.returncode == 0, built.stderr[-2000:]
     assert [line for line in calls.read_text().splitlines() if line.startswith(("sudo", "sleep"))] == [
+        "sleep 10",  # the read of the manifest failed
         "sudo apt-get update -q",  # the lock is held
         "sleep 10",
         "sudo apt-get update -q",
         "sleep 20",
         "sudo apt-get update -q",
-        "sudo apt-get install -y -q nothere9",
+        "sudo apt-get install -y -q -o DPkg::Lock::Timeout=300 nothere9",
     ]
-    assert "try 1 of sudo failed" in built.stdout
+    assert "try 1 of 'sudo apt-get update -q' failed" in built.stdout and "try 1 of 'fetch " in built.stdout
 
     always = '#!/bin/bash\necho "sudo $*" >> "$UV_CALLS"\nexit 100\n'
     (tools / "sudo").write_text(always)

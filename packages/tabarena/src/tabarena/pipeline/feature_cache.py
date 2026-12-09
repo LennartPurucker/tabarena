@@ -11,7 +11,6 @@ Every path is derived from fingerprints, so an entry never changes once written.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import hashlib
 import json
@@ -168,11 +167,6 @@ class FeatureCache:
             )
         except (RepositoryNotFoundError, RevisionNotFoundError):
             return []
-        finally:
-            # the download leaves its locks and bookkeeping in the folder, which is a run mirror that gets shipped
-            shutil.rmtree(self.local / ".cache" / "huggingface", ignore_errors=True)
-            with contextlib.suppress(OSError):
-                (self.local / ".cache").rmdir()
         return sorted(self._held(patterns) - held)
 
     def entries(self) -> list[str]:

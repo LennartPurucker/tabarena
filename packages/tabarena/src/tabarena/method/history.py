@@ -149,24 +149,39 @@ def _config_list(entry: Any) -> dict:
 
 
 def registry_name(name: str) -> str:
-    """The name in TabArena's registries of the method that a run calls ``name``.
+    """The name in TabArena's registries of the method that a run builds by ``name``.
 
-    A registry name is itself. Any other name is the display name of a model, resolved as
-    ``get_model_info_from_name`` resolves it for the run, or the name of a system's config generator. A name of
-    no registry (a method registered elsewhere) is returned as it is.
+    The run path decides. A method someone registered by that name (``register_method``) is none of the
+    registries and keeps its name. Otherwise it is the first model whose registry name or display name is
+    ``name``, as ``get_model_info_from_name`` finds it for the run, and then the system whose config generator
+    has that name. Two registry entries that one name builds (a model and its GPU entry with the same display
+    name) therefore share the history of the entry the run finds. Any other name is returned as it is: the
+    registry name of a system, and a name of no registry.
     """
     with contextlib.suppress(Exception):  # read for failure records too, whatever state the registries are in
+        from tabarena.method.registry import registered_outside
         from tabarena.models import get_model_registry
         from tabarena.systems import get_system_registry
 
-        models, systems = get_model_registry(), get_system_registry()
-        if name in models or name in systems:
+        if registered_outside(name):
             return name
-        for key, info in models.items():
-            metadata = info.method_metadata
-            if metadata is not None and name in (metadata.display_name, metadata.method):
-                return key
-        for key, info in systems.items():
+        models = get_model_registry()
+        for _ in models:  # the entry a display name finds can be found by its own name through an earlier one
+            found = next(
+                (
+                    key
+                    for key, info in models.items()
+                    if info.method_metadata is not None
+                    and name in (info.method_metadata.display_name, info.method_metadata.method)
+                ),
+                None,
+            )
+            if found in (None, name):
+                break
+            name = found
+        if name in models:
+            return name
+        for key, info in get_system_registry().items():
             if info.config_generator.name == name:
                 return key
     return name
@@ -360,16 +375,18 @@ def _registry_names() -> list[str]:
 
 
 def registry_methods() -> list[str]:
-    """The methods of TabArena's model and system registries that a run can build, by name."""
+    """The methods of TabArena's model and system registries that a run can build, each by the name of its history."""
     from tabarena.method.legacy_registry import entry_from_registries
 
-    return [name for name in _registry_names() if entry_from_registries(run_name(name)) is not None]
+    built = [name for name in _registry_names() if entry_from_registries(run_name(name)) is not None]
+    return sorted({registry_name(name) for name in built})
 
 
 def unbuilt() -> list[str]:
     """The names of TabArena's registries that build no method of the run path, so no history covers them."""
-    built = set(registry_methods())
-    return [name for name in _registry_names() if name not in built]
+    from tabarena.method.legacy_registry import entry_from_registries
+
+    return [name for name in _registry_names() if entry_from_registries(run_name(name)) is None]
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import tarfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlparse
 
@@ -45,6 +46,11 @@ SETUP_TRIES = 8
 wait after each failure: 10 seconds, then 20, up to 70."""
 MIRROR_LINKS = "mirror.links.json"
 """Below the shipped files: the links of the mirror, by name with their target."""
+MIRROR_FILES = "mirror.files.json"
+"""Below the shipped files: the sha256 of every shipped file of the mirror, with the size and the time of the local
+file it was read from. A later ship reads a file again only when its size or time differs."""
+PACKAGE_LOCK_S = 300
+"""How long one call of the package manager waits for its lock on a machine."""
 TORCH_INDEX = "https://download.pytorch.org/whl/{tag}"
 SYSTEM_LIBRARIES = {"libgomp.so.1": "libgomp1"}
 """Shared libraries that a pinned wheel loads and does not bring, with the Debian package of each. LightGBM
@@ -214,7 +220,7 @@ class Shipped:
             f"fetch() {{ {one}; }}",
             f"fetch_tree() {{ {tree}; }}",
             f'again() {{ local n=0; until "$@"; do n=$((n + 1)); [ $n -lt {SETUP_TRIES} ] || return 1; '
-            'echo "try $n of $1 failed, waiting"; sleep $((10 * n)); done; }',
+            "echo \"try $n of '$*' failed, waiting\"; sleep $((10 * n)); done; }",
             'mkdir -p "$ROOT"',
             f'again fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
             'if [ -f "$ROOT/env.done" ] && cmp -s "$ROOT/env.json" "$ROOT/env.done"; then',
@@ -246,7 +252,7 @@ class Shipped:
             "    done",
             "    if [ ${#MISSING[@]} -gt 0 ]; then",
             "        again sudo apt-get update -q",
-            '        again sudo apt-get install -y -q "${MISSING[@]}"',
+            f'        again sudo apt-get install -y -q -o DPkg::Lock::Timeout={PACKAGE_LOCK_S} "${{MISSING[@]}}"',
             "    fi",
             "    for ((i = 0; i < ${#REQUIREMENTS[@]}; i += 2)); do",
             '        again fetch "${REQUIREMENTS[i]}" "$ROOT/requirements.txt"',
@@ -294,6 +300,20 @@ def _write_changed(storage: Storage, key: str, data: bytes) -> None:
         storage.write(key, data)
 
 
+def _download_state(name: str) -> bool:
+    """Whether a file of a mirror is a lock or the bookkeeping of a Hub download, which no machine reads."""
+    parts = PurePosixPath(name).parts
+    return ".locks" in parts or any(pair == (".cache", "huggingface") for pair in itertools.pairwise(parts))
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _link_inside(path: Path, mirror: Path) -> str | None:
     """The target of ``path`` when it is a relative link to a file of the mirror; ``None`` for any other file.
 
@@ -318,9 +338,11 @@ def ship(
 ) -> Shipped:
     """Write the environment of ``python``, and a run mirror, into a run store.
 
-    What the store holds already is left alone: a file with the content it would get, and a file of the mirror
-    that was not written locally since it was shipped. A second launch into a run therefore writes nothing
-    again, and the machines of the first one, which may be copying these files, read them whole.
+    A file the store holds with the content it would get is left alone, by its sha256 for a file of the mirror
+    (:data:`MIRROR_FILES`). A second launch with the same mirror therefore writes nothing again, and the
+    machines of the first one, which may be copying these files, read them whole. A file whose content differs
+    is written again, whatever its time says. The locks and the bookkeeping a Hub download leaves in a mirror
+    are not shipped.
 
     Args:
         storage: The storage of the run store.
@@ -374,16 +396,25 @@ def ship(
     _write_changed(storage, f"{base}/env.json", json.dumps(manifest, indent=1).encode())
     if mirror is not None:
         files = sorted(path for path in Path(mirror).rglob("*") if path.is_file())
+        files = [path for path in files if not _download_state(path.relative_to(mirror).as_posix())]
         if not files:
             raise ShipError(f"The mirror {mirror} holds no file; `tabflow prepare` fills it.")
-        links, shipped = {}, storage.list(f"{SHIPPED}/mirror/")
+        links, held = {}, storage.list(f"{SHIPPED}/mirror/")
+        before = json.loads(storage.read(f"{SHIPPED}/{MIRROR_FILES}") or b"{}")
+        now: dict[str, dict] = {}
         for path in files:
             name = path.relative_to(mirror).as_posix()
             target = _link_inside(path, Path(mirror))
-            key = f"{SHIPPED}/mirror/{name}"
             if target is not None:
                 links[name] = target
-            elif key not in shipped or path.stat().st_mtime > shipped[key]:
+                continue
+            stat, was = path.stat(), before.get(name, {})
+            same_file = (was.get("size"), was.get("mtime_ns")) == (stat.st_size, stat.st_mtime_ns)
+            entry = {"sha256": was["sha256"] if same_file else _sha256(path)}
+            now[name] = {**entry, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            key = f"{SHIPPED}/mirror/{name}"
+            if key not in held or was.get("sha256") != entry["sha256"]:
                 storage.put(path, key)
         _write_changed(storage, f"{SHIPPED}/{MIRROR_LINKS}", json.dumps(links, indent=1, sort_keys=True).encode())
+        _write_changed(storage, f"{SHIPPED}/{MIRROR_FILES}", json.dumps(now, indent=1, sort_keys=True).encode())
     return Shipped(manifest=f"{base}/env.json", mirror=mirror is not None, code=code)
