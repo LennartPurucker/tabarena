@@ -237,7 +237,12 @@ def rerun_batch(
                     "items again under the study of the run."
                 )
             item = dataclasses.replace(
-                item, budget=now.budget, study=now.study, machine=now.machine, preemptible=now.preemptible
+                item,
+                budget=now.budget,
+                study=now.study,
+                machine=now.machine,
+                preemptible=now.preemptible,
+                test_sample=now.test_sample,
             )
         items.append(dataclasses.replace(item, attempt=max(item.attempt, taken.get(at, -1) + 1)))
     if certificates is not None:

@@ -15,6 +15,7 @@ from data_foundry.task import SplitReference, labels_hash
 
 from tabarena.run import arrays as run_arrays
 from tabarena.run.record import RunRecord
+from tabarena.run.sampled_test import sampled_rows
 from tabarena.store import layout
 from tabarena.store.pack import KINDS_KEY, ROW, prefix_of
 
@@ -61,10 +62,13 @@ def mismatches(record: RunRecord, held: CoreArrays, reference: SplitReference) -
 
     held_against("fit_key", record.item.fit_key, spec.fit_key)
     held_against("uuid", data.uuid, spec.uuid)
-    test_rows = held.pred_test.index
-    held_against("test rows", run_arrays.rows_hash(reference.positions("test")), run_arrays.rows_hash(test_rows))
+    test_rows, predicted = held.pred_test.index, reference.positions("test")
+    if data.test_sample is not None:  # a study's item: the rows its sample draws, with the seed of the record
+        drawn = sampled_rows(data.test_sample, reference.test_index(), seed=record.seeds.data)
+        predicted = predicted if drawn is None else predicted[drawn]
+    held_against("test rows", run_arrays.rows_hash(predicted), run_arrays.rows_hash(test_rows))
     held_against("n_test_rows", data.n_test_rows, len(test_rows))
-    held_against("test_labels_hash", data.test_labels_hash, labels_hash(reference.labels("test")))
+    held_against("test_labels_hash", data.test_labels_hash, labels_hash(reference.labels("test").loc[predicted]))
     fit_rows, validation = held.fit_rows, held.validation
     if fit_rows is None:
         return out

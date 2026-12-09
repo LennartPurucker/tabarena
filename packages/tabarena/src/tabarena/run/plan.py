@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from data_foundry.task import TaskSpec
 
     from tabarena.run.budget import BudgetPolicy
+    from tabarena.run.sampled_test import SampledTest
 
 
 def _n_configs(method: str, configs: int | Mapping[str, int] | None) -> int:
@@ -54,6 +55,7 @@ def plan(
     seed_replicates: Sequence[int] = (0,),
     study: dict | None = None,
     study_name: str = "",
+    test_sample: SampledTest | None = None,
     on_demand_above_s: float | None = None,
     store: str | Path | None = None,
     certificates: Mapping[str, str] | None = None,
@@ -72,9 +74,11 @@ def plan(
         seed_replicates: 0 is the board; other values are seed studies.
         study: Changes to the methods' settings, the same for every item: a pipeline element name to the element
             that replaces the method's, to its reference, or to ``None`` for a stage switched off.
-        study_name: The name of the study the items belong to; empty for the board. A plan with ``study`` or with
-            a seed replicate other than 0 is a study and needs one: every item and its record state the name,
-            and the results are stored under it, beside the board results of the method.
+        study_name: The name of the study the items belong to; empty for the board. A plan with ``study``, with
+            ``test_sample`` or with a seed replicate other than 0 is a study and needs one: every item and its
+            record state the name, and the results are stored under it, beside the board results of the method.
+        test_sample: The test rows every item predicts and scores in place of the whole test side; the whole
+            side when ``None``. The sample is of the plan, the same for every method.
         on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
         store: Where the release is read from; Data Foundry's default when ``None``.
         certificates: Per method, the key of the certificate it is planned under; every item of the method and
@@ -94,7 +98,11 @@ def plan(
 
     departs = [
         what
-        for what, there in (("a study override", bool(study)), ("a seed replicate other than 0", any(seed_replicates)))
+        for what, there in (
+            ("a study override", bool(study)),
+            ("a sample of the test side", test_sample is not None),
+            ("a seed replicate other than 0", any(seed_replicates)),
+        )
         if there
     ]
     if departs and not study_name:
@@ -105,6 +113,7 @@ def plan(
     if study_name:
         check_study_name(study_name)
     study = stored_study(study)
+    sampled = None if test_sample is None else test_sample.to_dict()
     specs = {spec.name: spec for spec in get_release(release, store=store).tasks()}
     unknown = sorted(set(datasets or ()) - set(specs))
     if unknown:
@@ -134,6 +143,7 @@ def plan(
                     certificate=key,
                     study_name=study_name,
                     machine=machine,
+                    test_sample=sampled,
                 )
                 for repeat, fold in pairs
                 for config in range(_n_configs(method, configs))

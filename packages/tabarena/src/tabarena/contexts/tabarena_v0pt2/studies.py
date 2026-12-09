@@ -4,8 +4,8 @@ A study is a plan with other settings of a method, another budget policy or othe
 under its name (:func:`tabarena.store.layout.study_arena`) and are in no leaderboard. The functions here put the
 entries of a study next to the board entries of the same methods. :data:`STUDY_PLANS` are the studies the arena
 names: what each changes and the tasks it runs on, so a plan needs the name alone. One of them, ``smoke``, is the
-end-to-end check of the benchmark itself: every task of a release on a small sample of its train rows and under a
-short budget, so that every item of every method finishes.
+end-to-end check of the benchmark itself: every task of a release on a small sample of its train rows and of its
+test rows and under a short budget, so that every item of every method finishes, on the default machine.
 """
 
 from __future__ import annotations
@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from tabarena.contexts.tabarena_v0pt2.budget import POLICY
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 from tabarena.pipeline import DefaultValidation, StratifiedSubsample
-from tabarena.run import BudgetPolicy
+from tabarena.run import BudgetPolicy, SampledTest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -30,11 +29,11 @@ if TYPE_CHECKING:
     from tabarena.store import ResultStore
 
 SMOKE_ROWS = 10_000
-"""The train rows of an item of the ``smoke`` study, at most."""
+"""The train rows of an item of the ``smoke`` study, at most, and as many test rows at most."""
 SMOKE_CELLS = 1_000_000
-"""The train cells of an item of the ``smoke`` study, at most: its rows times the feature columns of the task."""
+"""The cells of a side of an item of the ``smoke`` study, at most: its rows times the feature columns of the task."""
 SMOKE_MIN_ROWS = 1_000
-"""The train rows the cells bound of the ``smoke`` study leaves a task, however wide it is."""
+"""The rows the cells bound of the ``smoke`` study leaves a side, however wide the task is."""
 STUDY_COLUMNS = (*COLUMNS, "study", "seed_replicate")
 """The columns of :func:`study_entries`: the entry columns, the study (empty on the board), the seed replicate."""
 ENTRY = ["method", "base_method", "dataset"]
@@ -75,6 +74,9 @@ class StudyPlan:
     """The subset of the arena the study runs on when a plan names none; ``full`` when ``None``."""
     configs: int | None = None
     """The configs per method when a plan names no count; the arena's count when ``None``."""
+    test_sample: SampledTest | None = None
+    """The test rows an item predicts and scores; the whole test side when ``None``, as on the board. A study
+    that reads its results against the board keeps the whole side."""
 
 
 STUDY_PLANS: dict[str, StudyPlan] = {
@@ -112,12 +114,13 @@ STUDY_PLANS: dict[str, StudyPlan] = {
                 b=1.0,
                 fit_min_s=1_800.0,
                 fit_max_s=1_800.0,
-                predict=POLICY,
+                predict="fit",
                 system_multiple=1.0,
-                large_above_cells=POLICY.large_above_cells,
+                large_above_cells=None,
             ),
             subset="pilot",
             configs=1,
+            test_sample=SampledTest(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS),
         ),
     )
 }
@@ -128,14 +131,15 @@ rows of a task that wide), three inner folds, and 30 minutes for a fit and for t
 is drawn with the seed every method shares on a split, so every method of a smoke run fits the same rows, and a
 method's own sampler is replaced. The cells bound is there for the wide tasks: a method that cannot stop early
 pays for every column of its rows, and a text step multiplies the columns. The 30 minutes cover the slow case
-of a small sample, the 25 inner fits (5 folds, 5 repeats) of a small train side. The test side is the task's
-own, so what follows from it is the board's (:data:`~tabarena.contexts.tabarena_v0pt2.budget.POLICY`): the
-limit of a prediction and the machine tier of the task. A model that predicts from its train rows in context
-pays for every test row and column whatever the sample is, in time and in memory, and one that misses the
-limit on the machine of the board would miss it on the board. The limits are set so that no item of a registry
-method fails; a smoke run with a failed item has found something to fix, in the method, the run path or the
-study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
-study as a leaderboard of its own."""
+of a small sample, the 25 inner fits (5 folds, 5 repeats) of a small train side. The test side is sampled
+with the same bounds (:class:`~tabarena.run.SampledTest`), without a label, by the same seed, so every method
+predicts the same rows and a prediction costs little on every task: its limit is the 30 minutes of a fit, and
+every task runs on the default machine tier. The run therefore says nothing about the limits of the board:
+whether a method predicts the whole test side of a large task in time and in memory shows in a pilot under the
+arena's budget. The limits are set so that no item of a registry method fails; a smoke run with a failed item
+has found something to fix, in the method, the run path or the study.
+:meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a study as a leaderboard of
+its own."""
 
 
 def study_entries(

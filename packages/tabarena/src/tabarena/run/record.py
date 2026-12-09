@@ -105,6 +105,10 @@ class DataRefs(_Model):
     n_fit_rows: int
     """The sampled rows: the row axis of every array of the train side."""
     n_test_rows: int
+    """The predicted rows: the whole test side, or the rows of ``test_sample``."""
+    test_sample: dict | None = None
+    """The sample of the test side a study's item predicted (:class:`tabarena.run.SampledTest`), drawn with the
+    data seed; ``None`` when every test row was predicted."""
     n_features_in: int
     n_features_model: int
     fit_rows_hash: str

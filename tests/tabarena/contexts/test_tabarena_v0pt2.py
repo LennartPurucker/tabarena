@@ -158,16 +158,18 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     assert smoke.budget.system_multiple == 1.0, "a system gets the limit of a fit"
     assert {item.budget.fit_s for item in batch.items} == {1_800.0}
     on_board = context.plan(["ToySystem"], subset="pilot", uncertified="a test")
-    board = {item.task.name: item.budget.predict_s for item in on_board.items}
-    assert {item.task.name: item.budget.predict_s for item in batch.items} == board, (
-        "the test side is the task's own, so a prediction gets the limit of the board"
-    )
-    assert set(board.values()) == {3_600.0}
-    assert smoke.budget.large_above_cells == context.policy.large_above_cells, "and runs on the tier of the board"
+    assert {item.test_sample for item in on_board.items} == {None}, "the board predicts every test row"
+    sampled = {"max_rows": SMOKE_ROWS, "max_cells": SMOKE_CELLS, "min_rows": SMOKE_MIN_ROWS}
+    assert all(item.test_sample == sampled for item in batch.items), "the test side under the bounds of the train side"
+    assert {item.budget.predict_s for item in batch.items} == {1_800.0}, "so a prediction gets the limit of a fit"
+    assert {item.machine for item in batch.items} == {"default"}
     wide = SimpleNamespace(split_facts=[SimpleNamespace(n_train=200_000)], info=SimpleNamespace(features=range(400)))
     on_board, in_smoke = context.policy.budget(wide), smoke.budget.budget(wide)
     assert (on_board.predict_s, context.policy.machine(wide)) == (36_000.0, "large"), "80 million train cells"
-    assert (in_smoke.fit_s, in_smoke.predict_s, smoke.budget.machine(wide)) == (1_800.0, 36_000.0, "large")
+    assert (in_smoke.fit_s, in_smoke.predict_s, smoke.budget.machine(wide)) == (1_800.0, 1_800.0, "default"), (
+        "no task of the smoke study needs the large machine"
+    )
+    assert smoke.test_sample.size(1_000_000, 400) == 2_500 and smoke.test_sample.size(300, 400) == 300
     pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
     assert pipeline.validation == DefaultValidation(folds=3)
     small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS)

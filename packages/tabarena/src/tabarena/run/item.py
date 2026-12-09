@@ -2,7 +2,9 @@
 
 :func:`run_item` holds the benchmark protocol. Test labels are read in one place (``Split.score``), test rows
 are loaded after fit has returned, and a method receives train rows, a context and later test rows; it never
-holds the split or the task.
+holds the split or the task. The item of a study can predict a sample of the test side
+(:class:`~tabarena.run.sampled_test.SampledTest`): the plan names it, and it is drawn here from the role keys
+of the test side, without a label or a feature.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from tabarena.pipeline import (
     hold_to_range,
     ref_of,
 )
+from tabarena.pipeline.features import rows_hash
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import Machine, RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
@@ -43,10 +46,13 @@ from tabarena.run.recorder import (
     read_heartbeat,
     write_json,
 )
+from tabarena.run.sampled_test import sampled_rows
 from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+
+    import numpy as np
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
@@ -95,6 +101,8 @@ def run_item(
     try:
         with pinned(method.settings.weights, env.hub_cache):
             ctx = FitContext.of(item, seeds, record)
+            with record.timed("test_sample"):
+                test_rows, record.cache = _test_sample(item, split, seeds.data, record.cache)
             with record.timed("warmup", limit=budget.setup_s):
                 method.warmup(task.info.problem_type)
             with record.timed("sampler", limit=budget.limit("sampler")):
@@ -111,14 +119,14 @@ def run_item(
                     _checked(fitted.validation, train)
                     post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
             with record.timed("read_test"):
-                test = split.test()
+                test = split.test(test_rows)
             with record.timed("prepare_predict", limit=budget.setup_s):
                 fitted.prepare_predict()
             with record.timed("predict", limit=budget.predict_s):
                 raw = fitted.predict(steps.transform(test))
                 final = post.transform(raw)
             with record.timed("score"):
-                scores = _scored(split, final, raw)
+                scores = _scored(split, final, raw, test_rows)
             return record.finish(scores, train=train, fitted=fitted, post=post, raw=raw, final=final)
     except BaseException as error:
         failed = record.fail(error, train=train)
@@ -134,10 +142,28 @@ def _checked(validation, train) -> None:
         raise InvalidOutputError(f"The method's validation report fails its check: {error}") from error
 
 
-def _scored(split: Split, final, raw):
+def _test_sample(
+    item: WorkItem, split: Split, data_seed: int, cache: FeatureCache | None
+) -> tuple[np.ndarray | None, FeatureCache | None]:
+    """The test rows an item predicts, as positions into the test side, and the feature cache of those rows.
+
+    ``None`` stands for the whole test side: the item names no sample, or its sample has room for every row.
+    A split entry of the cache holds the outputs of a step on the rows of both sides, so the entries of a
+    sampled test side are entries of their own.
+    """
+    if item.test_sample is None:
+        return None, cache
+    index = split.test_index()
+    rows = sampled_rows(item.test_sample, index, seed=data_seed)
+    if rows is None or cache is None:
+        return rows, cache
+    return rows, cache.on_test_rows(rows_hash(index.rows[rows]))
+
+
+def _scored(split: Split, final, raw, test_rows: np.ndarray | None = None):
     """The scores of the final prediction and of the raw output, the latter as labels when the metric takes labels."""
     try:
-        return split.score(final, raw=as_scored(raw, split.task.info))
+        return split.score(final, raw=as_scored(raw, split.task.info), rows=test_rows)
     except ValueError as error:
         raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
 
@@ -383,7 +409,8 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
     """Compute the feature cache entries the items of a batch can read and store them in ``<mirror>/features``.
 
     An entry is computed for every cached feature step, per task and outer split of the batch, on the rows the
-    sampler of the item draws. The data seed of a split is the same for every method and config, so methods
+    sampler of the item draws and on the test rows it predicts: the whole test side, or the sample its plan
+    names. The data seed of a split is the same for every method and config, so methods
     that share a sampler and the steps share the entries, and so does every later run of the same study. An
     entry that exists is left as it is. An entry stores the seconds its step took here, which a run that reads
     it counts on its clocks: build on the kind of machine the items run on (``tabflow features --backend``).
@@ -415,7 +442,8 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
         scopes = {step.scope for _, step in pipe.features.steps if step.cached and step.consumes(task.info)}
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
         elements = _steps_elements(pipe)
-        split_key = (task.name, item.repeat, item.fold, seeds.data, elements)
+        sampled = json.dumps(item.test_sample, sort_keys=True)
+        split_key = (task.name, item.repeat, item.fold, seeds.data, elements, sampled)
         if not scopes or split_key in splits_done:
             continue
         splits_done.add(split_key)
@@ -444,7 +472,9 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
             )
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
             context = _steps_context(elements, seeds.data)
-            written += build_split_entries(pipe.features, bound, split.train(rows), split.test(), context=context)
+            test_rows, bound = _test_sample(item, split, seeds.data, bound)
+            test = split.test(test_rows)
+            written += build_split_entries(pipe.features, bound, split.train(rows), test, context=context)
     return written
 
 

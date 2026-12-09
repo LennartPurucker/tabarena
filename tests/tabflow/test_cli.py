@@ -347,8 +347,9 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     planned = RunStore.open(tmp_path / "smoke").batch().items
     assert len(planned) == 5, "the first split of the five tasks, the default config"
     assert {(item.repeat, item.fold, item.config) for item in planned} == {(0, 0, 0)}
-    # the fits of the sample are short; a prediction is of the task's own test side and has the limit of the board
-    assert {(item.budget.fit_s, item.budget.predict_s) for item in planned} == {(1_800.0, 3_600.0)}
+    # the fits of the sample are short, and a prediction is of a sample of the test side under the same limit
+    assert {(item.budget.fit_s, item.budget.predict_s) for item in planned} == {(1_800.0, 1_800.0)}
+    assert {(item.machine, item.test_sample["max_rows"]) for item in planned} == {("default", 10_000)}
 
 
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):

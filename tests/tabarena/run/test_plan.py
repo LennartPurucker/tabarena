@@ -11,7 +11,18 @@ import pytest
 
 from tabarena.method import MethodEntry, method_entry, register_method
 from tabarena.method.registry import ENV_METHOD_MODULES
-from tabarena.run import BudgetPolicy, code_sha, code_shas, environment, item_status, lock_hash, plan, run_item, stage
+from tabarena.run import (
+    BudgetPolicy,
+    SampledTest,
+    code_sha,
+    code_shas,
+    environment,
+    item_status,
+    lock_hash,
+    plan,
+    run_item,
+    stage,
+)
 from tabarena.run.recorder import STALE_S
 from tests.tabarena.run.helpers import ToySystem, register_toy, toy_env, toy_item, toy_task
 
@@ -70,11 +81,27 @@ def test_a_study_override_is_stored_as_references_whatever_form_it_is_given_in(r
     as_element = plan("Toy@1", ["ToySystem"], study={"validation": Holdout(fraction=0.25), "decision": None}, **options)
     as_ref = plan("Toy@1", ["ToySystem"], study={"validation": ref_of(Holdout(fraction=0.25))}, **options)
 
-    stored = {"id": "holdout", "version": 3, "params": {"fraction": 0.25}}
+    stored = {"id": "holdout", "version": 1, "params": {"fraction": 0.25}}
     assert {str(item.study) for item in as_element.items} == {str({"validation": stored, "decision": None})}
     assert all(item.study == {"validation": stored} for item in as_ref.items)
     assert all(type(item).from_dict(item.to_dict()) == item for item in as_element.items)
     assert {item.study for item in plan("Toy@1", ["ToySystem"], policy=POLICY, datasets=["small"]).items} == {None}
+
+
+def test_a_plan_with_a_sample_of_the_test_side_is_a_study_and_every_item_states_the_sample(release):
+    sample = SampledTest(max_rows=50, max_cells=1_000, min_rows=20)
+    options = {"policy": POLICY, "configs": {"ToySystem": 2}}
+
+    batch = plan("Toy@1", ["ToySystem"], test_sample=sample, study_name="small", **options)
+
+    assert all(item.test_sample == {"max_rows": 50, "max_cells": 1_000, "min_rows": 20} for item in batch.items)
+    assert all(type(item).from_dict(item.to_dict()) == item for item in batch.items)
+    assert "test sample: {'max_rows': 50" in batch.explain()
+    assert {item.test_sample for item in plan("Toy@1", ["ToySystem"], **options).items} == {None}, "the board"
+    with pytest.raises(ValueError, match="a sample of the test side is a study: give it a study_name"):
+        plan("Toy@1", ["ToySystem"], test_sample=sample, **options)
+    old = {key: value for key, value in batch.items[0].to_dict().items() if key != "test_sample"}
+    assert type(batch.items[0]).from_dict(old).test_sample is None  # a batch planned before the sample
 
 
 def test_a_plan_can_be_narrowed_and_names_what_it_cannot_plan(release):

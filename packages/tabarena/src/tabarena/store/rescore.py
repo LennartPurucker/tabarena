@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import pandas as pd
 
 from tabarena.pipeline import Pipeline, pooled_oof, validation_error
 from tabarena.pipeline.post import as_scored
 from tabarena.run import arrays as run_arrays
+from tabarena.run.sampled_test import positions_in
 from tabarena.store import layout
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    import numpy as np
     from data_foundry.task import Predictions, Scores, TaskInfo, TaskSpec, TrainData
 
     from tabarena.run.arrays import CoreArrays
@@ -48,7 +50,11 @@ class NeedsRefitError(ValueError):
 class ScoredSplit(Protocol):
     """What scores test predictions: a :class:`~data_foundry.task.Split` or a :class:`~data_foundry.task.SplitReference`."""
 
-    def score(self, final: Predictions, *, raw: Predictions | None = None) -> Scores: ...
+    def positions(self, side: Literal["train", "test"]) -> np.ndarray: ...
+
+    def score(
+        self, final: Predictions, *, raw: Predictions | None = None, rows: np.ndarray | None = None
+    ) -> Scores: ...
 
 
 def final_prediction(record: RunRecord, held: CoreArrays, info: TaskInfo) -> Predictions:
@@ -81,7 +87,8 @@ def rescore(record: RunRecord, held: CoreArrays, split: ScoredSplit, train: Trai
             "a change to what the scorer reads needs a refit."
         )
     post = Pipeline.post_from_refs(record.pipeline).fit_post(held.validation, train, seed=record.seeds.data)
-    scores = split.score(post.transform(held.pred_test), raw=as_scored(held.pred_test, train.info))
+    rows = positions_in(split.positions("test"), held.pred_test.index)  # a study's item predicted a sample
+    scores = split.score(post.transform(held.pred_test), raw=as_scored(held.pred_test, train.info), rows=rows)
     if held.validation is None:
         return scores
     return dataclasses.replace(scores, val_error=validation_error(post, pooled_oof(held.validation), train))

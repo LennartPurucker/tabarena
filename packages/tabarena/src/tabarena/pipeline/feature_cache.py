@@ -113,13 +113,25 @@ class FeatureCache:
         out.split = {"dataset": dataset, "data_fp": data_fp, "fit_key": fit_key, "repeat": repeat, "fold": fold}
         return out
 
+    def on_test_rows(self, test_rows_hash: str) -> FeatureCache:
+        """The bound cache for a run that predicts a sample of the test side, named by the hash of its rows.
+
+        A split entry holds the output of its step on the train rows of a fit and on the test rows of the split.
+        The entries of a sampled test side hold the sampled rows only, and are named with their hash next to
+        the hash of the train rows. Entries by value or by row are of the dataset, and stay the same.
+        """
+        out = FeatureCache(self.hub, self.local, self.mode)
+        out.split = {**self.split, "test_rows": test_rows_hash}
+        return out
+
     def paths(self, step: FeatureStep, columns: list[str], *, upstream: list[ElementRef], rows_hash: str) -> dict:
         """Per column (scope value) or under ``None``: the relative path of the entry, or ``{}`` when it has none."""
         if self.split is None or step.scope == "fold" or (upstream and step.scope != "split"):
             return {}
         s, root = self.split, _root(step, upstream)
         if step.scope == "split":
-            return {None: f"{root}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows_hash}.parquet"}
+            rows = f"{rows_hash}-t{s['test_rows']}" if s.get("test_rows") else rows_hash
+            return {None: f"{root}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows}.parquet"}
         if step.scope == "row":
             return {None: f"{root}/{s['dataset']}/{s['data_fp']}/rows.parquet"}
         return {c: f"{root}/{s['dataset']}/{s['data_fp']}/values-{quote(str(c), safe='')}.parquet" for c in columns}

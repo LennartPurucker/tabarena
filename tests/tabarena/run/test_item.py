@@ -38,6 +38,7 @@ from tabarena.run import (
     Budget,
     RunEnv,
     RunRecord,
+    SampledTest,
     Seeds,
     WorkBatch,
     ag_pooled,
@@ -690,6 +691,40 @@ def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_re
     empty = FeatureCache(str(new), tmp_path / "empty")
     assert empty.prefetch(["slow@1-*/step.json"]) == [] and empty._fetch(written[0]) is None
     assert len(FeatureCache(str(new), mirror / "features").publish()) == 3 and new.is_dir()
+
+
+def test_the_entries_of_a_sampled_test_side_hold_its_rows_and_are_entries_of_their_own(tmp_path):
+    register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({},)), replace=True)
+    task = toy_task(tmp_path, n=600)
+    sample = SampledTest(max_rows=40)
+    board = toy_item(task, method="CachedToy")
+    study = toy_item(task, method="CachedToy", study_name="small", test_sample=sample.to_dict())
+    batches = [WorkBatch(items=(item,), release="none", lock_hash="", code_sha="") for item in (board, study)]
+    mirror, out = tmp_path / "mirror", tmp_path / "out"
+    prepare(batches[0], mirror, env=RunEnv(out=out))
+
+    written = [path for batch in batches for path in build_features(batch, mirror)]
+
+    assert len(written) == 2, "the same train rows, and an entry per set of test rows"
+    whole, sampled = (pd.read_parquet(mirror / "features" / path) for path in written)
+    index = task.split(0, 0).test_index()
+    seeds = Seeds.derive(task.seed, 0, 0, 0, 0)
+    rows = index.rows[sample.positions(index, seed=seeds.data)]
+    assert written[1] == written[0].replace(".parquet", f"-t{rows_hash(rows)}.parquet")
+    assert (len(whole), len(sampled)) == (400 + 200, 400 + 40)
+    assert set(sampled.index) == set(task.split(0, 0).train_index().y.index) | set(rows)
+    assert [features_lacking(batch, mirror) for batch in batches] == [[], []]
+    for item in (board, study):
+        record = run_item(
+            item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch", feature_cache_mode="require")
+        )
+        assert record.status == "ok", record.failure
+        assert record.timing.feature_cache == {"slow": "hit"}
+    (mirror / "features" / written[1]).unlink()  # the entry of the whole side does not stand for the sample's
+    lost = run_item(
+        dataclasses.replace(study, attempt=1), env=RunEnv(out=out, mirror=mirror, feature_cache_mode="require")
+    )
+    assert lost.status == "failed" and "slow" in lost.failure.exception["message"]
 
 
 def _item_dirs(out: Path) -> list[Path]:

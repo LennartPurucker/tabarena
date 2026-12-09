@@ -63,6 +63,9 @@ class WorkItem:
     machine: str = DEFAULT_MACHINE
     """The machine tier the item is planned for (:data:`tabarena.run.budget.MACHINES`): workers of that tier
     take it. The tier follows from the size of the task, so every method runs a task on the same tier."""
+    test_sample: dict | None = None
+    """The test rows a study's item predicts and scores, as :meth:`tabarena.run.SampledTest.to_dict` gives them;
+    ``None`` for the whole test side, which is what the board predicts."""
 
     def __post_init__(self) -> None:
         """A study name can be a segment of a key."""
