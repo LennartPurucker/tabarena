@@ -553,8 +553,8 @@ def scored_other_rows(
             are held against those of the study.
 
     Returns:
-        One sentence per split with more than one hash, which names the records that differ from the most
-        common hash of the split; empty when the records agree.
+        One sentence per split with more than one hash; empty when the records agree. It names the methods
+        that differ from the most common hash of the split, and the methods with two hashes in one upload.
     """
     held: dict[tuple, dict[str, set[str]]] = {}
     for side, where in ((store, ""), (board, " on the board")):
@@ -570,11 +570,13 @@ def scored_other_rows(
     for (dataset, _, repeat, fold), by_hash in sorted(held.items()):
         if len(by_hash) > 1:
             most, *rest = sorted(by_hash.values(), key=lambda names: (-len(names), sorted(names)))
-            others = sorted(set().union(*rest) - most)
-            who = f"{_named(others)} scored other test rows than {_named(sorted(most))}"
-            if not others:  # one upload with records of two samples
-                who = f"{_named(sorted(most))}, in records of its own, scored other test rows"
-            out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {who}.")
+            others, twice = sorted(set().union(*rest) - most), sorted(set().union(*rest) & most)
+            said = []
+            if others:
+                said.append(f"{_named(others)} scored other test rows than {_named(sorted(most))}")
+            if twice:  # one upload with records of two samples
+                said.append(f"{_named(twice)}, in records of its own, scored other test rows")
+            out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {'; '.join(said)}.")
     return out
 
 

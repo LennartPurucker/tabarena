@@ -396,6 +396,7 @@ def freeze(
     code_change: bool = False,
     derived_from: str | None = None,
     before_release: bool = False,
+    write: bool = True,
 ) -> Version | None:
     """Append the settings of the method ``name`` as they are to its history, as a new version.
 
@@ -415,6 +416,8 @@ def freeze(
             then states that method and the version it has now (:func:`lineage`).
         before_release: Write the settings as they are into the one entry of the history, which keeps its
             version, for a change made before the first release. A history without an entry gets its first one.
+            The entry has one note: a new note replaces the one it had.
+        write: Write the history file. ``False`` returns the entry, or raises the refusal, and writes nothing.
 
     Returns:
         The new entry (with ``before_release`` the entry as it is written), or ``None`` when the last entry holds
@@ -461,6 +464,8 @@ def freeze(
     if not VERSION_NAME.fullmatch(version):
         raise FreezeRefusedError(f"{version!r} cannot name a version: letters, digits, dots, hyphens and underscores.")
     new = Version(version, today or time.strftime("%Y-%m-%d"), note, fingerprint(now), now, environment())
+    if not write:
+        return new
     file.parent.mkdir(parents=True, exist_ok=True)
     content = {"method": registry_name(name), "versions": [dataclasses.asdict(v) for v in (*versions, new)]}
     if origin:
@@ -543,17 +548,12 @@ def main(argv: list[str] | None = None) -> int:
         top.error("--code-change names its methods and comes with --note")
     if args.derived_from and len(args.methods) != 1:
         top.error("--derived-from names where one method comes from")
+    options = {"version": args.version, "note": args.note, "folder": args.folder, "code_change": args.code_change}
+    options |= {"derived_from": args.derived_from, "before_release": args.before_release}
+    for name in names:  # a refusal for one method ends the command before a history of another is written
+        _freeze_or_exit(top, name, **options, write=False)
     for name in names:
-        new = _freeze_or_exit(
-            top,
-            name,
-            version=args.version,
-            note=args.note,
-            folder=args.folder,
-            code_change=args.code_change,
-            derived_from=args.derived_from,
-            before_release=args.before_release,
-        )
+        new = _freeze_or_exit(top, name, **options)
         if new is not None:
             origin = derived_from(name, args.folder)
             made = f", made from {origin.method} at version {origin.version}" if origin else ""
