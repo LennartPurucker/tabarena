@@ -145,6 +145,12 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
     assert len(board) == 6 and not any("ToyCalibrated" in entry for entry in board.index)
     assert (board.imputed == 0).all()
 
+    # without the flag a run with a failed item is not evaluated: the words name the remedies and the flag
+    code, said, out = ran("refused", "ToySystem", "ToyCalibrated", failing=failing)
+    assert code == 1 and "Fix what failed and run it again" in said
+    assert "--allow-failures evaluates the methods that are complete." in said
+    assert not (out / "results.csv").exists() and not (out / "leaderboard.csv").exists()
+
     code, said, out = ran("nothing", "ToySystem", failing={"unrun": ["ToySystem"]}, flags=("--allow-failures",))
     assert code == 1 and "No board: no planned item has a record." in said and not (out / "results.csv").exists()
 
