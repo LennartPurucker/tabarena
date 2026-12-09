@@ -83,7 +83,7 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
     register_toys()
     release(tmp_path, monkeypatch)
 
-    def ran(name, *methods):
+    def ran(name, *methods, failing=None, flags=()):
         stores, out = tmp_path / name / "stores", tmp_path / name / "out"
         plan = ["plan", "--release", RELEASE, "--store", str(stores), "--uncertified", "a test of the script"]
         for method in methods:
@@ -92,15 +92,22 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
         run = stores / "cpu"
         env = RunEnv(out=run / "items", scratch=tmp_path / name / "scratch")
         items = WorkBatch.load(run / "batch.json").items
+        failing = failing or {}
+        unrun = {*failing.get("crashed", ()), *failing.get("unrun", ())}
         assert {item.task.name for item in items} == {"toy_binary", "toy_reg"}
-        assert {run_item(item, env=env).status for item in items} == {"ok"}
+        assert {run_item(item, env=env).status for item in items if item.method not in unrun} <= {"ok"}
+        for item in items:
+            if item.method in failing.get("crashed", ()):
+                record_failure(item, "exception", 1, "a crash", store=run / "items")
         capsys.readouterr()
         evaluated = ["evaluate", "--release", RELEASE, "--run", str(run), "--out", str(out), "--no-website"]
-        return smoke.main(evaluated), capsys.readouterr().out, out
+        code = smoke.main([*evaluated, *flags])
+        said = capsys.readouterr()
+        return code, said.out + said.err, out
 
     code, said, out = ran("two", "ToySystem", "ToyTuned=2")
     assert code == 0, said
-    assert "The run stores planned 2 of the 3 tasks of the release: the board is of those." in said
+    assert "The run stores planned 2 of the 3 tasks of the release: the evaluation is of those." in said
     assert "The smoke run passed" in said
     board = pd.read_csv(out / "leaderboard.csv", index_col=0)
     assert set(board.n_datasets) == {2} and "ToySystem (default)" in board.index and len(board) == 6
@@ -108,9 +115,23 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
     code, said, out = ran("one", "ToySystem")
     assert code == 0, said
     assert "One entry (ToySystem (default)) is no board." in said and "The smoke run passed" in said
+    assert "plan a second config (--method NAME=2) or a second method" in said
     assert not (out / "leaderboard.csv").exists()
     results = pd.read_csv(out / "results.csv")
     assert sorted(results.dataset) == ["toy_binary", "toy_reg"] and results.metric_error.notna().all()
+
+    # a second method was planned and has no result: the words are of what happened, and the run did not pass
+    for name, failing in (("crashed", {"crashed": ["ToyCalibrated"]}), ("unrun", {"unrun": ["ToyCalibrated"]})):
+        code, said, out = ran(name, "ToySystem", "ToyCalibrated", failing=failing, flags=("--allow-failures",))
+        assert code == 1, said
+        assert "One entry (ToySystem (default)) is no board." in said and "no other planned method has a result" in said
+        assert "Planned items did not finish: this is no result of a smoke run." in said
+        assert "plan a second config" not in said and "imputed cells" not in said and "smoke run passed" not in said
+        assert sorted(pd.read_csv(out / "results.csv").dataset) == ["toy_binary", "toy_reg"]
+    assert "Left out, as none of its items has a record: ToyCalibrated." in said
+
+    code, said, out = ran("nothing", "ToySystem", failing={"unrun": ["ToySystem"]}, flags=("--allow-failures",))
+    assert code == 1 and "No board: no planned item has a record." in said and not (out / "results.csv").exists()
 
 
 def test_the_plan_prints_a_launch_per_method_and_machine_tier(tmp_path):

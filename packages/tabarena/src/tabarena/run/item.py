@@ -253,9 +253,12 @@ def features_lacking(
     row step has an entry only where it is the first to read every one of its columns
     (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
-    reads them before it: the type step reads the columns of the group context and leaves them in place. A
-    pipeline whose earlier step takes all those columns away leaves the later step without an entry and
-    without a use, and this reports it as lacking until the dead step is taken out of the pipeline.
+    reads them before it: the type step reads the columns of the group context and leaves them in place.
+    What the steps before it leave of those columns on a split shows only when they run. Where they leave
+    none, the step does not run and no build writes an entry for it, and this still reports it as lacking: for
+    a step behind one that always takes its columns away, until the dead step is taken out of the pipeline,
+    and for a split on whose train rows the type step drops every one of its columns as constant, until the
+    batch is launched without requiring its cached steps.
 
     Args:
         batch: The planned items.
@@ -269,7 +272,7 @@ def features_lacking(
     mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
     cache = FeatureCache(None, mirror / "features")
     steps_of: dict[tuple, FeatureSteps] = {}
-    reads_of: dict[tuple, dict] = {}
+    reads_of: dict[tuple, tuple[dict, set[str]]] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
     splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
@@ -291,12 +294,13 @@ def features_lacking(
             fold=item.fold,
         )
         if (method, task.name) not in reads_of:
-            reads_of[method, task.name] = features.first_reads(task.info)
-        for name, (columns, fresh) in reads_of[method, task.name].items():
+            reads_of[method, task.name] = (features.first_reads(task.info), features.dataset_cached(task.info))
+        reads, by_dataset = reads_of[method, task.name]
+        for name, (columns, _) in reads.items():
             step = features[name]
             ref = ref_of(step)
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
-            expected = step.cached and (step.scope == "split" or len(fresh) == len(columns))
+            expected = step.cached and (step.scope == "split" or name in by_dataset)
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold)
             if not expected or key in looked:
                 continue

@@ -308,6 +308,13 @@ def _evaluate(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+    absent = [method for method in counts if not any((run / "items" / method).is_dir() for run in runs)]
+    if absent:  # reached with failures allowed only
+        print(f"Left out, as none of its items has a record: {', '.join(absent)}.", file=sys.stderr)
+        counts = {method: count for method, count in counts.items() if method not in absent}
+    if not counts:
+        print("No board: no planned item has a record.", file=sys.stderr)
+        return 1
     if not _packed(runs, list(counts), bucket, packs, args.release):
         return 1
 
@@ -315,7 +322,9 @@ def _evaluate(args: argparse.Namespace) -> int:
     subset, planned = _planned_subset(context.subset("pilot"), runs)
     of_release = len(context.tasks("pilot"))
     if planned < of_release:
-        print(f"The run stores planned {planned:,} of the {of_release:,} tasks of the release: the board is of those.")
+        print(
+            f"The run stores planned {planned:,} of the {of_release:,} tasks of the release: the evaluation is of those."
+        )
     store = ResultStore(bucket, ARENA).of_study(STUDY)
     first = [args.reference] if args.reference else []
     reference = tuple(f"{name} (default)" for name in dict.fromkeys([*first, *counts]))
@@ -334,11 +343,15 @@ def _evaluate(args: argparse.Namespace) -> int:
         print(f"Left out, as no reference has a result there: {', '.join(unfilled)}.")
         evaluation = evaluation.on(set(results.dataset) - set(unfilled))
     entries = sorted(set(evaluation.results.method))
-    if len(entries) < 2:  # an Elo compares entries
+    board_written = len(entries) >= 2  # an Elo compares entries
+    if not board_written:
         evaluation.results.to_csv(out / "results.csv", index=False)
+        if unfinished or absent:
+            missing = "no other planned method has a result, as the lines above say."
+        else:
+            missing = "plan a second config (--method NAME=2) or a second method for a board."
         print(
-            f"One entry ({', '.join(entries)}) is no board. Its results per task are {out / 'results.csv'}; plan "
-            "a second config (--method NAME=2) or a second method for a board."
+            f"One entry ({', '.join(entries)}) is no board. Its results per task are {out / 'results.csv'}; " + missing
         )
     else:
         board = evaluation.leaderboard()
@@ -352,7 +365,8 @@ def _evaluate(args: argparse.Namespace) -> int:
             print(f"{len(tables):,} website tables written below {out / 'site'}.")
         print(f"The leaderboard is {out / 'leaderboard.csv'}, its figure {out / 'leaderboard.png'}.")
     if unfinished:
-        print("This board has imputed cells and is no result of a smoke run.", file=sys.stderr)
+        what = "This board has imputed cells and" if board_written else "Planned items did not finish: this"
+        print(f"{what} is no result of a smoke run.", file=sys.stderr)
         return 1
     print("The smoke run passed: every planned item of every method finished, and no cell is imputed.")
     return 0
