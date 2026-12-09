@@ -529,16 +529,66 @@ def test_a_launch_looks_for_the_group_context_behind_the_type_step(tmp_path):
     assert record.timing.feature_cache["group_context"] == "hit"
 
 
-def test_a_split_step_whose_columns_are_all_taken_away_is_reported_as_lacking(tmp_path):
-    """Only the run shows that the step is dead: the launch names it until it is taken out of the pipeline."""
+def test_a_split_step_whose_columns_are_all_taken_away_gets_a_note_from_the_build(tmp_path):
+    """Only a run of the steps shows that the step is dead: the build notes it, and the launch reads the note."""
     _value_toy("DeadToy", FeatureSteps((("take", _TakeC()), ("split", _SplitC()))))
     task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
     batch = WorkBatch(items=(toy_item(task, method="DeadToy"),), release="none", lock_hash="", code_sha="")
     assert features_lacking(batch, mirror) == ["test_split_c@1 for toy (1 split)"]
-    assert build_features(batch, mirror) == []
+    (note,) = build_features(batch, mirror)
+    assert note.startswith("test_split_c@1-") and note.endswith(".unused")
+    assert (mirror / "features" / note.split("/")[0] / "step.json").is_file()
+    assert features_lacking(batch, mirror) == []
+    assert build_features(batch, mirror) == [], "a note that is there is not written again"
+    elsewhere = tmp_path / "elsewhere"  # the note travels as an entry does: from the cache into another mirror
+    fetched = item_module.prefetch_features(
+        batch, elsewhere, env=RunEnv(out=tmp_path, feature_cache=str(mirror / "features"))
+    )
+    assert note in fetched and features_lacking(batch, elsewhere) == []
     record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
     assert record.status == "ok", record.failure
     assert record.timing.feature_cache == {"take": "off"}
+
+
+def test_a_split_on_which_the_type_step_drops_the_columns_of_the_group_context_gets_a_note(tmp_path):
+    """The one numeric column is constant on the train rows of fold 0, so the group context runs on fold 1 only."""
+    settings = dataclasses.replace(
+        ToySystem.settings,
+        name="DefaultStepsConstant",
+        pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=DEFAULT_FEATURES),
+    )
+    cls = type("DefaultStepsConstant", (ToySystem,), {"settings": settings})
+    register_method(MethodEntry(name="DefaultStepsConstant", cls=cls, configs=({},)), replace=True)
+    rows = np.arange(240)
+    words = np.array(["alpha beta gamma", "delta epsilon", "zeta eta theta iota", "kappa lambda mu", "nu xi omicron"])
+    frame = pd.DataFrame(
+        {
+            "k": np.where(rows % 3 == 0, rows % 7, 1.0),  # the folds of the toy task take every third row
+            "note": words[rows % 5] + " " + words[(rows // 5) % 5],
+            "y": rows % 2,
+            "g": rows % 39,
+        }
+    )
+    task, mirror = toy_task(tmp_path, frame=frame, group="g", group_context="all_rows"), tmp_path / "mirror"
+    items = tuple(toy_item(task, method="DefaultStepsConstant", fold=fold) for fold in (0, 1))
+    batch = WorkBatch(items=items, release="none", lock_hash="", code_sha="")
+    assert features_lacking(batch, mirror) == [
+        "group_context@1 for toy (2 splits)",
+        "text_tfidf@2 for toy (2 splits)",
+    ]
+    written = build_features(batch, mirror)
+    of_context = sorted(
+        path.rsplit("/", 1)[1].split("-")[0] + Path(path).suffix for path in written if "group_c" in path
+    )
+    assert of_context == ["r0_f0.unused", "r0_f1.parquet"], written
+    assert features_lacking(batch, mirror) == []
+    required = {"mirror": mirror, "feature_cache_mode": "require"}
+    used = []
+    for item in items:
+        record = run_item(item, env=RunEnv(out=tmp_path / "out", **required))
+        assert record.status == "ok", record.failure
+        used.append(record.timing.feature_cache.get("group_context"))
+    assert used == [None, "hit"]
 
 
 def test_a_step_reads_first_what_no_step_before_it_reads(tmp_path):

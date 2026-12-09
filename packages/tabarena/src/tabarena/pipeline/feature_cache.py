@@ -7,6 +7,7 @@ Every path is derived from fingerprints, so an entry never changes once written.
   <step>@.../<dataset>/<data_fp>/values-<column>.parquet         scope value: one row per distinct value
   <step>@.../<dataset>/<data_fp>/rows.parquet                    scope row: one row per dataset row
   <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.parquet   scope split: the train and the test rows
+  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.unused    scope split: no column of the step was left there
 """
 
 from __future__ import annotations
@@ -126,7 +127,8 @@ class FeatureCache:
 
         A value or row step has one folder. The folder of a split step is named with the steps before it that
         wrote its columns, and which those are shows only when the steps run. Its patterns therefore match the
-        step with any parameters and any steps before it.
+        step with any parameters and any steps before it, and the note that it had no column left on the split
+        (:meth:`note_unused`).
         """
         if self.split is None or step.scope == "fold" or not step.cached:
             return []
@@ -135,10 +137,8 @@ class FeatureCache:
         if step.scope == "split":
             ref = ref_of(step)
             root = f"{escape(f'{ref.id}@{ref.version}')}-*"
-            return [
-                f"{root}/step.json",
-                f"{root}/{dataset}/{escape(s['fit_key'])}/r{s['repeat']}_f{s['fold']}-*.parquet",
-            ]
+            split = f"{root}/{dataset}/{escape(s['fit_key'])}/r{s['repeat']}_f{s['fold']}-*"
+            return [f"{root}/step.json", f"{split}.parquet", f"{split}{UNUSED}"]
         root = escape(_root(step, []))
         return [f"{root}/step.json", f"{root}/{dataset}/{escape(s['data_fp'])}/*.parquet"]
 
@@ -233,6 +233,41 @@ class FeatureCache:
                 return new
         raise RuntimeError(f"{self.hub} changed under {PUBLISH_TRIES} tries to publish to it; nothing was written.")
 
+    def split_built(self, step: FeatureStep) -> bool:
+        """Whether the local folder holds something of a split step for the bound split.
+
+        That is an entry under any parameters and any steps before it, or the note that the step had no column
+        left there. It reads names only, so an entry for other rows than a run asks for counts as well.
+        """
+        found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern))
+        return any(p.suffix in (".parquet", UNUSED) for p in found)
+
+    def note_unused(self, step: FeatureStep, *, rows_hash: str) -> str | None:
+        """Note that a cached split step finds none of its columns on the rows of the bound split.
+
+        The steps before it took them away there, so it does not run and has no entry. A run never reads the
+        note. It tells the check of a launch, which reads what a task declares and expects an entry, that the
+        split was built and has none.
+
+        Returns:
+            The relative path of the note, or ``None`` when it is there already.
+        """
+        s = self.split
+        path = f"{_root(step, [])}/{s['dataset']}/{s['fit_key']}/r{s['repeat']}_f{s['fold']}-{rows_hash}{UNUSED}"
+        file = self.local / path
+        if file.exists():
+            return None
+        file.parent.mkdir(parents=True, exist_ok=True)
+        Path(f"{file}.tmp").write_text("The steps before this one left none of its columns on these rows.\n")
+        os.replace(f"{file}.tmp", file)
+        self._describe(step, path)
+        return path
+
+    def _describe(self, step: FeatureStep, path: str) -> None:
+        about = self.local / path.split("/")[0] / "step.json"
+        if not about.exists():
+            about.write_text(json.dumps(_about(step), indent=2, sort_keys=True))
+
     def _held(self, patterns: list[str]) -> set[str]:
         return {p.relative_to(self.local).as_posix() for pattern in patterns for p in self.local.glob(pattern)}
 
@@ -285,9 +320,7 @@ class FeatureCache:
             table = table.replace_schema_metadata({**(table.schema.metadata or {}), SECONDS_KEY: json.dumps(seconds)})
             pq.write_table(table, f"{file}.tmp")
             os.replace(f"{file}.tmp", file)
-            about = self.local / path.split("/")[0] / "step.json"
-            if not about.exists():
-                about.write_text(json.dumps(_about(step), indent=2, sort_keys=True))
+            self._describe(step, path)
 
     def _fetch(self, path: str) -> Path | None:
         """The local file of an entry, fetched from the Hub when it is not here yet; ``None`` when nobody has it."""
@@ -318,13 +351,19 @@ def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainDa
     """Compute the split steps of ``steps`` on one outer split and store their entries. Returns the paths written.
 
     A step whose entry the local folder holds is read and not computed, so building again costs the steps that
-    are still missing.
+    are still missing. A cached split step that finds none of the columns the task declares for it, since the
+    steps before it took them away on these rows, gets a note instead of an entry
+    (:meth:`FeatureCache.note_unused`).
     """
     X, X_test, info, written = train.X, test.X, train.info, []
     rows, made_by, by_dataset = rows_hash(train.X.index), {}, steps.dataset_cached(info)
     for name, step in steps.steps:
-        columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
+        declared = step.consumes(info) if step.scope != "fold" else []
+        columns = [c for c in declared if c in X.columns]
         if not columns:
+            if declared and step.cached and step.scope == "split" and cache.split is not None:
+                note = cache.note_unused(step, rows_hash=rows)
+                written += [note] if note else []
             continue
         upstream = [ref_of(steps[u]) for u in sorted({made_by[c] for c in columns if c in made_by})]
         entry = step.cached and (step.scope == "split" or name in by_dataset)
@@ -396,6 +435,10 @@ def _repository(hub: str) -> tuple[str, str | None]:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+UNUSED = ".unused"
+"""The suffix of the note that a split step had no column left on a split."""
 
 
 def _root(step: FeatureStep, upstream: list[ElementRef]) -> str:
