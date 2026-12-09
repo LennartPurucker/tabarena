@@ -231,7 +231,9 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     assert main([*smoke, "--study", "smoke", "--store", str(tmp_path / "smoke")]) == 0
     planned = RunStore.open(tmp_path / "smoke").batch().items
     assert len(planned) == 5, "the first split of the five tasks, the default config"
-    assert {(item.repeat, item.fold, item.config, item.budget.predict_s) for item in planned} == {(0, 0, 0, 1_800.0)}
+    assert {(item.repeat, item.fold, item.config) for item in planned} == {(0, 0, 0)}
+    # the fits of the sample are short; a prediction is of the task's own test side and has the limit of the board
+    assert {(item.budget.fit_s, item.budget.predict_s) for item in planned} == {(1_800.0, 3_600.0)}
 
 
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):
@@ -265,6 +267,13 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
     assert main([*triage, "--rerun-store", str(flow.tmp / "rerun")]) == 0
     rerun = RunStore.open(flow.tmp / "rerun").batch()
     assert ([item.certificate for item in rerun.items], rerun.uncertified) == ([key], {})
+
+    # the fix is in the plan: the items are planned again into a store, and the rerun takes its limits from there
+    longer = dataclasses.replace(raised.budget, predict_s=raised.budget.predict_s + 600.0)
+    RunStore.open(flow.tmp / "plan").save_batch(flow.batch(dataclasses.replace(raised, budget=longer)))
+    assert main([*triage, "--rerun-store", str(flow.tmp / "replanned"), "--replan", str(flow.tmp / "plan")]) == 0
+    (replanned,) = RunStore.open(flow.tmp / "replanned").batch().items
+    assert (replanned.key, replanned.budget, replanned.certificate) == (raised.retry().key, longer, key)
 
 
 def test_rerun_asks_for_one_more_attempt_of_the_failures_it_is_narrowed_to(flow, capsys):

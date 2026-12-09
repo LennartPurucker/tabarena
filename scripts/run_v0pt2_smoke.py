@@ -28,7 +28,9 @@ fix, never something to sign off:
   the study changes. No item gets a larger machine than the other items of its task;
 * a bug in the method or the run path: fix it, close the entries of ``tabflow triage`` as ``fixed_in_version_N``,
   plan the reruns into a new run store (``tabflow triage --rerun-store``), and pass both stores as ``--run``;
-* a limit of the study that a method of the roster cannot meet: change the study.
+* a limit of the study that a method of the roster cannot meet: change the study, plan the roster again into
+  a root of its own, and give that plan to the rerun (``tabflow triage --rerun-store ... --replan <its run
+  store>``), so the failed items run again under the study as it is now.
 
 The default roster holds one method of every kind the run path treats differently: three CPU models with a second
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation

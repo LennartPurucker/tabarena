@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+
+import pytest
 import yaml
 from tabflow.triage import failures, is_decided, read_worklist, rerun_batch, triage, untriaged
 
@@ -89,6 +92,21 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     first.save_batch(rerun)
     second = rerun_batch(flow.store, worklists, batch, earlier=[first])
     assert {item.attempt for item in second.items} == {2} and len(second.items) == len(rerun.items)
+    # a fix in the plan itself: the reruns take their limits and their study from a plan of today
+    looser = dataclasses.replace(batch.items[0].budget, predict_s=7_200.0)
+    planned_today = tuple(
+        dataclasses.replace(item, budget=looser, study={"calibration": None}, machine="large") for item in batch.items
+    )
+    today = dataclasses.replace(batch, items=planned_today)
+    replanned = rerun_batch(flow.store, worklists, batch, replanned=today)
+    assert [item.key for item in replanned.items] == [item.key for item in rerun.items], "the same attempts"
+    assert {(item.budget, item.machine) for item in replanned.items} == {(looser, "large")}
+    assert all(item.study == {"calibration": None} for item in replanned.items)
+    only_others = dataclasses.replace(today, items=tuple(item for item in planned_today if item.config != 5))
+    with pytest.raises(ValueError, match="lacks ForkToy"):
+        rerun_batch(flow.store, worklists, batch, replanned=only_others)
+    with pytest.raises(ValueError, match="and the run is of"):
+        rerun_batch(flow.store, worklists, batch, replanned=dataclasses.replace(today, release="Other@1"))
 
     entries = read_worklist(worklists, "ForkToy", "0")
     entries[0]["rerun"] = "all"

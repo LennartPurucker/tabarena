@@ -16,8 +16,10 @@ tabflow triage   --store RUN --worklists triage/ --rerun-store RERUN
 
 A failed item runs again in one of two ways. ``rerun`` asks for one more attempt in the same run and the same
 environment, for a crash that came from outside the method. After a fix in the code the environment is another
-one, so ``triage --rerun-store`` plans the items into a new run store. Neither gives an item another machine
-than its task was planned for: the machine tier follows from the size of the task (``launch --machine``).
+one, so ``triage --rerun-store`` plans the items into a new run store. When the fix is in the plan itself (a
+limit or an element of a study), the items are planned again into a store of their own and ``--replan`` names
+it, so the reruns take their limits and their study from the plan of today. Neither gives an item another
+machine than its task is planned for: the machine tier follows from the size of the task (``launch --machine``).
 """
 
 from __future__ import annotations
@@ -530,7 +532,8 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
 
     planned = store.batch()
     earlier = [RunStore.open(url) for url in args.earlier_rerun or ()]
-    rerun = rerun_batch(store, args.worklists, planned, earlier=earlier)
+    shared = {"earlier": earlier, "replanned": RunStore.open(args.replan).batch() if args.replan else None}
+    rerun = rerun_batch(store, args.worklists, planned, **shared)
     gated = sorted({item.method for item in rerun.items if item.certificate})
     if not gated:
         return rerun
@@ -545,7 +548,7 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
         print("Certify the fixed versions, or pass --uncertified REASON.", file=sys.stderr)
         return None
     reasons = {method: f"{args.uncertified} ({why})" for method, why in without.items()}
-    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, earlier=earlier)
+    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, **shared)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -768,6 +771,12 @@ def parser() -> argparse.ArgumentParser:
         action="append",
         help="with --rerun-store: the run store of a rerun planned from this run before, whose attempts are taken; "
         "repeat for more",
+    )
+    sub.add_argument(
+        "--replan",
+        help="with --rerun-store: a run store that holds a plan of today for the same items (tabflow plan into a "
+        "new store). The reruns take their limits and their study from it, which a fix in the plan itself needs: "
+        "a changed limit or element of a study. Without it every item reruns as it was planned",
     )
     sub.add_argument("--uncertified", help="the reason to rerun methods without a certificate of the fixed version")
     return top
