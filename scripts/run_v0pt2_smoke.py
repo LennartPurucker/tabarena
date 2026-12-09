@@ -198,12 +198,8 @@ def _planned_subset(pilot, runs: list[Path]):
 
 
 def _figure(board, path: Path, title: str) -> None:
-    """The Elo of every entry of a leaderboard with its interval, best on top.
-
-    An entry with an imputed cell is drawn hollow; a smoke run that passed has none.
-    """
+    """The Elo of every entry of a leaderboard with its interval, best on top."""
     import matplotlib
-    import numpy as np
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -212,13 +208,8 @@ def _figure(board, path: Path, title: str) -> None:
     figure, axis = plt.subplots(figsize=(8, 0.32 * len(rows) + 1.4))
     spread = [rows["elo-"].to_numpy(), rows["elo+"].to_numpy()] if {"elo-", "elo+"} <= set(rows.columns) else None
     axis.errorbar(rows["elo"], range(len(rows)), xerr=spread, fmt="none", ecolor="#1f4e79", capsize=3)
-    over = (rows["imputed"] > 0).to_numpy()
-    at = np.arange(len(rows))
-    axis.scatter(rows["elo"][~over], at[~over], color="#1f4e79", zorder=3, label="every cell is the entry's own")
-    if over.any():
-        axis.scatter(rows["elo"][over], at[over], facecolors="white", edgecolors="#1f4e79", zorder=3,
-                     label="has imputed cells")  # fmt: skip
-        axis.legend(loc="lower right", fontsize=8, frameon=False)
+    at = range(len(rows))
+    axis.scatter(rows["elo"], at, color="#1f4e79", zorder=3)
     axis.set_yticks(at, [str(name) for name in rows.index])
     axis.set_xlabel("Elo")
     axis.set_title(title, fontsize=10)
@@ -333,8 +324,8 @@ def _evaluate(args: argparse.Namespace) -> int:
     store = ResultStore(bucket, ARENA).of_study(STUDY)
     first = [args.reference] if args.reference else []
     reference = tuple(f"{name} (default)" for name in dict.fromkeys([*first, *counts]))
-    # With failures allowed, an entry stays on the board whatever share of its cells is imputed.
-    settings = EvaluationSettings(reference=reference, max_imputed_share=1.0 if unfinished else 0.0)
+    # No entry with an imputed cell is on this board: a method with a failed item is left out instead.
+    settings = EvaluationSettings(reference=reference, max_imputed_share=0.0)
     evaluation = context.evaluate(store, list(counts), subset=subset, settings=settings, workers=args.workers)
     for method, state in evaluation.states.items():
         print(f"{method}: {state.state}. {state.why}")
