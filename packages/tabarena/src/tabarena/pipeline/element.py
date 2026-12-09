@@ -53,12 +53,23 @@ def ref_of(obj: Any) -> ElementRef:
 
 
 def from_ref(ref: ElementRef | dict) -> Any:
-    """Rebuild the element a reference names."""
+    """Rebuild the element a reference names.
+
+    Raises:
+        ValueError: This code has no element of that id at that version. A version is raised when a result
+            changes, so a batch planned before such a change names a version this code no longer has.
+    """
     if isinstance(ref, dict):
         ref = ElementRef(ref["id"], ref["version"], ref["params"])
     cls = _ELEMENTS.get((ref.id, ref.version))
     if cls is None:
-        raise ValueError(f"No element {ref.id!r} at version {ref.version} is registered.")
+        versions = sorted(version for id, version in _ELEMENTS if id == ref.id)
+        has = f"has version {', '.join(map(str, versions))} of it" if versions else "has no element of that id"
+        raise ValueError(
+            f"No element {ref.id!r} at version {ref.version} is registered: this code {has}. A reference to "
+            "another version was written by other code, as in a batch planned before the element changed. Run "
+            "it with the code it was planned with, or plan the batch again."
+        )
     return cls(**{name: _rebuild(value) for name, value in ref.params.items()})
 
 
