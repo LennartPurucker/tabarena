@@ -80,6 +80,13 @@ def _plan(args: argparse.Namespace) -> int:
     elif args.budget_a is None or args.budget_b is None:
         print("a plan without --arena needs --budget-a and --budget-b.", file=sys.stderr)
         return 2
+    elif args.uncertified:
+        print(
+            "--uncertified is the reason to plan a method of an arena without its certificate: a plan without "
+            "--arena asks for none.",
+            file=sys.stderr,
+        )
+        return 2
     else:
         policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, fit_min_s=args.fit_min_s, fit_max_s=args.fit_max_s)
         first = lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]]
@@ -258,8 +265,9 @@ def _launch(args: argparse.Namespace) -> int:
 
         # A machine builds what is shipped for minutes; a worker there would only then find another environment.
         check_environment(store.batch())
-        if _refused_card(args):
-            return 2
+    if _refused_card(args):
+        return 2
+    if args.ship:
         sent = ship(store.storage, mirror=args.mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
         shipped = {"python": REMOTE_PYTHON, "workdir": REMOTE_ROOT}
@@ -301,10 +309,18 @@ def _launch(args: argparse.Namespace) -> int:
 
 
 def _refused_card(args: argparse.Namespace) -> bool:
-    """Whether the torch this machine ships cannot compute on the card of a SkyPilot launch; says why."""
+    """Whether the torch of this environment cannot compute on the GPU of a launch; says why.
+
+    A SkyPilot launch that ships this environment names its card. A launch on this machine or on SLURM runs in
+    this environment on a card that is not named here, so it is asked about the build alone.
+    """
     from tabflow.backends import card_problem
 
-    problem = card_problem(args.accelerator) if args.ship and args.gpus and args.backend == "skypilot" else None
+    problem = None
+    if args.gpus and args.backend == "skypilot" and args.ship:
+        problem = card_problem(args.accelerator)
+    elif args.gpus and args.backend != "skypilot":
+        problem = card_problem(None)
     if problem:
         print(problem, file=sys.stderr)
     return problem is not None
@@ -500,6 +516,7 @@ def _work(args: argparse.Namespace) -> int:
         local=None if args.local is None else Path(args.local),
         stage_to=args.stage_to,
         verify_environment=not args.no_verify_environment,
+        gpus=args.gpus,
     )
 
 
@@ -776,6 +793,12 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")
+    sub.add_argument(
+        "--gpus",
+        type=int,
+        help="the GPUs the launch gave the worker: with one or more, the torch of the environment has to compute "
+        "on them; with 0 the cards of the machine are not checked. A worker without it checks the cards it finds",
+    )
     sub.add_argument(
         "--no-verify-environment",
         action="store_true",

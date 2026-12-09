@@ -43,8 +43,12 @@ def check_row_sampler(
 ) -> None:
     """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole.
 
-    One whole unit cannot be split by unit for validation. A sample that no two whole units fit may therefore
-    hold rows of two units or more in place of whole ones.
+    One whole unit cannot be split by unit for validation, so a sample that two whole units fit holds whole
+    units, and two or more of them. The suite does not know the bound a sampler works under and reads the size
+    of the sample as the room it had: a sample smaller than the two smallest units may hold rows of any units.
+    Missing values of the unit column are one unit. Where a unit is large against the sample, few sets of whole
+    units fit and one of them can be the only one, so the suite asks for other rows under another seed only
+    where every unit is small.
     """
     for rows, budget in cases:
 
@@ -59,18 +63,19 @@ def check_row_sampler(
         assert picked.max() < n, "positions lie inside the train side"
         assert len(picked) <= cap, f"{len(picked)} rows for a row budget of {cap}"
         _seeded(lambda: draw(1), "the sampler")
-        if sampler.seeded and len(picked) < n:
+        unit = rows.sampling_unit
+        sizes = None if unit is None else unit.value_counts(dropna=False)
+        if sampler.seeded and len(picked) < n and (sizes is None or sizes.max() * 4 <= len(picked)):
             assert any(not np.array_equal(picked, draw(seed)) for seed in (2, 3, 4)), (
                 "a seeded sampler follows its seed"
             )
         if not sampler.seeded:
             assert np.array_equal(picked, draw(2)), "a sampler that is not seeded gives the same rows for every seed"
-        unit = rows.sampling_unit
-        if unit is not None and len(picked) >= unit.value_counts().min():
-            sizes, taken = unit.value_counts(), unit.iloc[picked].value_counts()
-            whole = bool((taken == sizes.loc[taken.index]).all())
-            across = len(taken) >= 2 and sizes.nsmallest(2).sum() > len(picked)
-            assert whole or across, "the sampling unit is taken whole"
+        if sizes is not None and len(sizes) >= 2 and sizes.nsmallest(2).sum() <= len(picked):
+            taken = unit.iloc[picked].value_counts(dropna=False)
+            whole = bool((taken.to_numpy() == sizes.reindex(taken.index).to_numpy()).all())
+            assert whole, "the sampling unit is taken whole"
+            assert len(taken) >= 2, "a sample that two whole units fit holds two units or more"
         assert np.array_equal(picked, draw(1, rows=_relabelled(rows))), "other class or unit names give the same rows"
 
 

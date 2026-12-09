@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import os
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -24,7 +24,7 @@ from tabflow.worker import (
     worker_id,
 )
 
-from tabarena.run import Machine, code_sha, lock_hash, record_failure
+from tabarena.run import code_sha, lock_hash, record_failure
 from tabarena.run.recorder import STALE_S
 from tabflow import (
     EnvironmentMismatchError,
@@ -334,17 +334,31 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
     with pytest.raises(EnvironmentMismatchError, match="did not end within 1 seconds"):
         check_gpus(run=hangs, timeout_s=1.0)
     compile(GPU_PROBE, "the probe", "exec")
-    if Machine.detect().gpus == 0:  # the probe itself, on a machine without a card
-        torch = importlib.util.find_spec("torch") and importlib.import_module("torch")
-        if not torch or torch.version.cuda is None:  # no torch, or a build without CUDA: nothing to check
+    seen = []
+    check_gpus(promised=True, run=lambda command, **kwargs: seen.append(command) or ends(0, "")())
+    assert seen[0][-3:] == ["-c", GPU_PROBE, "promised"]
+    # the probe itself, with the torch and the cards of this machine. The test asks about them in a process of
+    # its own, as the probe does: a process that imported torch cannot fork an item any more.
+    asks = (
+        "import torch; print('cpu' if torch.version.cuda is None else 'card' if torch.cuda.is_available() else 'none')"
+    )
+    asked = subprocess.run([sys.executable, "-P", "-c", asks], capture_output=True, text=True, check=False)  # noqa: S603
+    torch = asked.stdout.strip() if asked.returncode == 0 else None
+    if torch is None:
+        check_gpus(promised=True)  # nothing of the environment computes on a card through torch
+    elif torch == "cpu":
+        check_gpus()  # a card the machine happens to have is not this environment's
+        with pytest.raises(EnvironmentMismatchError, match="built without CUDA, and the launch gave this worker"):
+            check_gpus(promised=True)
+    elif torch == "none":
+        with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine.*CUDA_VISIBLE_DEVICES"):
             check_gpus()
-        else:
-            with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine.*TABARENA_GPUS=0"):
-                check_gpus()
+    else:
+        check_gpus(promised=True)
 
     # a worker on a machine with a GPU asks before it takes an item
-    def refuse() -> None:
-        raise EnvironmentMismatchError("no kernels for this card")
+    def refuse(*, promised: bool = False) -> None:
+        raise EnvironmentMismatchError(f"no kernels for this card ({promised=})")
 
     profile = machine_profile(0.02)
     monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
@@ -354,9 +368,15 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
     with pytest.raises(EnvironmentMismatchError, match="no kernels for this card"):
         _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True)
     assert flow.store.status(flow.item()) == "missing"
-    monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 0})
-    assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True) == 0
+    # the launch says what the worker got: no card to check on a CPU launch, one to check on a GPU launch
+    assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=0) == 0
     assert flow.store.status(flow.item()) == "done"
+    monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 0})
+    other = flow.batch(flow.item(fold=1))
+    with pytest.raises(EnvironmentMismatchError, match="promised=True"):
+        _work(flow, Queue(flow.store, other, owner="here"), verify_environment=True, gpus=1)
+    assert _work(flow, Queue(flow.store, other, owner="here"), verify_environment=True) == 0
+    assert flow.store.status(flow.item(fold=1)) == "done"
 
 
 def test_a_worker_ends_when_it_is_told_to_and_when_its_gpu_is_not_free(flow, monkeypatch):

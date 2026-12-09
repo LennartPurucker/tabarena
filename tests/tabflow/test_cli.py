@@ -186,6 +186,10 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
 
     assert main([*plan, "--store", str(tmp_path / "generic")]) == 2
     assert "needs --budget-a and --budget-b" in capsys.readouterr().err
+    budget = ["--budget-a", "1", "--budget-b", "0.5", "--uncertified", "a reason that nothing would read"]
+    assert main([*plan, *budget, "--store", str(tmp_path / "generic")]) == 2
+    assert "a plan without --arena asks for none" in capsys.readouterr().err
+    assert not (tmp_path / "generic").exists()
     assert main([*arena, "--store", str(tmp_path / "refused")]) == 2
     assert "ToySystem: it has no certificate" in capsys.readouterr().err
     assert not (tmp_path / "refused").exists()
@@ -356,6 +360,21 @@ def test_a_launch_that_ships_refuses_a_card_the_installed_torch_has_no_kernels_f
     assert main([*features, *sky, "--folder", str(tmp_path / "launch")]) == 2
     assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
     assert not (tmp_path / "launch").exists() and not (folder / "shipped").exists(), "nothing shipped, no job written"
+    # certify asks before it mirrors a dataset for the machine
+    monkeypatch.setattr(
+        "tabflow.cli._mirrored_datasets", lambda args: pytest.fail("mirrored before the card was asked")
+    )
+    certify = ["certify", "--store", str(folder), "--method", "LightGBM", "--tier", "large", "--task", "toy"]
+    assert main([*certify, "--release", "toy@1", *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    # a launch on this machine or on SLURM names no card: a build without CUDA computes on none
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cpu", None))
+    here = ["launch", "--store", str(folder), "--gpus", "1", "--dry-run", "--folder", str(tmp_path / "launch")]
+    for backend in ("local", "slurm"):
+        assert main([*here, "--backend", backend]) == 2
+        assert "built without CUDA" in capsys.readouterr().err
+    assert not (tmp_path / "launch").exists()
+    assert main(["launch", "--store", str(folder), "--dry-run", "--folder", str(tmp_path / "launch")]) == 0
 
 
 def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read(flow, tmp_path, capsys, monkeypatch):

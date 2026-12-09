@@ -24,32 +24,42 @@ CARDS = {"T4": 75, "A100": 80, "A100-80GB": 80, "L4": 89, "H100": 90, "B200": 10
 """The CUDA compute capability of the cards a SkyPilot launch names: ten times the major version plus the minor."""
 
 
-def torch_kernels() -> tuple[str, tuple[int, ...]] | None:
+def torch_kernels() -> tuple[str, tuple[int, ...] | None] | None:
     """The version of the installed torch and the compute capabilities it holds kernels for.
 
-    ``None`` without torch, and for a build that names none, as a CPU build.
+    ``None`` without torch. The capabilities are ``None`` for a build without CUDA, and empty for a CUDA build
+    that names none on this machine.
     """
     try:
         import torch
     except ImportError:
         return None
-    flags = torch.cuda.get_arch_list()  # of the build: a machine without a GPU answers too
-    built = tuple(int(flag[3:]) for flag in flags if flag.startswith("sm_") and flag[3:].isdigit())
-    return (torch.__version__, built) if built else None
+    if torch.version.cuda is None:
+        return torch.__version__, None
+    flags = torch.cuda.get_arch_list()  # of the build: torch 2.13 answers on a machine without a GPU too
+    return torch.__version__, tuple(int(f[3:]) for f in flags if f.startswith("sm_") and f[3:].isdigit())
 
 
-def card_problem(accelerator: str) -> str | None:
+def card_problem(accelerator: str | None) -> str | None:
     """Why the installed torch cannot compute on a card; ``None`` when it can, and when that is not known here.
 
-    Kernels run on a card of their major compute capability and of their minor version or a later one. The
-    check needs no machine, so a launch that ships this environment asks before it starts one. A worker
-    computes on the card it got (:func:`tabflow.worker.check_gpus`), whatever its name.
+    A build without CUDA computes on no card. Kernels run on a card of their major compute capability and of
+    their minor version or a later one; ``accelerator`` is ``None`` for a launch that names no card, which is
+    then asked about the build alone. The check needs no machine, so a launch asks before it starts one. A
+    worker computes on the card it got (:func:`tabflow.worker.check_gpus`), whatever its name.
     """
-    card, found = CARDS.get(accelerator), torch_kernels()
-    if card is None or found is None:
+    found = torch_kernels()
+    if found is None:
         return None
     version, built = found
-    if any(arch // 10 == card // 10 and arch <= card for arch in built):
+    if built is None:
+        return (
+            f"torch {version} of this environment is built without CUDA: no item would compute on the GPU of "
+            "this launch. Install the CUDA build of this torch version (its tag, such as +cu129, names the "
+            "wheel index), then plan and launch again."
+        )
+    card = CARDS.get(accelerator) if accelerator else None
+    if card is None or not built or any(arch // 10 == card // 10 and arch <= card for arch in built):
         return None
     return (
         f"torch {version} of this environment holds kernels for {', '.join(f'sm_{arch}' for arch in built)} and "
@@ -126,6 +136,8 @@ class Launch:
             str(int(self.preemptible)),
             "--machine",
             self.machine,
+            "--gpus",
+            str(self.gpus),
         ]
         if self.mirror is not None:
             parts += ["--mirror", self.mirror]

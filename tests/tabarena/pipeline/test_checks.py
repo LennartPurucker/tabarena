@@ -62,6 +62,14 @@ def _index(train, *, unit=False, default=None):
     return Index(train.y, train.groups, train.units, train.groups if unit else None, train.info, rows)
 
 
+def _units(sizes, names=None):
+    """A train side whose sampling unit has units of these sizes, in rows that follow each other."""
+    train = toy_train(sum(sizes))
+    names = np.arange(len(sizes), dtype=float) if names is None else names
+    unit = pd.Series(np.repeat(names, sizes), index=train.y.index)
+    return Index(train.y, train.groups, train.units, unit, train.info, np.arange(len(train.y)))
+
+
 def _sampler_cases():
     budget = SimpleNamespace(train=300, test=None)
     grouped = toy_train(1000, groups=50)
@@ -93,6 +101,12 @@ def test_default_samplers_pass_the_suite():
     grouped = [(_index(toy_train(1_000, groups=50), unit=True), None)]
     for bound in (19, 20, 30, 45):
         check_row_sampler(StratifiedSubsample(max_rows=bound), grouped)
+    # one set of whole units fits: every seed gives it
+    check_row_sampler(StratifiedSubsample(max_rows=1_000), [(_units([300, 400, 800]), None)])
+    # rows without a unit name are one unit
+    check_row_sampler(StratifiedSubsample(max_rows=400), [(_units([300, 300], names=[1.0, np.nan]), None)])
+    # no two units fit: the rows may come from one of them
+    check_row_sampler(StratifiedSubsample(max_rows=3), [(_units([2, 7]), None)])
 
 
 @element("test_bad_sampler", version=1)
@@ -109,8 +123,11 @@ class _BadSampler:
             return np.sort(np.random.choice(len(rows), n, replace=False))
         if self.fault == "ignores seed":
             return np.arange(n)
-        if self.fault == "splits units":
+        if self.fault in ("splits units", "splits units next to a large one"):
             return np.sort(np.random.default_rng(seed).choice(len(rows), n, replace=False))
+        if self.fault == "one whole unit":
+            unit = rows.sampling_unit
+            return np.flatnonzero((unit == unit.value_counts().idxmax()).to_numpy())
         tie = np.random.default_rng(seed).random(len(rows))
         return np.sort(np.lexsort((tie, rows.y.astype(str).to_numpy()))[:n])  # reads class names
 
@@ -128,6 +145,16 @@ class _BadSampler:
 def test_sampler_suite_catches(fault, rule):
     with pytest.raises(AssertionError, match=rule):
         check_row_sampler(_BadSampler(fault), _sampler_cases())
+
+
+@pytest.mark.parametrize(
+    ("fault", "rule"),
+    [("one whole unit", "holds two units or more"), ("splits units next to a large one", "taken whole")],
+)
+def test_sampler_suite_catches_a_sample_that_two_whole_units_fit(fault, rule):
+    budget = SimpleNamespace(train=300, test=None) if fault.startswith("splits") else None
+    with pytest.raises(AssertionError, match=rule):
+        check_row_sampler(_BadSampler(fault), [(_units([400, *[100] * 6]), budget)])
 
 
 def test_default_splitters_pass_the_suite():
