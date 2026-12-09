@@ -287,6 +287,7 @@ def _launch(args: argparse.Namespace) -> int:
         datasets=tuple(args.dataset or ()),
         machine=args.machine,
         stage_to=args.stage_to,
+        require_features=args.require_features,
         instance_type=args.instance_type,
         accelerator=args.accelerator,
         setup=setup,
@@ -499,6 +500,10 @@ def _mirrored_datasets(args: argparse.Namespace) -> list[str]:
 def _work(args: argparse.Namespace) -> int:
     from tabflow.worker import Queue, work
 
+    if args.require_features:
+        from tabarena.run.machine import ENV_FEATURES_MODE
+
+        os.environ[ENV_FEATURES_MODE] = "require"  # the process of an item reads it (``RunEnv``)
     store = RunStore.open(args.store)
     preemptible = None if args.preemptible is None else bool(args.preemptible)
     queue = Queue(
@@ -737,6 +742,13 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--method", action="append")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
+    sub.add_argument(
+        "--require-features",
+        action="store_true",
+        help="an item fails on a cached feature step (text, group context, SMILES, spectrum) that has no entry in the "
+        "mirror, in place of computing it: every method then reads the same columns and counts the same seconds. "
+        "tabflow features computes the entries of a batch",
+    )
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
     sub.add_argument(
         "--machine",
@@ -793,6 +805,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")
+    sub.add_argument("--require-features", action="store_true", help="as for launch, which passes it on")
     sub.add_argument(
         "--gpus",
         type=int,

@@ -39,7 +39,7 @@ class ContainerSample:
         return np.asarray(rows.default_rows)
 
 
-@element("stratified_subsample", version=1)
+@element("stratified_subsample", version=2)
 @dataclass(frozen=True)
 class StratifiedSubsample:
     """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole.

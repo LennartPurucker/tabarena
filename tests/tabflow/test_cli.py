@@ -62,6 +62,29 @@ def test_a_worker_checks_its_environment_unless_told_not_to(flow):
     assert not (store / "items").exists()
 
 
+def test_a_launch_passes_on_that_its_items_require_their_cached_steps(flow, tmp_path, monkeypatch):
+    from tabarena.run import RunEnv
+    from tabarena.run.machine import ENV_FEATURES_MODE
+
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run"]
+    assert main([*launch, "--folder", str(tmp_path / "plain")]) == 0
+    assert "--require-features" not in next((tmp_path / "plain").glob("*.sbatch")).read_text()
+    assert main([*launch, "--require-features", "--folder", str(tmp_path / "strict")]) == 0
+    assert " --require-features " in next((tmp_path / "strict").glob("*.sbatch")).read_text()
+
+    seen = {}
+    monkeypatch.setattr(
+        "tabflow.worker.work",
+        lambda queue, mirror, **options: seen.update(mode=RunEnv(out=tmp_path).feature_cache_mode) or 0,
+    )
+    monkeypatch.delenv(ENV_FEATURES_MODE, raising=False)
+    assert main(["work", "--store", str(folder)]) == 0 and seen == {"mode": "use"}
+    monkeypatch.setenv(ENV_FEATURES_MODE, "use")  # the worker states the mode for the processes of its items
+    assert main(["work", "--store", str(folder), "--require-features"]) == 0 and seen == {"mode": "require"}
+
+
 def test_every_command_names_its_store():
     for command in ("plan", "prepare", "features", "explain", "launch", "work", "status", "triage"):
         with pytest.raises(SystemExit):

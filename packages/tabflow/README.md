@@ -24,6 +24,11 @@ an RTX PRO 6000, the 12.9 build for the L4 and that card), and `launch --ship --
 it names before it starts a machine. No launch with `--gpus` starts with a build of torch without CUDA. `launch` can be repeated: it adds workers, and they pick up whatever is
 left.
 
+`features` computes the feature cache entries a batch can read (the text, group-context, SMILES and spectrum
+steps) into the mirror, and `prepare --features` fetches the ones a cache holds. A worker computes a cached step
+that has no entry. `launch --require-features` fails the item instead, so every method of a run reads the same
+columns with the same seconds: the launches of a board run pass it, after `features` computed what was missing.
+
 `estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run
 it is a bound: every item at its deadlines. With `--measured STORE` an item is expected to take the mean time
 of the finished items of its method on its task in that store, which is what a pilot on the first split of

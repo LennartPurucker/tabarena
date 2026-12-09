@@ -30,6 +30,7 @@ from tabarena.pipeline import (
     build_dataset_entries,
     build_split_entries,
     element,
+    ref_of,
 )
 from tabarena.pipeline.feature_cache import SECONDS_KEY
 from tabarena.pipeline.features import clean_text
@@ -115,10 +116,43 @@ def test_text_step_equals_skrub_string_encoder_on_cleaned_text():
             expected = encoder.fit_transform(clean_text(X[col].iloc[:300]).rename(col))
             expected_test = encoder.transform(clean_text(X[col].iloc[300:]).rename(col))
         ours = out.X[[c for c in out.X.columns if c.startswith(f"{col}.")]]
-        assert np.allclose(ours.to_numpy(), expected.to_numpy(), atol=1e-5)
-        assert np.allclose(test[ours.columns].to_numpy(), expected_test.to_numpy(), atol=1e-5)
+        # skrub computes the SVD in single precision: its components move by its rounding where two singular
+        # values lie close together, and its components without a singular value hold noise of 1e-8. The two
+        # strings that occur once and share no n-gram ("na", "full width text") have the same singular value,
+        # so their two components are any basis of one plane: the squared length in it is what both agree on.
+        tied = [12, 13] if col == "note" else []
+        rest = [i for i in range(ours.shape[1]) if i not in tied]
+        for mine, theirs in ((ours, expected), (test[ours.columns], expected_test)):
+            mine, theirs = mine.to_numpy(), theirs.to_numpy()
+            assert np.allclose(mine[:, rest], theirs[:, rest], atol=1e-4)
+            assert np.allclose((mine[:, tied] ** 2).sum(axis=1), (theirs[:, tied] ** 2).sum(axis=1), atol=1e-4)
     empty = toy_data(pd.DataFrame({"note": pd.Series([None, " "] * 20, dtype="string"), "x": 1.0}))
     assert list(FeatureSteps((("text", step),)).fit_transform(empty)[1].X.columns)[-1] == "x"
+
+
+def test_text_step_computes_in_double_precision_and_gives_zeros_where_no_singular_value_is():
+    from threadpoolctl import threadpool_limits
+
+    words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu"]
+    rng = np.random.default_rng(0)
+    free = pd.Series([" ".join(rng.choice(words, 5)) for _ in range(600)], dtype="string")
+    few = pd.Series(rng.choice(["north east", "south west", "centre", "coast", "island"], 600), dtype="string")
+    train = rows_of(toy_data(pd.DataFrame({"free": free, "few": few})), np.arange(600))
+    steps = FeatureSteps((("text", TfidfText()),))
+    outs = []
+    for threads in (1, 4):
+        with threadpool_limits(threads):
+            fitted, out = steps.fit_transform(train)
+        outs.append(out.X.to_numpy(dtype="float64"))
+    _, svd, _ = fitted.steps[0].state["free"]
+    assert svd.components_.dtype == np.float64 and (out.X.dtypes == "float32").all()
+    assert np.abs(outs[0] - outs[1]).max() <= 1e-6 * np.abs(outs[0]).max()  # single precision gives 1e-3 here
+    # five strings have five patterns: the other 27 components have no singular value and are zero, not noise
+    block = out.X[[c for c in out.X.columns if c.startswith("few.")]].to_numpy()
+    assert block.shape[1] == 32 and (np.abs(block).max(axis=0) > 1e-3).sum() == 5
+    assert (block[:, np.abs(block).max(axis=0) <= 1e-3] == 0.0).all()
+    later = fitted.transform(as_test(train)).X[[c for c in out.X.columns if c.startswith("few.")]].to_numpy()
+    assert (later[:, np.abs(block).max(axis=0) <= 1e-3] == 0.0).all()
 
 
 def test_datetime_step_equals_skrub_datetime_encoder():
@@ -429,6 +463,13 @@ def test_feature_cache_round_trip(tmp_path):
     assert sum(path.endswith("step.json") for path in fetched) == 3 and mirror.prefetch(patterns) == []
     alone = FeatureCache(None, tmp_path / "mirror", mode="require").bound(**key)
     assert set(steps.fit(fit_rows, cache=alone).cache_use.values()) == {"off", "hit"}
+    # a run that requires its cached steps fails on a missing entry and says how to get it
+    with pytest.raises(LookupError, match=r"No feature cache entry for TfidfText at .*text_tfidf@2-.*tabflow features"):
+        steps.swap("text", TfidfText(n_components=8)).fit(fit_rows, cache=alone)
+    # a step that has no entry where it stands (an earlier step wrote its column) is computed there too
+    after = FeatureSteps((("first", SmilesDescriptors(blocks=("maccs",))), *steps.steps))
+    assert alone.paths(after["smiles"], ["mol"], upstream=[ref_of(after["first"])], rows_hash="x") == {}
+    assert alone.lookup(after["smiles"], ["mol"], upstream=[ref_of(after["first"])], rows_hash="x") is None
     other_split = FeatureCache(str(hub), tmp_path / "elsewhere").bound(**{**key, "fold": 1})
     for_other = other_split.prefetch(pattern for _, step in steps.steps for pattern in other_split.patterns(step))
     assert [path for path in for_other if "/k1/" in path] == []  # the split entries of fold 2 are not for fold 1
@@ -446,7 +487,7 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
 
     def download(repo, **options):
         calls.append((repo, options))
-        file = Path(options["local_dir"]) / "text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"
+        file = Path(options["local_dir"]) / "text_tfidf@2-abc/toy/k1/r0_f2-xyz.parquet"
         file.parent.mkdir(parents=True)
         file.write_bytes(b"entry")
         state = Path(options["local_dir"]) / ".cache/huggingface/download/r0_f2-xyz.parquet.lock"
@@ -457,12 +498,12 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     local = tmp_path / "local"
     cache = FeatureCache("org/features", local).bound(dataset="toy", data_fp="d1", fit_key="k1", repeat=0, fold=2)
     patterns = cache.patterns(TfidfText())
-    assert patterns == ["text_tfidf@1-*/step.json", "text_tfidf@1-*/toy/k1/r0_f2-*.parquet"]
-    assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
+    assert patterns == ["text_tfidf@2-*/step.json", "text_tfidf@2-*/toy/k1/r0_f2-*.parquet"]
+    assert cache.prefetch(patterns) == ["text_tfidf@2-abc/toy/k1/r0_f2-xyz.parquet"]
     options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
     assert calls == [("org/features", options)]
     # the bookkeeping of the download stays, so a second prefetch downloads nothing again; a ship leaves it home
-    assert sorted(path.name for path in local.iterdir()) == [".cache", "text_tfidf@1-abc"]
+    assert sorted(path.name for path in local.iterdir()) == [".cache", "text_tfidf@2-abc"]
 
     def missing(repo, **options):
         raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)

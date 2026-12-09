@@ -102,6 +102,8 @@ class Launch:
     python: str = sys.executable
     stage_to: str | None = None
     """A folder on each worker's local disk that an item's task is copied to before it is read."""
+    require_features: bool = False
+    """Whether an item fails on a cached feature step that has no entry in the mirror, in place of computing it."""
     instance_type: str | None = None
     """SkyPilot: the machine type; the cores and memory above are requested when ``None``."""
     accelerator: str = "L4"
@@ -143,6 +145,8 @@ class Launch:
             parts += ["--mirror", self.mirror]
         if self.stage_to is not None:
             parts += ["--stage-to", self.stage_to]
+        if self.require_features:
+            parts += ["--require-features"]
         for method in self.methods:
             parts += ["--method", method]
         for dataset in self.datasets:

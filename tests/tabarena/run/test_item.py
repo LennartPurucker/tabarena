@@ -53,6 +53,7 @@ from tabarena.run import (
     rows_hash,
     run_item,
 )
+from tabarena.run.machine import ENV_FEATURES_MODE
 
 from .helpers import (
     TOY_WEIGHTS,
@@ -322,7 +323,7 @@ def test_the_deadline_of_a_clock_counts_a_cache_hit_as_the_clock_does(tmp_path, 
     assert timing.parts["fit"] > 1.1 * budget.fit_s > timing.fit_s + timing.cached_fit_s
 
 
-def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp_path):
+def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp_path, monkeypatch):
     task, hub = _cached_toy(tmp_path, folds=(0, 1))
     batch = WorkBatch(items=(toy_item(task, method="CachedToy"),), release="none", lock_hash="", code_sha="")
     mirror, out = tmp_path / "mirror", tmp_path / "out"
@@ -337,6 +338,17 @@ def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp
     record = run_item(batch.items[0], env=alone)
     assert record.status == "ok", record.failure
     assert record.timing.feature_cache == {"slow": "hit"}
+    # a run that requires its cached steps: the split with an entry runs, the one without fails and says why
+    monkeypatch.setenv(ENV_FEATURES_MODE, "require")
+    strict = RunEnv(out=tmp_path / "strict", mirror=mirror, scratch=tmp_path / "scratch")
+    assert strict.feature_cache_mode == "require" and RunEnv.from_environment().feature_cache_mode == "require"
+    assert run_item(batch.items[0], env=strict).timing.feature_cache == {"slow": "hit"}
+    missed = run_item(toy_item(task, method="CachedToy", fold=1), env=strict)
+    assert missed.status == "failed" and missed.failure.exception["type"].endswith("LookupError")
+    assert "No feature cache entry for" in missed.failure.exception["message"]
+    assert "tabflow features" in missed.failure.exception["message"]
+    monkeypatch.delenv(ENV_FEATURES_MODE)
+    assert RunEnv(out=tmp_path / "strict").feature_cache_mode == "use"
 
 
 def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path, monkeypatch):

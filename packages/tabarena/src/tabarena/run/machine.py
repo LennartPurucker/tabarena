@@ -6,7 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import psutil
@@ -107,7 +107,9 @@ class RunEnv:
     """Local disk a method may write to; a temporary folder per item when ``None``."""
     feature_cache: str | None = None
     """The feature cache behind the local one: a Hub repository or a folder; ``None`` reads only the mirror."""
-    feature_cache_mode: str = "use"
+    feature_cache_mode: str = field(default_factory=lambda: os.environ.get(ENV_FEATURES_MODE, "use"))
+    """``use`` computes a cached step whose entry is missing, ``require`` fails the item on it, ``off`` reads no
+    entry. From ``TABARENA_FEATURE_CACHE_MODE``, which ``tabflow work --require-features`` sets, when not given."""
     hub: Path | None = None
     """The Hub cache with the weights methods declare; ``<mirror>/hub`` when ``None`` and a mirror is named."""
 
@@ -131,7 +133,6 @@ class RunEnv:
             mirror=path(ENV_MIRROR),
             scratch=path(ENV_SCRATCH),
             feature_cache=env.get(ENV_FEATURES) or None,
-            feature_cache_mode=env.get(ENV_FEATURES_MODE, "use"),
             hub=path(ENV_HUB),
         )
 

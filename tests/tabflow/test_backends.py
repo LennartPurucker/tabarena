@@ -36,6 +36,10 @@ def test_every_backend_starts_the_same_worker_command():
     )
     assert "--mirror" not in _launch(mirror=None).worker_command()
     assert " --gpus 1 " in _launch(gpus=1).worker_command(), "a worker knows that its launch gave it a GPU"
+    assert (
+        "--require-features" not in command
+        and " --require-features " in _launch(require_features=True).worker_command()
+    )
 
 
 def test_a_slurm_launch_is_an_array_that_passes_the_end_signal_to_the_worker(tmp_path):

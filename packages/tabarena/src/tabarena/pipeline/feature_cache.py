@@ -95,7 +95,9 @@ class FeatureCache:
             folder with the same layout; ``None`` for none. A folder that does not exist yet is named by a path
             that starts with ``/``, ``~`` or ``.``; any other name that is no folder is a repository.
         local: The local folder; entries fetched from ``hub`` are kept here.
-        mode: ``use`` reads what exists, ``require`` makes a miss an error, ``off`` reads nothing.
+        mode: ``use`` reads what exists and ``off`` reads nothing. ``require`` makes a miss an error, so that
+            no machine computes a cached step itself: every method then reads the same columns, with the seconds
+            of the machine that built the entry.
     """
 
     def __init__(self, hub: str | None, local: str | os.PathLike, mode: Literal["use", "require", "off"] = "use"):
@@ -245,10 +247,17 @@ class FeatureCache:
         if self.mode == "off":
             return None
         paths = self.paths(step, columns, upstream=upstream, rows_hash=rows_hash)
+        if not paths:  # the step has no entry where it stands, so it is computed, also in mode ``require``
+            return None
         files = {key: self._fetch(path) for key, path in paths.items()}
-        if not files or any(f is None for f in files.values()):
+        if any(f is None for f in files.values()):
             if self.mode == "require":
-                raise LookupError(f"No feature cache entry for {type(step).__name__} at {sorted(paths.values())}.")
+                missing = sorted(path for key, path in paths.items() if files[key] is None)
+                raise LookupError(
+                    f"No feature cache entry for {type(step).__name__} at {missing} in {self.local}, and this run "
+                    "reads its cached steps from the cache only. Compute the entries of the batch (tabflow "
+                    "features) or fetch them into the mirror (tabflow prepare --features), then run the item again."
+                )
             return None
         import pyarrow.parquet as pq
 
