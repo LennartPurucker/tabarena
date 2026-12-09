@@ -66,7 +66,7 @@ def test_a_budget_follows_the_cells_of_the_task(tmp_path):
 
 def test_a_work_batch_round_trips_through_its_file(tmp_path):
     budget = Budget(fit_s=3_600.0, predict_s=3_600.0, part_caps={"sampler": 60.0})
-    study = {"validation": {"id": "holdout", "version": 3, "params": {"fraction": 0.2}}, "calibration": None}
+    study = {"validation": {"id": "holdout", "version": 1, "params": {"fraction": 0.2}}, "calibration": None}
     items = (
         WorkItem("LightGBM", 0, TaskRef("credit_g", release="TabArena-v0.2@2026.12.0"), 0, 0, budget),
         WorkItem(

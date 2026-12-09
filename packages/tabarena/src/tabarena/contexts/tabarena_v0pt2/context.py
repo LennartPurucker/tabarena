@@ -17,8 +17,16 @@ if TYPE_CHECKING:
 
     from tabarena.certify import Certificate
     from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
-    from tabarena.run import BudgetPolicy, WorkBatch
+    from tabarena.run import BudgetPolicy, SampledTest, WorkBatch
     from tabarena.store import ResultStore
+
+FEATURE_CACHE = "TabArena/TabArena-v0.2-features"
+"""The feature cache of the arena: a Hub dataset repository of its own, apart from every release.
+
+It holds the outputs of the costly feature steps for the board and for the studies the arena names
+(``tabflow prepare --features``, ``tabflow features --publish``, or ``TABARENA_FEATURE_CACHE``). A release holds
+no entry: the cache grows with every study and step version, and it can be deleted and built again.
+"""
 
 
 class CertificateError(RuntimeError):
@@ -132,7 +140,9 @@ class TabArenaV0pt2Context:
 
         The results of a study are in no leaderboard of the arena. This context reads them as a leaderboard of
         their own, which is how the ``smoke`` study ends: ``context.of_study("smoke").evaluate(
-        store.of_study("smoke"), methods, subset="pilot")``.
+        store.of_study("smoke"), methods, subset="pilot")``. The seconds per 1,000 rows of such a leaderboard
+        are stated against the rows of the arena's splits (:meth:`cells`), so those of a study that samples
+        rows are too low by the share it leaves out.
 
         Args:
             name: A name of :data:`~tabarena.contexts.tabarena_v0pt2.studies.STUDY_PLANS`.
@@ -370,11 +380,17 @@ class TabArenaV0pt2Context:
         """
         import pandas as pd
 
-        from tabarena.contexts.tabarena_v0pt2.evaluation import evaluate
+        from tabarena.contexts.tabarena_v0pt2.evaluation import evaluate, scored_other_rows
         from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 
         states = {method: self.state(store, method, subset=subset) for method in methods}
         cells = self.cells(subset)
+        evaluated = [method for method, state in states.items() if state.state != "incomplete"]
+        apart = scored_other_rows(store, evaluated, datasets=set(cells.dataset))
+        if apart:
+            raise ValueError(
+                "The methods of an evaluation are scored on the same test rows:\n  " + "\n  ".join(apart[:10])
+            )
         frames = [
             self.entries(store, method, subset=subset, workers=workers, ks=ks)
             for method, state in states.items()
@@ -469,8 +485,8 @@ class TabArenaV0pt2Context:
             methods: Registry names.
             subset: A subset of the arena, by name or as an object; the study's own, or ``full``, when ``None``.
             datasets: The tasks of the subset to consider; all of them when ``None``.
-            **options: Passed on to :meth:`plan`, which names them. Without ``budget`` and without ``configs``
-                the plan has the study's own.
+            **options: Passed on to :meth:`plan`, which names them. Without ``budget``, ``configs`` and
+                ``test_sample`` the plan has the study's own.
 
         Returns:
             The batch of the study's change on the tasks it runs on. The same methods on the same tasks under
@@ -493,6 +509,8 @@ class TabArenaV0pt2Context:
             options["budget"] = found.budget
         if options.get("configs") is None:
             options["configs"] = found.configs
+        if options.get("test_sample") is None:
+            options["test_sample"] = found.test_sample
         return self.plan(methods, subset=subset, datasets=names, study=found.study, study_name=name, **options)
 
     def plan(
@@ -506,6 +524,7 @@ class TabArenaV0pt2Context:
         seed_replicates: Sequence[int] = (0,),
         study: dict | None = None,
         study_name: str = "",
+        test_sample: SampledTest | None = None,
         on_demand_above_s: float | None = None,
         uncertified: str | None = None,
     ) -> WorkBatch:
@@ -520,9 +539,11 @@ class TabArenaV0pt2Context:
                 arena's count when ``None``. A method with a shorter list of configs runs its whole list.
             seed_replicates: 0 is the board; other values are seed studies.
             study: Changes to the methods' settings, the same for every item.
-            study_name: The name of the study. A plan with ``study``, with another ``budget`` than the arena's
-                or with a seed replicate other than 0 is a study and needs one. Its results are stored under the
-                name, beside the board results of the methods, and :meth:`study` reads them.
+            study_name: The name of the study. A plan with ``study``, with ``test_sample``, with another
+                ``budget`` than the arena's or with a seed replicate other than 0 is a study and needs one. Its
+                results are stored under the name, beside the board results of the methods, and :meth:`study`
+                reads them.
+            test_sample: The test rows every item predicts and scores in place of the whole test side.
             on_demand_above_s: Items with a longer fit budget are planned on machines that are not preempted.
             uncertified: The reason to plan methods that have no certificate that holds. The batch records the
                 reason per method, and the records of such a method state no certificate.
@@ -568,6 +589,7 @@ class TabArenaV0pt2Context:
             seed_replicates=seed_replicates,
             study=study,
             study_name=study_name,
+            test_sample=test_sample,
             on_demand_above_s=on_demand_above_s,
             store=self.store,
             certificates=keys,

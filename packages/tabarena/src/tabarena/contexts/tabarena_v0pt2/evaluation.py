@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from data_foundry.task import TaskSpec
 
@@ -515,6 +515,63 @@ def _describe(
         "headline",
     ]
     return pd.DataFrame(rows, columns=columns)
+
+
+def _test_label_hashes(store: ResultStore, method: str) -> pd.DataFrame | None:
+    """Per split of a dataset build, the hash of the test labels the finished records of a method were scored on.
+
+    ``None`` for a method without an upload.
+    """
+    try:
+        rows = store.records(method, governs=True, status="ok")
+    except FileNotFoundError:
+        return None
+    return rows[["dataset", "fit_key", "repeat", "fold", "test_labels_hash"]].dropna().drop_duplicates()
+
+
+def scored_other_rows(
+    store: ResultStore,
+    methods: Sequence[str],
+    *,
+    datasets: Collection[str] | None = None,
+    board: ResultStore | None = None,
+) -> list[str]:
+    """Where records that are read next to each other were scored on other test rows of the same split.
+
+    Every finished record states the hash of the test labels it was scored on in its run. On the board that
+    is the whole test side, so the hashes agree. In a study that samples its test side they agree when every
+    method ran under the same sample: a rerun planned under another one, or two plans under one study name,
+    would put errors of other rows next to each other. Records are held against each other when they are of
+    one dataset build, whatever scorer their stored score is of, so a method that ran before a label was
+    corrected is not held against one that ran after.
+
+    Args:
+        store: The store the methods are read from: the board, or a study.
+        methods: The methods.
+        datasets: The datasets to look at; every dataset when ``None``.
+        board: The store of the board, for a study that is read against it: the records of the methods there
+            are held against those of the study.
+
+    Returns:
+        One sentence per split with more than one hash; empty when the records agree.
+    """
+    held: dict[tuple, dict[str, set[str]]] = {}
+    for side, where in ((store, ""), (board, " on the board")):
+        for method in methods if side is not None else ():
+            rows = _test_label_hashes(side, method)
+            if rows is None:
+                continue
+            if datasets is not None:
+                rows = rows[rows.dataset.isin(list(datasets))]
+            for *key, labels in rows.itertuples(index=False):
+                held.setdefault(tuple(key), {}).setdefault(labels, set()).add(f"{method}{where}")
+    out = []
+    for (dataset, _, repeat, fold), by_hash in sorted(held.items()):
+        if len(by_hash) > 1:
+            names = sorted(set().union(*by_hash.values()))
+            who = " and ".join(names) if len(names) > 1 else f"{names[0]}, in records of its own,"
+            out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {who} scored other test rows.")
+    return out
 
 
 def evaluate(

@@ -2,10 +2,9 @@
 
 The arena names a study ``smoke`` (:data:`tabarena.contexts.tabarena_v0pt2.STUDY_PLANS`): the first split of every
 task of a release, at most 10,000 train rows and a million train cells drawn with the seed all methods share,
-three inner folds, and 30 minutes for a fit and for the fit of a system. The test side is the task's own, so a
-prediction gets the limit the board gives the task, and the task runs on the machine tier of the board. This
-script plans a roster under it and turns
-the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
+three inner folds, and 30 minutes for a fit, for the fit of a system and for a prediction. The test side is
+sampled under the same bounds, so every task runs on the default machine tier. This script plans a roster under
+it and turns the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
 prints their commands.
 
     # 1. Plan: one run store per machine kind below --store, and the commands of the next steps.
@@ -98,8 +97,8 @@ def _machine_kind(method: str) -> str:
 def _launch_commands(store: str, kind: str, methods: list[str], items) -> list[str]:
     """The ``tabflow launch`` commands of a run store: one per method and machine tier that has items.
 
-    Workers take the items of their machine tier, so the tasks the board runs on the large machine have a launch
-    of their own, with the larger card on the GPU track. Every item reads its cached feature steps from the
+    Workers take the items of their machine tier, so the items a plan puts on the large machine have a launch
+    of their own, with the larger card on the GPU track; the study's own plan has none. Every item reads its cached feature steps from the
     mirror and fails without an entry (``--require-features``), so every method of the run gets the same columns.
     """
     from tabarena.run import DEFAULT_MACHINE
@@ -123,7 +122,7 @@ def _plan(args: argparse.Namespace) -> int:
     from tabflow.store import RunStore
 
     from tabarena.contexts import TabArenaV0pt2Context
-    from tabarena.contexts.tabarena_v0pt2 import CertificateError
+    from tabarena.contexts.tabarena_v0pt2 import FEATURE_CACHE, CertificateError
 
     roster = _roster(args.method)
     context = TabArenaV0pt2Context(args.release)
@@ -160,11 +159,11 @@ def _plan(args: argparse.Namespace) -> int:
         print(
             f"{kind}: {len(batch.items):,} items planned into {store} ({counts}); at most {hours:,.1f} machine hours."
         )
-        print(f"  tabflow prepare --store {store} --mirror <mirror> --features <cache>")
+        print(f"  tabflow prepare --store {store} --mirror <mirror> --features {FEATURE_CACHE}")
         print(
             f"  tabflow features --store {store} --mirror <mirror>  # the entries the cache lacks: none when "
             "the study ran before with these steps and this sampler. --backend skypilot --ship computes them on a "
-            "run machine (then --collect), --publish <cache> keeps them"
+            f"run machine (then --collect), --publish {FEATURE_CACHE} keeps them"
         )
         for line in _launch_commands(store, kind, methods, batch.items):
             print(f"  {line}")

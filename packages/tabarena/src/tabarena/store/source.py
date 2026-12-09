@@ -105,6 +105,8 @@ class SplitSide:
         reference: The labels, role columns and scoring columns of the split.
         val_rows: The row positions of the validation predictions, in the order of the stored arrays.
         test_rows: The row positions of the test predictions, in the order of the stored arrays.
+        sampled: Whether the records state a sample of the test side (the items of a study); ``test_rows`` are
+            then scored as that sample, and as the whole test side otherwise.
         seed: The data seed of the split, the same for every config on it.
         post: Per config name, the calibrator and the decision rule of its pipeline as its record states them.
         parts: Per config name and row of ``val_rows``, the model that validated the row in the first repeat.
@@ -114,6 +116,7 @@ class SplitSide:
     reference: SplitReference
     val_rows: np.ndarray
     test_rows: np.ndarray
+    sampled: bool = False
     seed: int = 0
     post: dict[str, dict[str, ElementRef]] = field(default_factory=dict)
     parts: dict[str, np.ndarray] = field(default_factory=dict)
@@ -479,6 +482,7 @@ class RecordSource:
                     reference,
                     val_rows=pooled.index.to_numpy(),
                     test_rows=held.pred_test.index.to_numpy(),
+                    sampled=record.data.test_sample is not None,
                     seed=record.seeds.data,
                 ),
             )

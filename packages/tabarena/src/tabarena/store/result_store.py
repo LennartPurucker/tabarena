@@ -15,6 +15,7 @@ from data_foundry.task import SplitReference, labels_hash
 
 from tabarena.run import arrays as run_arrays
 from tabarena.run.record import RunRecord
+from tabarena.run.sampled_test import sampled_rows
 from tabarena.store import layout
 from tabarena.store.pack import KINDS_KEY, ROW, prefix_of
 
@@ -61,10 +62,21 @@ def mismatches(record: RunRecord, held: CoreArrays, reference: SplitReference) -
 
     held_against("fit_key", record.item.fit_key, spec.fit_key)
     held_against("uuid", data.uuid, spec.uuid)
-    test_rows = held.pred_test.index
-    held_against("test rows", run_arrays.rows_hash(reference.positions("test")), run_arrays.rows_hash(test_rows))
+    test_rows, predicted = held.pred_test.index, reference.positions("test")
+    if data.test_sample is not None:  # a study's item: the rows its sample draws, with the seed of the record
+        if not record.item.study:
+            out.append(
+                "test_sample: a record of the board states a sample of the test side; the board predicts every row."
+            )
+        try:
+            drawn = sampled_rows(data.test_sample, reference.test_index(), seed=record.seeds.data)
+        except (TypeError, ValueError) as error:
+            out.append(f"test_sample: the record states {data.test_sample!r}, which names no sample ({error}).")
+            drawn = None
+        predicted = predicted if drawn is None else predicted[drawn]
+    held_against("test rows", run_arrays.rows_hash(predicted), run_arrays.rows_hash(test_rows))
     held_against("n_test_rows", data.n_test_rows, len(test_rows))
-    held_against("test_labels_hash", data.test_labels_hash, labels_hash(reference.labels("test")))
+    held_against("test_labels_hash", data.test_labels_hash, labels_hash(reference.labels("test").loc[predicted]))
     fit_rows, validation = held.fit_rows, held.validation
     if fit_rows is None:
         return out
@@ -243,10 +255,14 @@ class ResultStore:
             **where: Column values to keep, such as ``dataset="credit_g"``, ``status="ok"`` or ``governs=True``.
 
         Returns:
-            The columns of a records file without the record itself, and the upload id.
+            The columns of a records file without the record itself, and the upload id. An upload packed before
+            the file had the column ``test_labels_hash`` gets it from its records.
         """
         ref = self._ref(method, upload)
         frame = self._tables(ref, where.get("dataset"))
+        if "test_labels_hash" not in frame:
+            stated = [(json.loads(text).get("data") or {}).get("test_labels_hash") for text in frame["json"]]
+            frame = frame.assign(test_labels_hash=stated)
         for column, value in where.items():
             frame = frame[frame[column] == value]
         return frame.drop(columns="json").assign(upload=ref.upload).reset_index(drop=True)

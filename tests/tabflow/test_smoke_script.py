@@ -6,6 +6,7 @@ import dataclasses
 import importlib.util
 from pathlib import Path
 
+from tabarena.contexts.tabarena_v0pt2 import FEATURE_CACHE
 from tabarena.run import RunEnv, WorkBatch, record_failure, run_item
 from tests.tabarena.run.helpers import register_toy, toy_item, toy_task
 
@@ -89,6 +90,7 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
         for method in methods:
             plan += ["--method", method]
         assert smoke.main([*plan, "--dataset", "toy_binary", "--dataset", "toy_reg"]) == 0
+        assert f"--features {FEATURE_CACHE}" in capsys.readouterr().out, "the plan names the cache of the arena"
         run = stores / "cpu"
         env = RunEnv(out=run / "items", scratch=tmp_path / name / "scratch")
         items = WorkBatch.load(run / "batch.json").items

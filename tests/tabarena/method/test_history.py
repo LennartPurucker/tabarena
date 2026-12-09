@@ -18,9 +18,12 @@ from tabarena.method.history import (
     OPERATIONAL,
     _plain,
     current_version,
+    derived_from,
     freeze,
     frozen,
     history_file,
+    lineage,
+    lineage_cycle,
     main,
     method_version,
     read_history,
@@ -106,6 +109,104 @@ def test_a_change_in_the_code_of_a_method_is_a_version_someone_freezes_with_a_no
     assert (named.version, after.version) == ("4", "5")
     with pytest.raises(ValueError, match="cannot name a version"):
         freeze("VersionedToy", folder=tmp_path, code_change=True, note="a file name", version="../5")
+
+
+def test_a_method_made_from_another_states_where_it_comes_from(tmp_path, capsys):
+    """A new class under a new name keeps both methods; its history names the old one and the version it had."""
+    _register()
+    freeze("VersionedToy", folder=tmp_path)
+    freeze("VersionedToy", folder=tmp_path, code_change=True, note="the pin")
+
+    class SampledToy(ToySystem):
+        sampled = ToySystem.settings.pipeline.replace(sampler=StratifiedSubsample(max_rows=5_000))
+        settings: ClassVar = dataclasses.replace(ToySystem.settings, name="SampledToy", pipeline=sampled)
+
+    class LaterToy(SampledToy):
+        settings: ClassVar = dataclasses.replace(SampledToy.settings, name="LaterToy", fit_metric="rmse")
+
+    register_method(MethodEntry(name="SampledToy", cls=SampledToy, configs=({"folds": 3},)), replace=True)
+    register_method(MethodEntry(name="LaterToy", cls=LaterToy, configs=({"folds": 3},)), replace=True)
+    assert derived_from("VersionedToy", tmp_path) is None and lineage("VersionedToy", tmp_path) == []
+    with pytest.raises(ValueError, match="name another method that has a history"):
+        freeze("SampledToy", folder=tmp_path, derived_from="LaterToy")
+    with pytest.raises(ValueError, match="name another method that has a history"):
+        freeze("SampledToy", folder=tmp_path, derived_from="SampledToy")
+    first = freeze("SampledToy", folder=tmp_path, derived_from="VersionedToy", note="subsamples to 5,000 rows")
+    assert first.version == "1"
+    assert dataclasses.astuple(derived_from("SampledToy", tmp_path)) == ("VersionedToy", "2")
+    with pytest.raises(ValueError, match="stated with its first version"):
+        freeze("SampledToy", folder=tmp_path, derived_from="VersionedToy", code_change=True, note="late")
+    # a later version keeps the origin, and the old method goes on with versions of its own
+    freeze("SampledToy", folder=tmp_path, code_change=True, note="the pin")
+    freeze("VersionedToy", folder=tmp_path, code_change=True, note="another pin")
+    assert dataclasses.astuple(derived_from("SampledToy", tmp_path)) == ("VersionedToy", "2")
+    assert stale("SampledToy", tmp_path) is None and stale("VersionedToy", tmp_path) is None
+
+    there = ["--folder", str(tmp_path)]
+    assert main(["freeze", "LaterToy", "--derived-from", "SampledToy", *there]) == 0
+    assert "LaterToy: version 1 frozen" in (said := capsys.readouterr().out)
+    assert "made from SampledToy at version 2" in said
+    assert [dataclasses.astuple(o) for o in lineage("LaterToy", tmp_path)] == [
+        ("SampledToy", "2"),
+        ("VersionedToy", "2"),
+    ]
+    with pytest.raises(SystemExit):
+        main(["freeze", "--derived-from", "SampledToy", *there])
+    with pytest.raises(SystemExit):  # a check freezes nothing, so it takes no option of a freeze
+        main(["check", "LaterToy", "--derived-from", "SampledToy", *there])
+
+    # histories that name each other in a circle are found by the check, and the walk back ends
+    file = history_file("VersionedToy", tmp_path)
+    kept = file.read_text()
+    file.write_text(json.dumps({**json.loads(kept), "derived_from": {"method": "LaterToy", "version": "1"}}))
+    assert lineage_cycle("LaterToy", tmp_path) == ["LaterToy", "SampledToy", "VersionedToy", "LaterToy"]
+    assert "a circle of methods made from each other" in stale("LaterToy", tmp_path)
+    assert [o.method for o in lineage("LaterToy", tmp_path)] == ["SampledToy", "VersionedToy"]
+    file.write_text(kept)
+    assert lineage_cycle("LaterToy", tmp_path) is None and stale("LaterToy", tmp_path) is None
+
+    # an origin that names a version its method never had is found by the check
+    file = history_file("LaterToy", tmp_path)
+    content = json.loads(file.read_text())
+    content["derived_from"]["version"] = "9"
+    file.write_text(json.dumps(content))
+    assert "has no such version" in stale("LaterToy", tmp_path)
+
+
+def test_a_change_before_the_first_release_is_written_into_the_one_entry(tmp_path, capsys):
+    _register()
+    assert freeze("VersionedToy", folder=tmp_path, before_release=True, today="2026-12-07").version == "1"
+    first = read_history("VersionedToy", tmp_path)[0]
+    _register(fit_metric="rmse")
+    assert "changed since version 1" in stale("VersionedToy", tmp_path)
+
+    again = freeze("VersionedToy", folder=tmp_path, before_release=True, today="2026-12-09", note="rmse")
+
+    assert (again.version, again.frozen_on, again.note) == ("1", "2026-12-09", "rmse")
+    assert again.fingerprint != first.fingerprint and read_history("VersionedToy", tmp_path) == [again]
+    assert stale("VersionedToy", tmp_path) is None
+    assert freeze("VersionedToy", folder=tmp_path, before_release=True) is None  # nothing changed
+    for refused in ({"version": "2"}, {"code_change": True, "note": "the pin"}):
+        with pytest.raises(ValueError, match="keeps its version"):
+            freeze("VersionedToy", folder=tmp_path, before_release=True, **refused)
+    with pytest.raises(SystemExit):  # the command ends with the reason
+        main(["freeze", "VersionedToy", "--before-release", "--version", "2", "--folder", str(tmp_path)])
+    assert "keeps its version" in capsys.readouterr().err
+
+    # after a second version the history is of a release: an entry is never written again
+    freeze("VersionedToy", folder=tmp_path, code_change=True, note="the pin")
+    assert freeze("VersionedToy", folder=tmp_path, before_release=True) is None, "nothing changed, nothing refused"
+    _register()
+    with pytest.raises(ValueError, match="The history has 2 versions"):
+        freeze("VersionedToy", folder=tmp_path, before_release=True)
+
+    other = tmp_path / "own"
+    assert main(["freeze", "VersionedToy", "--folder", str(other)]) == 0
+    _register(fit_metric="rmse")
+    assert main(["freeze", "VersionedToy", "--before-release", "--folder", str(other)]) == 0
+    assert capsys.readouterr().out.count("VersionedToy: version 1 frozen") == 2
+    assert [v.version for v in read_history("VersionedToy", other)] == ["1"]
+    assert main(["check", "VersionedToy", "--folder", str(other)]) == 0
 
 
 def test_settings_that_only_say_how_a_run_is_carried_out_are_no_new_version(tmp_path):

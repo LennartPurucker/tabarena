@@ -38,6 +38,7 @@ from tabarena.run import (
     Budget,
     RunEnv,
     RunRecord,
+    SampledTest,
     Seeds,
     WorkBatch,
     ag_pooled,
@@ -605,7 +606,7 @@ def test_a_split_on_which_the_type_step_drops_the_columns_of_the_group_context_g
     batch = WorkBatch(items=items, release="none", lock_hash="", code_sha="")
     assert features_lacking(batch, mirror) == [
         "group_context@1 for toy (2 splits)",
-        "text_tfidf@2 for toy (2 splits)",
+        "text_tfidf@1 for toy (2 splits)",
     ]
     written = build_features(batch, mirror)
     of_context = sorted(
@@ -690,6 +691,62 @@ def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_re
     empty = FeatureCache(str(new), tmp_path / "empty")
     assert empty.prefetch(["slow@1-*/step.json"]) == [] and empty._fetch(written[0]) is None
     assert len(FeatureCache(str(new), mirror / "features").publish()) == 3 and new.is_dir()
+
+
+def test_the_entries_of_a_sampled_test_side_hold_its_rows_and_are_entries_of_their_own(tmp_path):
+    register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({},)), replace=True)
+    task = toy_task(tmp_path, n=600)
+    sample = SampledTest(max_rows=40)
+    board = toy_item(task, method="CachedToy")
+    study = toy_item(task, method="CachedToy", study_name="small", test_sample=sample.to_dict())
+    batches = [WorkBatch(items=(item,), release="none", lock_hash="", code_sha="") for item in (board, study)]
+    mirror, out = tmp_path / "mirror", tmp_path / "out"
+    prepare(batches[0], mirror, env=RunEnv(out=out))
+
+    written = [path for batch in batches for path in build_features(batch, mirror)]
+
+    assert len(written) == 2, "the same train rows, and an entry per set of test rows"
+    whole, sampled = (pd.read_parquet(mirror / "features" / path) for path in written)
+    index = task.split(0, 0).test_index()
+    seeds = Seeds.derive(task.seed, 0, 0, 0, 0)
+    rows = index.rows[sample.positions(index, seed=seeds.data)]
+    assert written[1] == written[0].replace(".parquet", f"-t{rows_hash(rows)}.parquet")
+    assert (len(whole), len(sampled)) == (400 + 200, 400 + 40)
+    assert set(sampled.index) == set(task.split(0, 0).train_index().y.index) | set(rows)
+    assert [features_lacking(batch, mirror) for batch in batches] == [[], []]
+    aside = mirror / "aside.parquet"  # the entry of a sample does not stand for the whole side's either
+    (mirror / "features" / written[0]).rename(aside)
+    lacking = [features_lacking(batch, mirror) for batch in batches]
+    assert len(lacking[0]) == 1 and "slow" in lacking[0][0] and lacking[1] == []
+    aside.rename(mirror / "features" / written[0])
+    for item in (board, study):
+        record = run_item(
+            item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch", feature_cache_mode="require")
+        )
+        assert record.status == "ok", record.failure
+        assert record.timing.feature_cache == {"slow": "hit"}
+    (mirror / "features" / written[1]).unlink()  # the entry of the whole side does not stand for the sample's
+    lacking = [features_lacking(batch, mirror) for batch in batches]
+    assert lacking[0] == [] and len(lacking[1]) == 1 and "slow" in lacking[1][0]
+    lost = run_item(
+        dataclasses.replace(study, attempt=1), env=RunEnv(out=out, mirror=mirror, feature_cache_mode="require")
+    )
+    assert lost.status == "failed" and "slow" in lost.failure.exception["message"]
+
+
+def test_a_sample_of_the_test_side_that_cannot_be_scored_fails_its_item(tmp_path):
+    register_toy()
+    task = toy_task(tmp_path, n=240)  # binary, scored by the area under the curve: one row has one class
+    one_row = toy_item(task, study_name="small", test_sample=SampledTest(max_rows=1).to_dict())
+
+    record = run_item(one_row, env=toy_env(tmp_path))
+
+    assert record.status == "failed" and record.scores is None
+    raised = record.failure.exception
+    assert (raised["raised_by"], raised["type"].rpartition(".")[2]) == ("harness", "SampleNotScoredError")
+    assert "sample" in record.failure.exception["message"]
+    enough = toy_item(task, study_name="small", test_sample=SampledTest(max_rows=40).to_dict())
+    assert run_item(enough, env=toy_env(tmp_path)).status == "ok"
 
 
 def _item_dirs(out: Path) -> list[Path]:
@@ -893,7 +950,7 @@ def test_an_item_is_explained_in_words_before_it_runs(tmp_path):
     lines = text.splitlines()
     assert lines[0] == "ToySystem c0 on toy r0 f1 (system)"
     assert "  budget: fit 3,600 s, predict 1,800 s, setup 900 s" in lines
-    assert any(line.startswith("  validation: default_validation@2 {'folds': 8,") for line in lines)
+    assert any(line.startswith("  validation: default_validation@1 {'folds': 8,") for line in lines)
     # 400 train rows, of which seven of eight folds are one fit
     assert lines[-1] == "  largest single fit: 350 rows x 3 features; limits broken: none"
     unlimited = explain_item(toy_item(task, budget=Budget(fit_s=60.0, predict_s=None)))

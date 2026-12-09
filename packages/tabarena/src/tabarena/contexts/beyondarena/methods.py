@@ -32,6 +32,7 @@ from tabarena.models.kumo_tabular.info import (
 )
 from tabarena.models.lgbm_prep_fte.info import lgbm_prep_fte25_method_metadata
 from tabarena.models.lightgbm.info import lightgbm_descriptor
+from tabarena.models.lightpfn_2.info import lightpfn_2_descriptor
 from tabarena.models.limix_2.info import limix_2_1016_descriptor, limix_2_descriptor
 from tabarena.models.lr.info import lr_descriptor
 from tabarena.models.random_forest.info import random_forest_descriptor
@@ -342,16 +343,29 @@ beyond_causilo15_metadata = causilo15_descriptor.method_metadata(
     **{**_common_fm_kwargs, "suite": "beyondarena-2026-11-26", "date": "2026-11-26", "verified": True},
 )
 
-# -- FirePFN, run 2026-12-04 (`beyondarena_firepfn_04122026` in BENCHMARK_LOG.md) -----------------------------------
+# -- FirePFN, run 2026-12-07 (`beyondarena_firepfn003_07122026` in BENCHMARK_LOG.md) --------------------------------
 # The official protocol on every core2k classification split (FirePFN is classification only), up to the 1M-row
-# tables, with FirePFN 0.0.1a0 (autogluon/tabarena#771): fit time limits of 16 h on the medium and large tables and the
-# 4 h default on the others. The 16 audiology_diagnosis splits were rerun after the wrapper fix for category columns
-# without categories (86464159).
+# tables, with FirePFN 0.0.3 (autogluon/tabarena#771): fit time limits of 16 h on the medium and large tables and the
+# 4 h default on the others. The context is capped at the package default of 100,000 rows (a stratified subset of a
+# larger training fold), as the authors asked: the checkpoint was trained on tables of at most 32,000 rows, and its
+# accuracy can drop with larger contexts.
 beyond_firepfn_metadata = firepfn_descriptor.method_metadata(
     method="TA-FirePFN",
     ag_key="TA-FIREPFN",
     config_default="TA-FirePFN_c1_BAG_L1",
-    **{**_common_fm_kwargs, "suite": "beyondarena-2026-12-04", "date": "2026-12-04", "verified": False},
+    **{**_common_fm_kwargs, "suite": "beyondarena-2026-12-07", "date": "2026-12-07", "verified": True},
+)
+
+# -- LightPFN-2, run 2026-12-08 (`beyondarena_lightpfn201_08122026` in BENCHMARK_LOG.md) ----------------------------
+# The official protocol on every core2k split (binary, multiclass, regression), up to the 1M-row tables, with lightpfn
+# 2.0.1 (autogluon/tabarena#781): fit time limits of 16 h on the medium and large tables and the 4 h default on the
+# others. The context follows the package default `max_context="auto"`: whole up to 200,000 training rows, above that
+# a stratified subsample of 200,000 to 500,000 rows per member by table width (15 of the 142 datasets).
+beyond_lightpfn_2_metadata = lightpfn_2_descriptor.method_metadata(
+    method="TA-LightPFN-2",
+    ag_key="TA-LIGHTPFN-2",
+    config_default="TA-LightPFN-2_c1_BAG_L1",
+    **{**_common_fm_kwargs, "suite": "beyondarena-2026-12-08", "date": "2026-12-08", "verified": True},
 )
 
 beyond_method_metadata_lst: list[MethodMetadata] = [
@@ -399,6 +413,7 @@ beyond_method_metadata_lst: list[MethodMetadata] = [
     beyond_tababax_metadata,
     beyond_causilo15_metadata,
     beyond_firepfn_metadata,
+    beyond_lightpfn_2_metadata,
 ]
 
 beyond_method_metadata_collection = MethodMetadataCollection(

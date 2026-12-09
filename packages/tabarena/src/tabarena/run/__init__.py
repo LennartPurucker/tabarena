@@ -30,6 +30,7 @@ from tabarena.run.record import (
     Versions,
 )
 from tabarena.run.recorder import DeadlineExceededError, InvalidOutputError, Recorder, read_heartbeat, read_record
+from tabarena.run.sampled_test import SampledTest, positions_in, sampled_rows
 from tabarena.run.seeds import Seeds
 from tabarena.run.work import WorkBatch, WorkItem
 
@@ -52,6 +53,7 @@ __all__ = [
     "Resources",
     "RunEnv",
     "RunRecord",
+    "SampledTest",
     "Seeds",
     "Timing",
     "Versions",
@@ -69,6 +71,7 @@ __all__ = [
     "mirror_lacks",
     "open_split",
     "plan",
+    "positions_in",
     "prepare",
     "read_arrays",
     "read_heartbeat",
@@ -76,5 +79,6 @@ __all__ = [
     "record_failure",
     "rows_hash",
     "run_item",
+    "sampled_rows",
     "stage",
 ]

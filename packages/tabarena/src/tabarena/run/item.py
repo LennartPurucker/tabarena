@@ -2,7 +2,9 @@
 
 :func:`run_item` holds the benchmark protocol. Test labels are read in one place (``Split.score``), test rows
 are loaded after fit has returned, and a method receives train rows, a context and later test rows; it never
-holds the split or the task.
+holds the split or the task. The item of a study can predict a sample of the test side
+(:class:`~tabarena.run.sampled_test.SampledTest`): the plan names it, and it is drawn here from the role keys
+of the test side, without a label or a feature.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -31,6 +34,7 @@ from tabarena.pipeline import (
     hold_to_range,
     ref_of,
 )
+from tabarena.pipeline.features import rows_hash
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import Machine, RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
@@ -43,10 +47,13 @@ from tabarena.run.recorder import (
     read_heartbeat,
     write_json,
 )
+from tabarena.run.sampled_test import SampleNotScoredError, sampled_rows
 from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+
+    import numpy as np
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
@@ -95,6 +102,8 @@ def run_item(
     try:
         with pinned(method.settings.weights, env.hub_cache):
             ctx = FitContext.of(item, seeds, record)
+            with record.timed("test_sample"):
+                test_rows, record.cache = _test_sample(item, split, seeds.data, record.cache)
             with record.timed("warmup", limit=budget.setup_s):
                 method.warmup(task.info.problem_type)
             with record.timed("sampler", limit=budget.limit("sampler")):
@@ -111,14 +120,14 @@ def run_item(
                     _checked(fitted.validation, train)
                     post = pipe.fit_post(fitted.validation, train, seed=seeds.data)
             with record.timed("read_test"):
-                test = split.test()
+                test = split.test(test_rows)
             with record.timed("prepare_predict", limit=budget.setup_s):
                 fitted.prepare_predict()
             with record.timed("predict", limit=budget.predict_s):
                 raw = fitted.predict(steps.transform(test))
                 final = post.transform(raw)
             with record.timed("score"):
-                scores = _scored(split, final, raw)
+                scores = _scored(split, final, raw, test_rows)
             return record.finish(scores, train=train, fitted=fitted, post=post, raw=raw, final=final)
     except BaseException as error:
         failed = record.fail(error, train=train)
@@ -134,12 +143,37 @@ def _checked(validation, train) -> None:
         raise InvalidOutputError(f"The method's validation report fails its check: {error}") from error
 
 
-def _scored(split: Split, final, raw):
+def _test_sample(
+    item: WorkItem, split: Split, data_seed: int, cache: FeatureCache | None
+) -> tuple[np.ndarray | None, FeatureCache | None]:
+    """The test rows an item predicts, as positions into the test side, and the feature cache of those rows.
+
+    ``None`` stands for the whole test side: the item names no sample, or its sample has room for every row.
+    A split entry of the cache holds the outputs of a step on the rows of both sides, so the entries of a
+    sampled test side are entries of their own.
+    """
+    if item.test_sample is None:
+        return None, cache
+    index = split.test_index()
+    rows = sampled_rows(item.test_sample, index, seed=data_seed)
+    if rows is None or cache is None:
+        return rows, cache
+    return rows, cache.on_test_rows(rows_hash(index.rows[rows]))
+
+
+def _scored(split: Split, final, raw, test_rows: np.ndarray | None = None):
     """The scores of the final prediction and of the raw output, the latter as labels when the metric takes labels."""
     try:
-        return split.score(final, raw=as_scored(raw, split.task.info))
+        scores = split.score(final, raw=as_scored(raw, split.task.info), rows=test_rows)
     except ValueError as error:
         raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
+    if test_rows is not None and not math.isfinite(scores.test_error):
+        raise SampleNotScoredError(
+            f"The metric gives no finite score on the {len(test_rows):,} sampled test rows of this split, as when "
+            "a class it needs is not among them. The study needs another sample of the test side, as a rule a "
+            "larger one."
+        )
+    return scores
 
 
 def _manifest_sha256(item: WorkItem, env: RunEnv) -> str | None:
@@ -247,9 +281,11 @@ def features_lacking(
 
     A run that requires its cached steps (``RunEnv.feature_cache_mode``) fails an item on an entry its mirror
     lacks, on the machine and after its setup. A launch of such a run reads this before it starts a machine. It
-    looks at the files of the mirror and computes nothing, so it finds a step without any entry for a task and
-    split: a cache that was not built or fetched for the batch, or the entries of another version of the step.
-    An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
+    looks at the files of the mirror and computes no step, so it finds a step without any entry for a task and
+    split: a cache that was not built or fetched for the batch, the entries of another version of the step, or
+    entries of the whole test side for a study that samples it (the sample is drawn here, from the role keys
+    of the test side). An entry for other train rows or other parameters than the item asks for shows on the
+    machine only. A value or
     row step has an entry only where it is the first to read every one of its columns
     (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
@@ -276,6 +312,7 @@ def features_lacking(
     reads_of: dict[tuple, tuple[dict, set[str]]] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
+    drawn: dict[tuple, FeatureCache] = {}
     splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
     for item in batch.items:
         if (methods and item.method not in methods) or (datasets and item.task.name not in datasets):
@@ -290,13 +327,7 @@ def features_lacking(
         task, (features, elements) = tasks[item.task.name], steps_of[method]
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
         context = _steps_context(elements, seeds.data)
-        bound = cache.bound(
-            dataset=task.name,
-            data_fp=task.spec.fingerprints.data,
-            fit_key=task.fit_key,
-            repeat=item.repeat,
-            fold=item.fold,
-        )
+        bound = _split_cache(cache, task, item, seeds.data, drawn)
         if (method, task.name) not in reads_of:
             reads_of[method, task.name] = (features.first_reads(task.info), features.dataset_cached(task.info))
         reads, by_dataset = reads_of[method, task.name]
@@ -306,7 +337,9 @@ def features_lacking(
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
             expected = step.cached and (step.scope == "split" or name in by_dataset)
             noted = context if step.scope == "split" else ""  # a note is of one sampler, its steps and a seed
+            tested = bound.split.get("test_rows", "") if step.scope == "split" else ""
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold, noted)
+            key = (*key, tested)
             if not expected or key in looked:
                 continue
             looked.add(key)
@@ -321,6 +354,26 @@ def features_lacking(
         f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'})"
         for (step, name), found in sorted(splits.items())
     ]
+
+
+def _split_cache(cache: FeatureCache, task: Task, item: WorkItem, data_seed: int, drawn: dict) -> FeatureCache:
+    """The cache bound to the split of an item and to the test rows it predicts; ``drawn`` keeps it per split.
+
+    The sample of a study's item is drawn from the role keys of its test side, as the run draws it.
+    """
+    key = (task.name, item.repeat, item.fold, data_seed, json.dumps(item.test_sample, sort_keys=True))
+    if key not in drawn:
+        bound = cache.bound(
+            dataset=task.name,
+            data_fp=task.spec.fingerprints.data,
+            fit_key=task.fit_key,
+            repeat=item.repeat,
+            fold=item.fold,
+        )
+        if item.test_sample is not None:
+            _, bound = _test_sample(item, task.split(item.repeat, item.fold), data_seed, bound)
+        drawn[key] = bound
+    return drawn[key]
 
 
 def _steps_elements(pipe: Pipeline) -> str:
@@ -359,6 +412,7 @@ def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | Non
     cache = FeatureCache(env.feature_cache, mirror / "features", mode=env.feature_cache_mode)
     steps_of: dict[tuple, tuple] = {}
     tasks: dict[str, Task] = {}
+    drawn: dict[tuple, FeatureCache] = {}
     patterns: set[str] = set()
     for item in batch.items:
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
@@ -368,13 +422,8 @@ def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | Non
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
         task = tasks[item.task.name]
-        split = cache.bound(
-            dataset=task.name,
-            data_fp=task.spec.fingerprints.data,
-            fit_key=task.fit_key,
-            repeat=item.repeat,
-            fold=item.fold,
-        )
+        seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
+        split = _split_cache(cache, task, item, seeds.data, drawn)
         patterns.update(pattern for _, step in steps_of[method] for pattern in split.patterns(step))
     return cache.prefetch(patterns)
 
@@ -383,7 +432,8 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
     """Compute the feature cache entries the items of a batch can read and store them in ``<mirror>/features``.
 
     An entry is computed for every cached feature step, per task and outer split of the batch, on the rows the
-    sampler of the item draws. The data seed of a split is the same for every method and config, so methods
+    sampler of the item draws and on the test rows it predicts: the whole test side, or the sample its plan
+    names. The data seed of a split is the same for every method and config, so methods
     that share a sampler and the steps share the entries, and so does every later run of the same study. An
     entry that exists is left as it is. An entry stores the seconds its step took here, which a run that reads
     it counts on its clocks: build on the kind of machine the items run on (``tabflow features --backend``).
@@ -415,7 +465,8 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
         scopes = {step.scope for _, step in pipe.features.steps if step.cached and step.consumes(task.info)}
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
         elements = _steps_elements(pipe)
-        split_key = (task.name, item.repeat, item.fold, seeds.data, elements)
+        sampled = json.dumps(item.test_sample, sort_keys=True)
+        split_key = (task.name, item.repeat, item.fold, seeds.data, elements, sampled)
         if not scopes or split_key in splits_done:
             continue
         splits_done.add(split_key)
@@ -444,7 +495,9 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
             )
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
             context = _steps_context(elements, seeds.data)
-            written += build_split_entries(pipe.features, bound, split.train(rows), split.test(), context=context)
+            test_rows, bound = _test_sample(item, split, seeds.data, bound)
+            test = split.test(test_rows)
+            written += build_split_entries(pipe.features, bound, split.train(rows), test, context=context)
     return written
 
 

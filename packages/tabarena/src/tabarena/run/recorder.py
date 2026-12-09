@@ -419,6 +419,7 @@ class Recorder:
                 problem_type=info.problem_type,
                 n_fit_rows=len(train),
                 n_test_rows=len(raw.index),
+                test_sample=self.item.test_sample,
                 n_features_in=train.X.shape[1] if steps is None else steps.n_features_in,
                 n_features_model=getattr(report, "n_features_model", None) or train.X.shape[1],
                 fit_rows_hash=arrays.rows_hash(train.y.index),

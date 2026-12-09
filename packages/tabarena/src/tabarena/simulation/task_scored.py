@@ -23,6 +23,7 @@ from tabarena.method import Validation
 from tabarena.pipeline.element import from_ref
 from tabarena.pipeline.pipeline import NONE_REF
 from tabarena.pipeline.post import as_scored, fit_post, validation_error
+from tabarena.run.sampled_test import positions_in
 from tabarena.simulation.ensemble_selection_config_scorer import EnsembleScorer
 
 if TYPE_CHECKING:
@@ -169,7 +170,8 @@ class TaskScoredEnsembleScorer(EnsembleScorer):
         fold_of = np.zeros(len(train), dtype=np.int64) if parts is None else parts[at]
         report = Validation(oof=(oof,), fold_of=fold_of[None, :], kind="own")
         post = fit_post(calibration, decision, report, train, seed=side.seed)
-        scores = side.reference.score(post.transform(raw), raw=as_scored(raw, info))
+        rows = positions_in(side.reference.positions("test"), side.test_rows) if side.sampled else None
+        scores = side.reference.score(post.transform(raw), raw=as_scored(raw, info), rows=rows)
 
         results: dict[str, object] = {
             "metric_error": scores.test_error,
