@@ -300,13 +300,20 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
     budget = ["--budget-a", "1", "--budget-b", "0.5", "--uncertified", "a reason that nothing would read"]
     assert main([*plan, *budget, "--store", str(tmp_path / "generic")]) == 2
     assert "a plan without --arena asks for none" in capsys.readouterr().err
-    assert (
-        main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--subset", "pilot", "--store", str(tmp_path / "generic")])
-        == 2
-    )
+    generic = str(tmp_path / "generic")
+    assert main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--subset", "pilot", "--store", generic]) == 2
     assert "--subset names a subset of an arena" in capsys.readouterr().err
+    assert main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--study", "smoke", "--store", generic]) == 2
+    assert "smoke is a study of an arena" in capsys.readouterr().err
     assert not (tmp_path / "generic").exists()
-    for own in (["--splits", "first"], ["--budget-a", "0", "--budget-b", "0.5"], ["--fit-max-s", "60"]):
+    limits = ["--budget-a", "0", "--budget-b", "1", "--fit-min-s", "7", "--fit-max-s", "9", "--splits", "first"]
+    assert main([*plan, *limits, "--store", str(tmp_path / "limits")]) == 0
+    capsys.readouterr()
+    limited = RunStore.open(tmp_path / "limits").batch().items
+    assert {item.budget.fit_s for item in limited} == {7.0 * 4}, "the least budget, times four for a system"
+    assert len({item.task.name for item in limited}) == len(limited), "the first split of each task"
+    refused_alone = (["--splits", "first"], ["--budget-a", "0"], ["--budget-b", "0.5"])
+    for own in (*refused_alone, ["--fit-min-s", "0"], ["--fit-max-s", "60"]):
         assert main([*arena, *own, "--store", str(tmp_path / "refused"), "--uncertified", "a smoke run"]) == 2
         said = capsys.readouterr().err
         assert own[0] in said and "takes its budgets from the arena" in said

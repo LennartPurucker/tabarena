@@ -161,8 +161,16 @@ def test_a_method_made_from_another_states_where_it_comes_from(tmp_path, capsys)
     # a method named twice is frozen once
     assert main(["freeze", "LaterToy", "LaterToy", "--code-change", "--note", "the pin", *there]) == 0
     assert [v.version for v in read_history("LaterToy", tmp_path)] == ["1", "2"]
-    with pytest.raises(SystemExit):  # one method named twice is still one method made from another
+    with pytest.raises(SystemExit):  # two methods are not made from one
         main(["freeze", "LaterToy", "LaterToy", "SampledToy", "--derived-from", "VersionedToy", *there])
+    with pytest.raises(SystemExit):  # a name that builds no method ends the command, and nothing is written
+        main(["freeze", "LaterToy", "NoSuchToy", "--code-change", "--note", "the pin", *there])
+    assert "NoSuchToy builds no method" in capsys.readouterr().err
+    assert [v.version for v in read_history("LaterToy", tmp_path)] == ["1", "2"]
+    # one method named twice is one method: it may state its origin and name its version
+    register_method(MethodEntry(name="TwiceToy", cls=LaterToy, configs=({"folds": 3},)), replace=True)
+    assert main(["freeze", "TwiceToy", "TwiceToy", "--derived-from", "SampledToy", "--version", "a", *there]) == 0
+    assert [v.version for v in read_history("TwiceToy", tmp_path)] == ["a"]
     with pytest.raises(SystemExit):  # a check freezes nothing, so it takes no option of a freeze
         main(["check", "LaterToy", "--derived-from", "SampledToy", *there])
 

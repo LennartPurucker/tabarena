@@ -49,6 +49,13 @@ CERTIFY_TIERS = ("fast", "large", "contamination")
 """The tiers ``tabflow certify --tier`` offers: those of :data:`tabarena.certify.certificate.TIERS`."""
 
 
+def _arena_studies() -> tuple[str, ...]:
+    """The names of the studies the arenas of :data:`ARENAS` plan with a change of their own."""
+    from tabarena.contexts.tabarena_v0pt2 import STUDY_PLANS
+
+    return tuple(STUDY_PLANS)
+
+
 def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
     """The plan of an arena: its budget policy, config count and subset, and a certificate per method."""
     from tabarena.contexts.tabarena_v0pt2 import STUDY_PLANS, CertificateError, TabArenaV0pt2Context
@@ -70,40 +77,42 @@ def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
         return None
 
 
-def _plan(args: argparse.Namespace) -> int:
-    from tabarena.run import BudgetPolicy, plan
-
+def _plan_refusal(args: argparse.Namespace) -> str | None:
+    """Why the options of a plan do not go together: an option one of the two kinds of plan would not read."""
     if args.arena is not None:
         numbers = ("budget_a", "budget_b", "fit_min_s", "fit_max_s")
         own = {"--splits first": args.splits != "all"}
         own |= {f"--{name.replace('_', '-')}": getattr(args, name) is not None for name in numbers}
-        if any(own.values()):
-            named = ", ".join(flag for flag, given in own.items() if given)
-            print(
-                f"{named}: a plan with --arena takes its budgets from the arena and its splits from --subset "
-                "(pilot is the first split of every task).",
-                file=sys.stderr,
-            )
-            return 2
+        if not any(own.values()):
+            return None
+        named = ", ".join(flag for flag, given in own.items() if given)
+        return (
+            f"{named}: a plan with --arena takes its budgets from the arena and its splits from --subset "
+            "(pilot is the first split of every task)."
+        )
+    reasons = {
+        "a plan without --arena needs --budget-a and --budget-b.": args.budget_a is None or args.budget_b is None,
+        "--uncertified is the reason to plan a method of an arena without its certificate: a plan without "
+        "--arena asks for none.": args.uncertified is not None,
+        "--subset names a subset of an arena: a plan without --arena takes --dataset and --splits.": args.subset
+        is not None,
+        f"{args.study} is a study of an arena, which brings its change, its tasks and its budget: plan it with "
+        "--arena. A plan without --arena would only carry the name.": args.study in _arena_studies(),
+    }
+    return next((reason for reason, given in reasons.items() if given), None)
+
+
+def _plan(args: argparse.Namespace) -> int:
+    from tabarena.run import BudgetPolicy, plan
+
+    refusal = _plan_refusal(args)
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        return 2
+    if args.arena is not None:
         batch = _arena_plan(args)
         if batch is None:
             return 2
-    elif args.budget_a is None or args.budget_b is None:
-        print("a plan without --arena needs --budget-a and --budget-b.", file=sys.stderr)
-        return 2
-    elif args.uncertified:
-        print(
-            "--uncertified is the reason to plan a method of an arena without its certificate: a plan without "
-            "--arena asks for none.",
-            file=sys.stderr,
-        )
-        return 2
-    elif args.subset:
-        print(
-            "--subset names a subset of an arena: a plan without --arena takes --dataset and --splits.",
-            file=sys.stderr,
-        )
-        return 2
     else:
         limits = {"fit_min_s": args.fit_min_s, "fit_max_s": args.fit_max_s}
         policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, **{k: v for k, v in limits.items() if v is not None})

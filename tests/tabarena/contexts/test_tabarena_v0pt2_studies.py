@@ -151,9 +151,15 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
         assert scored_other_rows(store, [*(f"M{n}" for n in range(7)), *late]) == [
             f"x r0_f1: {', '.join(late)} scored other test rows than M0, M1, M2, M3, M4 and 2 more."
         ], "every method that differs is named, however many"
+        held |= {name: pd.DataFrame([key | {HASH: h} for h in ("a", "b")]) for name in late}
+        assert scored_other_rows(store, ["M0", *late]) == [
+            f"x r0_f1: {', '.join(late)}, each in records of its own, scored other test rows."
+        ], "every method with two samples is named, however many"
         assert scored_other_rows(store, ["M0", "M1", "Apart"]) == [
             "x r0_f1: Apart scored other test rows than M0, M1; Apart, in records of its own, scored other test rows."
         ], "two samples in one upload are named also when neither is the common one"
+    assert evaluation.first_apart(["s1.", "s2."]) == "s1.\n  s2."
+    assert evaluation.first_apart([f"s{n}." for n in range(12)]).endswith("s9.\n  and 2 more splits")
 
     # an upload packed before the records table had the column states the hash in its records
     tables = store._tables
