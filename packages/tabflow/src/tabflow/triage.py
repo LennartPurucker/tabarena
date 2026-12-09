@@ -195,7 +195,8 @@ def rerun_batch(
 
     Raises:
         ValueError: ``replanned`` is a plan of another release, of another environment or of other code than
-            this one, lacks an item to rerun, or states one under another study than the run.
+            this one, lacks an item to rerun, or states one under another study or another sample of the test
+            side than the run.
     """
     batch = batch or store.batch()
     if replanned is not None and replanned.release != batch.release:

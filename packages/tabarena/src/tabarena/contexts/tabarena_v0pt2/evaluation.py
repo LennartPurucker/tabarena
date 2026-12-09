@@ -553,7 +553,8 @@ def scored_other_rows(
             are held against those of the study.
 
     Returns:
-        One sentence per split with more than one hash; empty when the records agree.
+        One sentence per split with more than one hash, which names the records that differ from the most
+        common hash of the split; empty when the records agree.
     """
     held: dict[tuple, dict[str, set[str]]] = {}
     for side, where in ((store, ""), (board, " on the board")):
@@ -568,10 +569,19 @@ def scored_other_rows(
     out = []
     for (dataset, _, repeat, fold), by_hash in sorted(held.items()):
         if len(by_hash) > 1:
-            names = sorted(set().union(*by_hash.values()))
-            who = " and ".join(names) if len(names) > 1 else f"{names[0]}, in records of its own,"
-            out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {who} scored other test rows.")
+            most, *rest = sorted(by_hash.values(), key=lambda names: (-len(names), sorted(names)))
+            others = sorted(set().union(*rest) - most)
+            who = f"{_named(others)} scored other test rows than {_named(sorted(most))}"
+            if not others:  # one upload with records of two samples
+                who = f"{_named(sorted(most))}, in records of its own, scored other test rows"
+            out.append(f"{dataset} r{int(repeat)}_f{int(fold)}: {who}.")
     return out
+
+
+def _named(names: Sequence[str], limit: int = 5) -> str:
+    """Some names as a part of a sentence: the first ``limit`` of them and how many more there are."""
+    more = f" and {len(names) - limit:,} more" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + more
 
 
 def evaluate(

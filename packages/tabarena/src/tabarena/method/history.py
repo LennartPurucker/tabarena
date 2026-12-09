@@ -382,6 +382,10 @@ def stale(name: str, folder: str | Path | None = None) -> str | None:
     return None
 
 
+class FreezeRefusedError(ValueError):
+    """:func:`freeze` writes nothing: what it was asked for is no next entry of the history."""
+
+
 def freeze(
     name: str,
     *,
@@ -405,7 +409,8 @@ def freeze(
         today: The date of the entry; today's when ``None``.
         folder: The folder of the histories.
         code_change: Freeze a version although the last entry holds these settings: the code of the method
-            changed what it computes (its wrapper, the pin of its package), which no setting shows.
+            changed what it computes (its wrapper, the pin of its package), which no setting shows. With
+            ``before_release`` the one entry is written again with the note and no version is added.
         derived_from: The method this one was made from, for the first entry of a new method: the history
             then states that method and the version it has now (:func:`lineage`).
         before_release: Write the settings as they are into the one entry of the history, which keeps its
@@ -416,32 +421,33 @@ def freeze(
         these settings already and no code changed.
 
     Raises:
-        ValueError: The history has a version of that name, the name cannot name a version, a code change
-            comes without a note of what changed, ``derived_from`` comes with a history that has an entry,
-            names the method itself or names a method without a history, or ``before_release`` comes with a
-            history of several versions, with ``version`` or with ``code_change``.
+        FreezeRefusedError: The history has a version of that name, the name cannot name a version, a code
+            change comes without a note of what changed, ``derived_from`` comes with a history that has an
+            entry, names the method itself or names a method without a history, or ``before_release`` comes
+            with ``version`` or with a change to a history of several versions.
     """
     versions, now = read_history(name, folder), frozen(name)
     if code_change and not note:
-        raise ValueError("A version for a change in the code needs a note of what changed.")
+        raise FreezeRefusedError("A version for a change in the code needs a note of what changed.")
     file = history_file(name, folder)
     origin = json.loads(file.read_text()).get("derived_from") if file.exists() else None
     if derived_from is not None:
         parent = registry_name(derived_from)
         if versions:
-            raise ValueError(f"{name} has a history: where a method comes from is stated with its first version.")
+            raise FreezeRefusedError(
+                f"{name} has a history: where a method comes from is stated with its first version."
+            )
         if parent == registry_name(name) or not current_version(parent, folder):
-            raise ValueError(f"{name} cannot be made from {derived_from}: name another method that has a history.")
+            raise FreezeRefusedError(
+                f"{name} cannot be made from {derived_from}: name another method that has a history."
+            )
         origin = {"method": parent, "version": current_version(parent, folder)}
-    if before_release and (version is not None or code_change):
-        raise ValueError(
-            f"{name}: the entry that is written again before the first release keeps its version, and a change "
-            "in the code is a note of that entry (--note)."
-        )
+    if before_release and version is not None:
+        raise FreezeRefusedError(f"{name}: the entry that is written again before the first release keeps its version.")
     if versions and versions[-1].frozen == now and not code_change:
         return None
     if before_release and len(versions) > 1:
-        raise ValueError(
+        raise FreezeRefusedError(
             f"{name}: only the one entry of a history is written again before the first release. The history "
             f"has {len(versions)} versions, so its next change is a new version."
         )
@@ -451,9 +457,9 @@ def freeze(
     if version is None:
         version = next(str(n) for n in range(len(versions) + 1, 2 * len(versions) + 2) if str(n) not in taken)
     if version in taken:
-        raise ValueError(f"The history of {name} has a version {version!r} already.")
+        raise FreezeRefusedError(f"The history of {name} has a version {version!r} already.")
     if not VERSION_NAME.fullmatch(version):
-        raise ValueError(f"{version!r} cannot name a version: letters, digits, dots, hyphens and underscores.")
+        raise FreezeRefusedError(f"{version!r} cannot name a version: letters, digits, dots, hyphens and underscores.")
     new = Version(version, today or time.strftime("%Y-%m-%d"), note, fingerprint(now), now, environment())
     file.parent.mkdir(parents=True, exist_ok=True)
     content = {"method": registry_name(name), "versions": [dataclasses.asdict(v) for v in (*versions, new)]}
@@ -489,7 +495,7 @@ def _freeze_or_exit(top: argparse.ArgumentParser, name: str, **options: Any) -> 
     """:func:`freeze` for the command: a refusal ends it with the reason and without a traceback."""
     try:
         return freeze(name, **options)
-    except ValueError as refused:
+    except FreezeRefusedError as refused:
         top.error(str(refused))
 
 
@@ -505,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         "--code-change",
         action="store_true",
         help="freeze: a version of the named methods although their settings are the same, for a change in their "
-        "code; needs --note",
+        "code; needs --note. With --before-release the note is written into the one entry",
     )
     top.add_argument(
         "--derived-from",
