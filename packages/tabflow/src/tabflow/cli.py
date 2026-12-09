@@ -49,6 +49,13 @@ CERTIFY_TIERS = ("fast", "large", "contamination")
 """The tiers ``tabflow certify --tier`` offers: those of :data:`tabarena.certify.certificate.TIERS`."""
 
 
+def _text(value: str) -> str:
+    """The value of an option that takes a text: an empty one states nothing and is refused where it is parsed."""
+    if not value.strip():
+        raise argparse.ArgumentTypeError("takes a text, and an empty one states nothing")
+    return value
+
+
 def _arena_studies() -> tuple[str, ...]:
     """The names of the studies the arenas of :data:`ARENAS` plan with a change of their own."""
     from tabarena.contexts.tabarena_v0pt2 import STUDY_PLANS
@@ -78,7 +85,7 @@ def _arena_plan(args: argparse.Namespace) -> WorkBatch | None:
 
 
 def _plan_refusal(args: argparse.Namespace) -> str | None:
-    """Why the options of a plan do not go together: an option one of the two kinds of plan would not read."""
+    """Why the options of a plan do not go together: one its kind of plan would not read, or one it lacks."""
     if args.arena is not None:
         numbers = ("budget_a", "budget_b", "fit_min_s", "fit_max_s")
         own = {"--splits first": args.splits != "all"}
@@ -90,14 +97,14 @@ def _plan_refusal(args: argparse.Namespace) -> str | None:
             f"{named}: a plan with --arena takes its budgets from the arena and its splits from --subset "
             "(pilot is the first split of every task)."
         )
-    reasons = {
-        "a plan without --arena needs --budget-a and --budget-b.": args.budget_a is None or args.budget_b is None,
+    reasons = {  # what only an arena reads comes first: the arena is then what the command lacks, not a budget
         "--uncertified is the reason to plan a method of an arena without its certificate: a plan without "
         "--arena asks for none.": args.uncertified is not None,
         "--subset names a subset of an arena: a plan without --arena takes --dataset and --splits.": args.subset
         is not None,
         f"{args.study} is a study of an arena, which brings its change, its tasks and its budget: plan it with "
         "--arena. A plan without --arena would only carry the name.": args.study in _arena_studies(),
+        "a plan without --arena needs --budget-a and --budget-b.": args.budget_a is None or args.budget_b is None,
     }
     return next((reason for reason, given in reasons.items() if given), None)
 
@@ -115,19 +122,23 @@ def _plan(args: argparse.Namespace) -> int:
             return 2
     else:
         limits = {"fit_min_s": args.fit_min_s, "fit_max_s": args.fit_max_s}
-        policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, **{k: v for k, v in limits.items() if v is not None})
+        limits = {name: value for name, value in limits.items() if value is not None}
         first = lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]]
-        batch = plan(
-            args.release,
-            args.method,
-            policy=policy,
-            configs=args.configs,
-            datasets=args.dataset or None,
-            splits=None if args.splits == "all" else first,
-            seed_replicates=args.seed_replicate or (0,),
-            study_name=args.study,
-            on_demand_above_s=args.on_demand_above_s,
-        )
+        try:
+            batch = plan(
+                args.release,
+                args.method,
+                policy=BudgetPolicy(a=args.budget_a, b=args.budget_b, **limits),
+                configs=args.configs,
+                datasets=args.dataset or None,
+                splits=None if args.splits == "all" else first,
+                seed_replicates=args.seed_replicate or (0,),
+                study_name=args.study,
+                on_demand_above_s=args.on_demand_above_s,
+            )
+        except ValueError as error:  # fit limits that cross, a seed replicate without a study, a name no study has
+            print(error, file=sys.stderr)
+            return 2
     RunStore.open(args.store).save_batch(batch)
     print(f"{len(batch.items):,} items planned into {args.store} (lock {batch.lock_hash}, code {batch.code_sha}).")
     for method, reason in batch.uncertified.items():
@@ -739,7 +750,9 @@ def parser() -> argparse.ArgumentParser:
         "--arena", choices=ARENAS, help="plan as this arena does: its budgets, config count and certificate gate"
     )
     sub.add_argument(
-        "--subset", help="with --arena: a subset of the arena; when absent, the subset of a named study, else full"
+        "--subset",
+        type=_text,
+        help="with --arena: a subset of the arena; when absent, the subset of a named study, else full",
     )
     sub.add_argument(
         "--seed-replicate",
@@ -752,10 +765,14 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help="the name of a study; a plan with a seed replicate other than 0 needs one. With --arena, a study the "
         "arena names (temporal-forward-windows, temporal-gap, temporal-entities-together, smoke) is planned with "
-        "its change, on the tasks it runs on. smoke is the end-to-end check: the first split of every task, the "
+        "its change, on the tasks it runs on; without --arena such a name is refused. smoke is the end-to-end check: the first split of every task, the "
         "default config, a small sample of the train rows and of the test rows, 30 minutes per fit",
     )
-    sub.add_argument("--uncertified", help="with --arena: the reason to plan methods without a certificate that holds")
+    sub.add_argument(
+        "--uncertified",
+        type=_text,
+        help="with --arena: the reason to plan methods without a certificate that holds",
+    )
     sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")
     sub.add_argument("--budget-b", type=float)
     sub.add_argument("--fit-min-s", type=float, help="without --arena: the least fit budget; an hour when absent")

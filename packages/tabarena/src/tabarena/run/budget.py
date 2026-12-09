@@ -64,6 +64,13 @@ class BudgetPolicy:
     """A task with more cells is planned for the ``large`` machine tier; ``None`` plans every task for the
     default one."""
 
+    def __post_init__(self) -> None:
+        if not 0 <= self.fit_min_s <= self.fit_max_s:
+            raise ValueError(
+                f"The fit limits of a budget policy are 0 <= fit_min_s <= fit_max_s, not {self.fit_min_s:g} and "
+                f"{self.fit_max_s:g}."
+            )
+
     @staticmethod
     def cells(spec: TaskSpec) -> int:
         """The size of a task: the train rows of its largest outer split, after the row budget, times the features."""

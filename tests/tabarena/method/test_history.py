@@ -165,7 +165,10 @@ def test_a_method_made_from_another_states_where_it_comes_from(tmp_path, capsys)
         main(["freeze", "LaterToy", "LaterToy", "SampledToy", "--derived-from", "VersionedToy", *there])
     with pytest.raises(SystemExit):  # a name that builds no method ends the command, and nothing is written
         main(["freeze", "LaterToy", "NoSuchToy", "--code-change", "--note", "the pin", *there])
-    assert "NoSuchToy builds no method" in capsys.readouterr().err
+    assert "NoSuchToy builds no method: freeze takes" in capsys.readouterr().err
+    with pytest.raises(SystemExit):  # check does not send a name without a method to freeze
+        main(["check", "NoSuchToy", *there])
+    assert "NoSuchToy builds no method: check takes" in capsys.readouterr().err
     assert [v.version for v in read_history("LaterToy", tmp_path)] == ["1", "2"]
     # one method named twice is one method: it may state its origin and name its version
     register_method(MethodEntry(name="TwiceToy", cls=LaterToy, configs=({"folds": 3},)), replace=True)
