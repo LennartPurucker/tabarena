@@ -132,9 +132,10 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
     with monkeypatch.context() as patch:  # the sentence names the records that differ, and how many agree
         key = {"dataset": "x", "fit_key": "k", "repeat": 0, "fold": 1}
         hashes = {f"M{n}": ["a"] for n in range(7)} | {"Odd": ["b"], "Own": ["a", "b"], "Two": ["a", "b"]}
+        hashes |= {"Apart": ["b", "c"]}
         held = {m: pd.DataFrame([key | {HASH: h} for h in found]) for m, found in hashes.items()}
         patch.setattr(evaluation, "_test_label_hashes", lambda _, method: held[method])
-        assert scored_other_rows(store, [*sorted(held)[:7], "Odd"]) == [
+        assert scored_other_rows(store, [*(f"M{n}" for n in range(7)), "Odd"]) == [
             "x r0_f1: Odd scored other test rows than M0, M1, M2, M3, M4 and 2 more."
         ]
         assert scored_other_rows(store, ["Own"]) == ["x r0_f1: Own, in records of its own, scored other test rows."]
@@ -145,6 +146,9 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
             "x r0_f1: Odd scored other test rows than M0, Own, Two; Own, Two, in records of its own, scored other "
             "test rows."
         ]
+        assert scored_other_rows(store, ["M0", "M1", "Apart"]) == [
+            "x r0_f1: Apart scored other test rows than M0, M1; Apart, in records of its own, scored other test rows."
+        ], "two samples in one upload are named also when neither is the common one"
 
     # an upload packed before the records table had the column states the hash in its records
     tables = store._tables

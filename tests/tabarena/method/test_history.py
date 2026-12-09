@@ -158,6 +158,9 @@ def test_a_method_made_from_another_states_where_it_comes_from(tmp_path, capsys)
         main(["freeze", "LaterToy", "SampledToy", "--before-release", "--code-change", "--note", "both", *there])
     assert "The history has 2 versions" in capsys.readouterr().err
     assert history_file("LaterToy", tmp_path).read_text() == kept
+    # a method named twice is frozen once
+    assert main(["freeze", "LaterToy", "LaterToy", "--code-change", "--note", "the pin", *there]) == 0
+    assert [v.version for v in read_history("LaterToy", tmp_path)] == ["1", "2"]
     with pytest.raises(SystemExit):  # a check freezes nothing, so it takes no option of a freeze
         main(["check", "LaterToy", "--derived-from", "SampledToy", *there])
 

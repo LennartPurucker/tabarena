@@ -570,7 +570,8 @@ def scored_other_rows(
     for (dataset, _, repeat, fold), by_hash in sorted(held.items()):
         if len(by_hash) > 1:
             most, *rest = sorted(by_hash.values(), key=lambda names: (-len(names), sorted(names)))
-            others, twice = sorted(set().union(*rest) - most), sorted(set().union(*rest) & most)
+            others = sorted(set().union(*rest) - most)
+            twice = sorted(name for name in most.union(*rest) if sum(name in names for names in by_hash.values()) > 1)
             said = []
             if others:
                 said.append(f"{_named(others)} scored other test rows than {_named(sorted(most))}")

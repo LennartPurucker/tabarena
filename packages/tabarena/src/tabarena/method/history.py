@@ -531,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     top.add_argument("--folder", help="the folder of the histories; the one of TabArena's registries when absent")
     args = top.parse_args(argv)
-    names = args.methods or registry_methods()
+    names = list(dict.fromkeys(args.methods)) or registry_methods()
     if args.command == "check":
         given = {"--version": args.version, "--note": args.note, "--code-change": args.code_change}
         given |= {"--derived-from": args.derived_from, "--before-release": args.before_release}
