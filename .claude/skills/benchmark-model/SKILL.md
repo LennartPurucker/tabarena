@@ -472,7 +472,7 @@ their cells imputed. Every one of those failures had a fix:
 | Failure | Fix |
 |---|---|
 | killed at the time limit on the large tasks | the model stops early enough inside its budget, or it subsamples with the benchmark's sampler (`StratifiedSubsample` as the method's `sampler`; a smoke run subsamples every task) |
-| out of GPU or host memory | less memory per fit (folds in sequence, a smaller batch or context) or the sampler above. A really large task runs on the larger card for every method: the plan puts the tasks above its size bound on the large machine tier before the run (`BudgetPolicy.large_above_cells`, R-FAIL-7), never around the items that failed, and `tabflow launch --machine large --accelerator RTXPRO6000` starts the workers for them |
+| out of GPU or host memory | less memory per fit (folds in sequence, a smaller batch or context) or the sampler above. A really large task runs on the larger card for every method: the plan puts the tasks above its size bound on the large machine tier before the run (`BudgetPolicy.large_above_cells`, R-FAIL-7), never around the items that failed, and `tabflow launch --machine large --gpus 1 --accelerator RTXPRO6000` starts the workers for them |
 | a crash outside the method (Ray, the node, a network read) | `tabflow rerun --store <run> --cause exception --reason ... --by ...`, then workers for it |
 | an output that cannot be scored (an overflow after the inverse of a target transform) | a general rule in the pipeline, then a rerun; never a special case for one dataset. The overflow became R-SCORE-8: value predictions are held to a range around the train targets on every task whose target ships transformed |
 

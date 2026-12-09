@@ -321,13 +321,14 @@ def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainDa
     are still missing.
     """
     X, X_test, info, written = train.X, test.X, train.info, []
-    rows, made_by = rows_hash(train.X.index), {}
+    rows, made_by, by_dataset = rows_hash(train.X.index), {}, steps.dataset_cached(info)
     for name, step in steps.steps:
         columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
         if not columns:
             continue
         upstream = [ref_of(steps[u]) for u in sorted({made_by[c] for c in columns if c in made_by})]
-        paths = cache.paths(step, columns, upstream=upstream, rows_hash=rows) if step.cached else {}
+        entry = step.cached and (step.scope == "split" or name in by_dataset)
+        paths = cache.paths(step, columns, upstream=upstream, rows_hash=rows) if entry else {}
         held = bool(paths) and all((cache.local / path).exists() for path in paths.values())
         hit = cache.lookup(step, columns, upstream=upstream, rows_hash=rows) if held else None
         before = set(X.columns)
@@ -355,25 +356,25 @@ def build_split_entries(steps: FeatureSteps, cache: FeatureCache, train: TrainDa
 def build_dataset_entries(steps: FeatureSteps, cache: FeatureCache, X: pd.DataFrame, info: TaskInfo) -> list[str]:
     """Compute the value and row steps of ``steps`` on every row of a dataset and store their entries.
 
-    Only a step whose columns no earlier step writes has such an entry. Returns the paths written.
+    Only a step that is the first to read every one of its columns has such an entry
+    (:meth:`FeatureSteps.dataset_cached`). Returns the paths written.
     """
-    written, taken = [], set()
-    for _name, step in steps.steps:
-        columns = [c for c in step.consumes(info) if c in X.columns] if step.scope != "fold" else []
-        if step.cached and step.scope in ("value", "row") and columns and not (set(columns) & taken):
-            paths = cache.paths(step, columns, upstream=[], rows_hash="")
-            for key, path in paths.items():
-                if (cache.local / path).exists():
-                    continue
-                part = X[columns] if key is None else X[[key]].dropna().drop_duplicates()
-                start = time.perf_counter()
-                out = step.transform(part, step.fit(part, info))
-                per_item = (time.perf_counter() - start) / max(len(part), 1)
-                if key is not None:
-                    out.index = pd.Index(part[key].astype(str).to_numpy(), dtype="object")
-                cache.store(step, {key: out}, {"per_item": per_item}, paths={key: path})
-                written.append(path)
-        taken |= set(columns)
+    written = []
+    for name in sorted(steps.dataset_cached(info), key=[n for n, _ in steps.steps].index):
+        step = steps[name]
+        columns = [c for c in step.consumes(info) if c in X.columns]
+        paths = cache.paths(step, columns, upstream=[], rows_hash="")
+        for key, path in paths.items():
+            if (cache.local / path).exists():
+                continue
+            part = X[columns] if key is None else X[[key]].dropna().drop_duplicates()
+            start = time.perf_counter()
+            out = step.transform(part, step.fit(part, info))
+            per_item = (time.perf_counter() - start) / max(len(part), 1)
+            if key is not None:
+                out.index = pd.Index(part[key].astype(str).to_numpy(), dtype="object")
+            cache.store(step, {key: out}, {"per_item": per_item}, paths={key: path})
+            written.append(path)
     return written
 
 

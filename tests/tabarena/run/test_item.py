@@ -429,6 +429,87 @@ def test_a_launch_looks_for_a_value_step_only_where_it_has_an_entry(tmp_path):
     assert record.timing.feature_cache == {"first": "hit", "second": "miss", "slow": "hit"}
 
 
+@element("test_take_c", version=1)
+@dataclass(frozen=True)
+class _TakeC(FeatureStep):
+    """A step that replaces column ``c`` by a column of another name."""
+
+    scope: ClassVar = "value"
+
+    def consumes(self, info):
+        return ["c"]
+
+    def transform(self, X, state=None):
+        return X.rename(columns={"c": "c_taken"})
+
+
+@element("test_value_two", version=1)
+@dataclass(frozen=True)
+class _ValueTwo(FeatureStep):
+    """A cached step per value of the columns ``c`` and ``a``."""
+
+    scope: ClassVar = "value"
+    cached: ClassVar = True
+
+    def consumes(self, info):
+        return ["c", "a"]
+
+    def transform(self, X, state=None):
+        return X + 1
+
+
+@element("test_split_c", version=1)
+@dataclass(frozen=True)
+class _SplitC(FeatureStep):
+    """A cached step on column ``c`` that is fitted per split."""
+
+    scope: ClassVar = "split"
+    cached: ClassVar = True
+
+    def consumes(self, info):
+        return ["c"]
+
+    def transform(self, X, state=None):
+        return X * 2
+
+
+@pytest.mark.parametrize(
+    ("steps", "use"),
+    [
+        # one of the two columns of the value step is taken away before it: no entry is built, asked for or read
+        ((("take", _TakeC()), ("two", _ValueTwo())), {"take": "off", "two": "miss"}),
+        # every column of the split step is taken away before it: it never runs, and no launch waits for its entry
+        ((("take", _TakeC()), ("split", _SplitC())), {"take": "off"}),
+    ],
+)
+def test_the_launch_the_builder_and_the_run_agree_on_a_step_behind_another(tmp_path, steps, use):
+    features = FeatureSteps(steps)
+    _value_toy("BehindToy", features)
+    task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
+    assert features.dataset_cached(task.info) == set()
+    batch = WorkBatch(items=(toy_item(task, method="BehindToy"),), release="none", lock_hash="", code_sha="")
+    assert features_lacking(batch, mirror) == []
+    assert build_features(batch, mirror) == []
+    record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
+    assert record.status == "ok", record.failure
+    assert record.timing.feature_cache == use
+
+
+def test_a_step_reads_first_what_no_step_before_it_reads(tmp_path):
+    task = toy_task(tmp_path, n=120)
+    steps = FeatureSteps((("two", _ValueTwo()), ("split", _SplitC()), ("slow", _SlowDouble()), ("up", _ValueUpper())))
+    assert steps.first_reads(task.info) == {
+        "two": (["c", "a"], ["c", "a"]),
+        "split": (["c"], []),
+        "slow": (["a"], []),
+        "up": (["c"], []),
+    }
+    assert steps.dataset_cached(task.info) == {"two"}
+    alone = FeatureSteps((("slow", _SlowDouble()), ("up", _ValueUpper()), ("two", _ValueTwo())))
+    assert alone.dataset_cached(task.info) == {"up"}, "a split step is no step with an entry of the dataset"
+    assert alone.first_reads(task.info)["two"] == (["c", "a"], [])
+
+
 def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path, monkeypatch):
     register_method(MethodEntry(name="CachedToy", cls=_CachedToy, configs=({}, {})), replace=True)
     task = toy_task(tmp_path, n=600)

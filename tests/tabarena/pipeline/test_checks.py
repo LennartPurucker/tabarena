@@ -138,6 +138,9 @@ def test_the_suite_names_many_units_apart():
     rows = _units([2] * 60_000)
     again = _relabelled(rows)
     assert again.sampling_unit.nunique() == 60_000 and not again.sampling_unit.isin(rows.sampling_unit).any()
+    # 300,000 units: a hash into a billion names gives two of them one name in every process, for all that matters
+    many = _relabelled(_units([1] * 300_000))
+    assert many.sampling_unit.nunique() == 300_000
     named = _units([3, 3, 4], names=[1.0, np.nan, 2.0])  # rows without a name stay one unit of their own
     assert _relabelled(named).sampling_unit.value_counts().sort_index().tolist() == [4, 3, 3]
     check_row_sampler(StratifiedSubsample(max_rows=10_000), [(rows, None)])

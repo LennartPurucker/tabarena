@@ -105,6 +105,33 @@ class FeatureSteps:
         """The steps a method fits on the fit side of each inner fold."""
         return tuple(step for _, step in self.steps if step.scope == "fold")
 
+    def first_reads(self, info: TaskInfo) -> dict[str, tuple[list[str], list[str]]]:
+        """Per value, row and split step with columns on a task: its columns, and those no earlier step reads.
+
+        Both are read from what the task declares, so they are known before a step runs. A step replaces the
+        columns it reads: what a later step finds of them shows only when the steps run.
+        """
+        reads, taken = {}, set()
+        for name, step in self.steps:
+            columns = step.consumes(info) if step.scope != "fold" else []
+            if columns:
+                reads[name] = (columns, [c for c in columns if c not in taken])
+            taken |= set(columns)
+        return reads
+
+    def dataset_cached(self, info: TaskInfo) -> set[str]:
+        """The cached value and row steps that are the first to read every one of their columns on a task.
+
+        Only these have a cache entry of the dataset, since such an entry is computed from the columns as the
+        task ships them. The run, the builder of the entries and the check of a launch all decide by this, so a
+        step behind another one on a column of its own is computed where it stands and has no entry to lack.
+        """
+        return {
+            name
+            for name, (columns, fresh) in self.first_reads(info).items()
+            if self[name].cached and self[name].scope in ("value", "row") and len(fresh) == len(columns)
+        }
+
     def fit(self, train: TrainData, *, cache: FeatureCache | None = None) -> FittedSteps:
         """Fit every value, row and split step on the train rows, in order."""
         return self.fit_transform(train, cache=cache)[0]
@@ -115,6 +142,7 @@ class FeatureSteps:
         fitted = FittedSteps(n_features_in=X.shape[1])
         rows = rows_hash(X.index)
         made_by: dict[str, str] = {}  # column name to the step that wrote it
+        by_dataset = self.dataset_cached(info) if cache is not None else set()
         for name, step in self.steps:
             if step.scope == "fold":
                 continue
@@ -124,7 +152,7 @@ class FeatureSteps:
             upstream = sorted({made_by[c] for c in columns if c in made_by})
             start = time.perf_counter()
             hit = None
-            if cache is not None and step.cached:
+            if cache is not None and step.cached and (step.scope == "split" or name in by_dataset):
                 hit = cache.lookup(step, columns, upstream=[ref_of(self[u]) for u in upstream], rows_hash=rows)
             if hit is None:
                 one = _FittedStep(name, step, columns, state=step.fit(_view(step, X[columns], train), info))
