@@ -237,9 +237,9 @@ class FeatureCache:
     def split_built(self, step: FeatureStep, *, context: str) -> bool:
         """Whether the local folder holds something of a split step for the bound split.
 
-        That is an entry under any parameters and any steps before it, or the note of the pipeline ``context``
-        that the step had no column left there (:meth:`note_unused`). It reads names only, so an entry or a
-        note for other rows than a run asks for counts as well.
+        That is an entry under any parameters and any steps before it, or the note of ``context`` that the
+        step had no column left there (:meth:`note_unused`). It reads names only, so an entry for other rows
+        than a run asks for counts as well. A note is of its rows by its context.
         """
         found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern))
         return any(p.suffix == ".parquet" or p.name.endswith(f"-{context}{UNUSED}") for p in found)
@@ -254,8 +254,9 @@ class FeatureCache:
         Args:
             step: The step.
             rows_hash: The hash of the train rows.
-            context: Names the sampler and the feature steps that left no column. Under other ones the step
-                can have columns on the same split, so the note counts for these only.
+            context: Names the sampler, the feature steps and the data seed that left no column. They fix
+                the rows of the split and what is left of them; under other ones the step can have columns
+                there, so the note counts for these only.
 
         Returns:
             The relative path of the note, or ``None`` when it is there already.
@@ -364,7 +365,7 @@ def build_split_entries(
     A step whose entry the local folder holds is read and not computed, so building again costs the steps that
     are still missing. A cached split step that finds none of its columns, since the steps before it took them
     away on these rows, gets a note instead of an entry (:meth:`FeatureCache.note_unused`) when ``context``
-    names the sampler and the steps. A step that names columns the rows never had gets none.
+    names the sampler, the steps and the data seed. A step that names columns the rows never had gets none.
     """
     X, X_test, info, written = train.X, test.X, train.info, []
     rows, made_by, by_dataset = rows_hash(train.X.index), {}, steps.dataset_cached(info)

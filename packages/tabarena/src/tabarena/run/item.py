@@ -257,7 +257,7 @@ def features_lacking(
     What the steps before it leave of those columns on a split shows only when they run. Where they leave
     none, the step does not run and has no entry, and the builder of the entries leaves a note in its place
     (:meth:`~tabarena.pipeline.feature_cache.FeatureCache.note_unused`), which counts here for the items with
-    that sampler and those feature steps. A step that names only columns its task does not have gets neither
+    that sampler, those feature steps and that data seed. A step that names only columns its task does not have gets neither
     and is reported for good; the step suite refuses such a step
     (:func:`~tabarena.pipeline.checks.check_feature_step`).
 
@@ -283,11 +283,13 @@ def features_lacking(
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
         if method not in steps_of:
             pipe = build(item.method, item.config, item.study).settings.pipeline
-            steps_of[method] = (pipe.features, _steps_context(pipe))
+            steps_of[method] = (pipe.features, _steps_elements(pipe))
         if item.task.name not in tasks:
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
-        task, (features, context) = tasks[item.task.name], steps_of[method]
+        task, (features, elements) = tasks[item.task.name], steps_of[method]
+        seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
+        context = _steps_context(elements, seeds.data)
         bound = cache.bound(
             dataset=task.name,
             data_fp=task.spec.fingerprints.data,
@@ -303,7 +305,7 @@ def features_lacking(
             ref = ref_of(step)
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
             expected = step.cached and (step.scope == "split" or name in by_dataset)
-            noted = context if step.scope == "split" else ""  # a note is of one sampler and its steps
+            noted = context if step.scope == "split" else ""  # a note is of one sampler, its steps and a seed
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold, noted)
             if not expected or key in looked:
                 continue
@@ -321,11 +323,19 @@ def features_lacking(
     ]
 
 
-def _steps_context(pipe: Pipeline) -> str:
-    """Names the sampler and the feature steps of a pipeline: they decide which columns a step finds on a split."""
+def _steps_elements(pipe: Pipeline) -> str:
+    """The sampler and the feature steps of a pipeline, as one string."""
     refs = pipe.refs()
-    elements = [dataclasses.asdict(refs["sampler"]), dataclasses.asdict(refs["features"])]
-    return hashlib.sha256(json.dumps(elements, sort_keys=True).encode()).hexdigest()[:12]
+    return json.dumps([dataclasses.asdict(refs["sampler"]), dataclasses.asdict(refs["features"])], sort_keys=True)
+
+
+def _steps_context(elements: str, data_seed: int) -> str:
+    """Names the sampler, the feature steps and the data seed of an item.
+
+    On one outer split of a task they fix the rows a fit draws and what the steps leave of their columns, so a
+    note that a step had no column left is of them (:meth:`FeatureCache.note_unused`).
+    """
+    return hashlib.sha256(f"{elements}/{data_seed}".encode()).hexdigest()[:12]
 
 
 def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:
@@ -404,8 +414,7 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
         task = tasks[item.task.name]
         scopes = {step.scope for _, step in pipe.features.steps if step.cached and step.consumes(task.info)}
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
-        refs = pipe.refs()
-        elements = json.dumps([dataclasses.asdict(refs["sampler"]), dataclasses.asdict(refs["features"])])
+        elements = _steps_elements(pipe)
         split_key = (task.name, item.repeat, item.fold, seeds.data, elements)
         if not scopes or split_key in splits_done:
             continue
@@ -434,7 +443,7 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
                 metric=task.info.metric,
             )
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
-            context = _steps_context(pipe)
+            context = _steps_context(elements, seeds.data)
             written += build_split_entries(pipe.features, bound, split.train(rows), split.test(), context=context)
     return written
 

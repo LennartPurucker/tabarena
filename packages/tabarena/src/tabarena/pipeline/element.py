@@ -64,11 +64,16 @@ def from_ref(ref: ElementRef | dict) -> Any:
     cls = _ELEMENTS.get((ref.id, ref.version))
     if cls is None:
         versions = sorted(version for id, version in _ELEMENTS if id == ref.id)
-        has = f"has version {', '.join(map(str, versions))} of it" if versions else "has no element of that id"
+        if not versions:
+            raise ValueError(
+                f"No element {ref.id!r} is registered at any version. An element is registered when its module "
+                "is imported, and a reference written by other code can name one this code does not have."
+            )
         raise ValueError(
-            f"No element {ref.id!r} at version {ref.version} is registered: this code {has}. A reference to "
-            "another version was written by other code, as in a batch planned before the element changed. Run "
-            "it with the code it was planned with, or plan the batch again."
+            f"No element {ref.id!r} at version {ref.version} is registered: this code has version "
+            f"{', '.join(map(str, versions))} of it. A reference to another version was written by other code, "
+            "as in a batch planned before the element changed. Run it with the code it was planned with, or "
+            "plan the batch again."
         )
     return cls(**{name: _rebuild(value) for name, value in ref.params.items()})
 
