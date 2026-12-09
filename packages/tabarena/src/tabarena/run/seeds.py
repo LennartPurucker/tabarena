@@ -1,7 +1,13 @@
 """The seeds of one work item, derived from the root seed of its dataset.
 
-The derivation is frozen: ``tests/tabarena/run/test_seeds.py`` holds a table of its values. Anyone who reads
+The derivation is frozen: ``tests/tabarena/run/test_seeds_budget_work.py`` holds a table of its values. Anyone who reads
 a release can repeat it with numpy alone and gets the same inner folds.
+
+The seeds fix every draw of the run path and are handed to the method. What a method's library computes with
+them is its own. On a GPU, torch trains with kernels that are not deterministic, and the run path does not
+switch on torch's deterministic algorithms: they cost speed, and some operations fail under them. Two runs of
+an item can therefore differ for a network that trains on a GPU. ``certify`` measures this noise of a method
+between identical runs and holds its comparisons against it, and the repeats of the benchmark average it.
 """
 
 from __future__ import annotations

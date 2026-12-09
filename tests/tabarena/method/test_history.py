@@ -161,6 +161,8 @@ def test_a_method_made_from_another_states_where_it_comes_from(tmp_path, capsys)
     # a method named twice is frozen once
     assert main(["freeze", "LaterToy", "LaterToy", "--code-change", "--note", "the pin", *there]) == 0
     assert [v.version for v in read_history("LaterToy", tmp_path)] == ["1", "2"]
+    with pytest.raises(SystemExit):  # one method named twice is still one method made from another
+        main(["freeze", "LaterToy", "LaterToy", "SampledToy", "--derived-from", "VersionedToy", *there])
     with pytest.raises(SystemExit):  # a check freezes nothing, so it takes no option of a freeze
         main(["check", "LaterToy", "--derived-from", "SampledToy", *there])
 
@@ -368,6 +370,16 @@ def test_every_name_a_run_builds_a_method_by_reads_the_one_history_of_that_metho
     # the history froze the method the run builds by that name
     by_name, by_registry = method_entry(name), method_entry(run_name(name))
     assert by_name.cls.__qualname__ == by_registry.cls.__qualname__ and by_name.config(0) == by_registry.config(0)
+
+
+def test_two_names_of_one_method_are_frozen_and_checked_once(tmp_path, capsys):
+    there = ["--folder", str(tmp_path)]
+    assert main(["freeze", "Linear", "LinearModel", *there]) == 0
+    assert main(["freeze", "LinearModel", "Linear", "--code-change", "--note", "the pin", *there]) == 0
+    assert [v.version for v in read_history("Linear", tmp_path)] == ["1", "2"]
+    capsys.readouterr()
+    assert main(["check", "Linear", "LinearModel", *there]) == 0
+    assert "The histories of 1 methods cover their settings." in capsys.readouterr().out
 
 
 def test_a_display_name_a_generator_name_and_a_name_of_no_registry_are_resolved():
