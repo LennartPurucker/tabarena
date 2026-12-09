@@ -267,3 +267,20 @@ def test_the_autogluon_system_runs_as_an_item(tmp_path, problem):
     # better than a constant prediction: 1 - AUC of 0.5, the log loss of three even classes, the labels' deviation
     constant = {"binary": lambda: 0.5, "multiclass": lambda: np.log(3), "regression": task.split(0, 0).train().y.std}
     assert record.scores.test_error < 0.8 * constant[problem]()
+    # the record names the families the predictor trained, so a family whose fit AutoGluon skipped is seen;
+    # the toy task has a categorical column, which the fit of XGBoost has to take
+    reported = record.method_reported
+    assert reported["preset"] == "medium_quality" and reported["n_models"] == sum(reported["models"].values())
+    assert {"LightGBM", "XGBoost", "CatBoost", "WeightedEnsemble"} <= set(reported["models"]), reported
+
+
+def test_the_autogluon_system_reports_the_models_it_trained_by_family():
+    from tabarena.systems.autogluon.system import trained_models
+
+    names = ["LightGBM_BAG_L1", "LightGBMXT_BAG_L1", "XGBoost_r33_BAG_L1", "XGBoost_BAG_L1", "WeightedEnsemble_L2"]
+    assert trained_models(names, "WeightedEnsemble_L2") == {
+        "n_models": 5,
+        "models": {"LightGBM": 1, "LightGBMXT": 1, "WeightedEnsemble": 1, "XGBoost": 2},
+        "best_model": "WeightedEnsemble_L2",
+    }
+    assert trained_models([], None) == {"n_models": 0, "models": {}, "best_model": None}
