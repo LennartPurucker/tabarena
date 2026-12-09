@@ -255,10 +255,14 @@ class ResultStore:
             **where: Column values to keep, such as ``dataset="credit_g"``, ``status="ok"`` or ``governs=True``.
 
         Returns:
-            The columns of a records file without the record itself, and the upload id.
+            The columns of a records file without the record itself, and the upload id. An upload packed before
+            the file had the column ``test_labels_hash`` gets it from its records.
         """
         ref = self._ref(method, upload)
         frame = self._tables(ref, where.get("dataset"))
+        if "test_labels_hash" not in frame:
+            stated = [(json.loads(text).get("data") or {}).get("test_labels_hash") for text in frame["json"]]
+            frame = frame.assign(test_labels_hash=stated)
         for column, value in where.items():
             frame = frame[frame[column] == value]
         return frame.drop(columns="json").assign(upload=ref.upload).reset_index(drop=True)

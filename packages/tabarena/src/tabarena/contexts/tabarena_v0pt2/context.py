@@ -384,12 +384,13 @@ class TabArenaV0pt2Context:
         from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 
         states = {method: self.state(store, method, subset=subset) for method in methods}
-        apart = scored_other_rows(store, methods)
+        cells = self.cells(subset)
+        evaluated = [method for method, state in states.items() if state.state != "incomplete"]
+        apart = scored_other_rows(store, evaluated, datasets=set(cells.dataset))
         if apart:
             raise ValueError(
                 "The methods of an evaluation are scored on the same test rows:\n  " + "\n  ".join(apart[:10])
             )
-        cells = self.cells(subset)
         frames = [
             self.entries(store, method, subset=subset, workers=workers, ks=ks)
             for method, state in states.items()

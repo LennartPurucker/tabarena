@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pandas as pd
 import pytest
 
@@ -11,6 +13,8 @@ from tabarena.store import RecordSource, ResultStore, pack, upload, write_refere
 from tabarena.store.folder import folder_bucket
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 from tests.tabarena.store.helpers import ARENA, RELEASE, TUNED_CONFIGS, register_toys, release, run
+
+HASH = "test_labels_hash"
 
 
 @pytest.fixture(scope="module")
@@ -114,8 +118,26 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
     store = ResultStore(tmp_path / "bucket", ARENA).of_study("small")
 
     assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "NoUpload"]) == []
-    assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "ToyTuned"]) == [
-        "toy_multi r0_f0: ToyCalibrated and ToyTuned scored other test rows."
-    ]
-    with pytest.raises(ValueError, match="scored on the same test rows:\\n  toy_multi r0_f0"):
-        TabArenaV0pt2Context(RELEASE).evaluate(store, ["ToySystem", "ToyTuned"])
+    apart = ["toy_multi r0_f0: ToyCalibrated and ToySystem and ToyTuned scored other test rows."]
+    assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "ToyTuned"]) == apart
+    assert scored_other_rows(store, ["ToySystem", "ToyTuned"], datasets=["toy_binary"]) == []
+
+    # an upload packed before the records table had the column states the hash in its records
+    tables = store._tables
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_tables", lambda ref, dataset=None: tables(ref, dataset).drop(columns=HASH))
+        assert store.records("ToySystem")[HASH].notna().all()
+        assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "ToyTuned"]) == apart
+
+    # the methods no view shows are not held against the others, and a study is not read next to the board
+    context, complete = TabArenaV0pt2Context(RELEASE), SimpleNamespace(state="complete")
+    assert len(context.evaluate(store, ["ToySystem", "ToyTuned"]).results) == 0, "both are incomplete"
+    with monkeypatch.context() as patch:
+        patch.setattr(TabArenaV0pt2Context, "state", lambda *_, **__: complete)
+        with pytest.raises(ValueError, match="scored on the same test rows:\\n  toy_multi r0_f0"):
+            context.evaluate(store, ["ToySystem", "ToyTuned"])
+    run(tmp_path, "ToySystem", "toy_multi")
+    pack(tmp_path / "items" / "ToySystem", tmp_path / "packed-board", study="")
+    upload(tmp_path / "packed-board", arena=ARENA, method="ToySystem", bucket=bucket)
+    with pytest.raises(ValueError, match="The study small is not read next to the board"):
+        context.study(store.of_study(""), "small", ["ToySystem"])

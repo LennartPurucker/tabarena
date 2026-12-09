@@ -189,9 +189,13 @@ def test_a_change_before_the_first_release_is_written_into_the_one_entry(tmp_pat
     for refused in ({"version": "2"}, {"code_change": True, "note": "the pin"}):
         with pytest.raises(ValueError, match="keeps its version"):
             freeze("VersionedToy", folder=tmp_path, before_release=True, **refused)
+    with pytest.raises(SystemExit):  # the command ends with the reason
+        main(["freeze", "VersionedToy", "--before-release", "--version", "2", "--folder", str(tmp_path)])
+    assert "keeps its version" in capsys.readouterr().err
 
     # after a second version the history is of a release: an entry is never written again
     freeze("VersionedToy", folder=tmp_path, code_change=True, note="the pin")
+    assert freeze("VersionedToy", folder=tmp_path, before_release=True) is None, "nothing changed, nothing refused"
     _register()
     with pytest.raises(ValueError, match="The history has 2 versions"):
         freeze("VersionedToy", folder=tmp_path, before_release=True)

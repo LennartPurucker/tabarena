@@ -169,8 +169,9 @@ def _scored(split: Split, final, raw, test_rows: np.ndarray | None = None):
         raise InvalidOutputError(f"The method's test predictions cannot be scored: {error}") from error
     if test_rows is not None and not math.isfinite(scores.test_error):
         raise SampleNotScoredError(
-            f"The metric gives no finite score on the {len(test_rows):,} sampled test rows of this split: a class "
-            "or a unit it needs is not among them. The study needs a larger sample of the test side."
+            f"The metric gives no finite score on the {len(test_rows):,} sampled test rows of this split, as when "
+            "a class it needs is not among them. The study needs another sample of the test side, as a rule a "
+            "larger one."
         )
     return scores
 

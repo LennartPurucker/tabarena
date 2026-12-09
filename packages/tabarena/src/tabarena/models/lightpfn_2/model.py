@@ -49,7 +49,8 @@ class LightPFN2Model(AbstractTorchModel):
 
     #: The Hub commit a TabArena-v0.2 run reads the weights from (``tabarena.method.weights``). It repeats the pin of
     #: the library version in ``pip_extra`` (``lightpfn/pretrained.json``); after a library bump that moves the pin,
-    #: certify's ``pinned_files`` gate fails and prints the new line.
+    #: certify's ``pinned_files`` gate fails and prints the new line. ``refs`` is empty: every read of the library
+    #: names the commit, and LightPFN reads another commit of the repository under its branch name.
     hub_weights = (
         {
             "repo": "ueuegio/LightPFN",
@@ -60,6 +61,7 @@ class LightPFN2Model(AbstractTorchModel):
                 "regressor/config.json",
                 "regressor/model.safetensors",
             ),
+            "refs": (),
         },
     )
     ag_key = "TA-LIGHTPFN-2"

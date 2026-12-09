@@ -433,15 +433,18 @@ def freeze(
         if parent == registry_name(name) or not current_version(parent, folder):
             raise ValueError(f"{name} cannot be made from {derived_from}: name another method that has a history.")
         origin = {"method": parent, "version": current_version(parent, folder)}
-    if before_release and (version is not None or code_change or len(versions) > 1):
+    if before_release and (version is not None or code_change):
         raise ValueError(
-            f"{name}: only the one entry of a history is written again before the first release, and it keeps "
-            f"its version. The history has {len(versions)} versions."
-            if len(versions) > 1
-            else f"{name}: the entry that is written again before the first release keeps its version."
+            f"{name}: the entry that is written again before the first release keeps its version, and a change "
+            "in the code is a note of that entry (--note)."
         )
     if versions and versions[-1].frozen == now and not code_change:
         return None
+    if before_release and len(versions) > 1:
+        raise ValueError(
+            f"{name}: only the one entry of a history is written again before the first release. The history "
+            f"has {len(versions)} versions, so its next change is a new version."
+        )
     if before_release and versions:
         version, note, versions = versions[0].version, note or versions[0].note, []
     taken = {v.version for v in versions}
@@ -480,6 +483,14 @@ def unbuilt() -> list[str]:
     from tabarena.method.legacy_registry import entry_from_registries
 
     return [name for name in _registry_names() if entry_from_registries(run_name(name)) is None]
+
+
+def _freeze_or_exit(top: argparse.ArgumentParser, name: str, **options: Any) -> Version | None:
+    """:func:`freeze` for the command: a refusal ends it with the reason and without a traceback."""
+    try:
+        return freeze(name, **options)
+    except ValueError as refused:
+        top.error(str(refused))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -527,7 +538,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.derived_from and len(args.methods) != 1:
         top.error("--derived-from names where one method comes from")
     for name in names:
-        new = freeze(
+        new = _freeze_or_exit(
+            top,
             name,
             version=args.version,
             note=args.note,

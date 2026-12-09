@@ -152,7 +152,21 @@ def study_entries(
     seed_replicates: Sequence[int] = (0,),
     workers: int = 1,
 ) -> pd.DataFrame:
-    """The entries of some methods under a study, and their board entries (:meth:`TabArenaV0pt2Context.study`)."""
+    """The entries of some methods under a study, and their board entries (:meth:`TabArenaV0pt2Context.study`).
+
+    Raises:
+        ValueError: The study scored other test rows of a split than the board, or its methods than each other
+            (a study with a sample of the test side). Its errors are no difference to the board's:
+            :meth:`TabArenaV0pt2Context.of_study` reads such a study as a leaderboard of its own.
+    """
+    from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
+
+    apart = scored_other_rows(store.of_study(name), methods, board=store.of_study(""))
+    if apart:
+        raise ValueError(
+            f"The study {name} is not read next to the board, the two scored other test rows:\n  "
+            + "\n  ".join(apart[:10])
+        )
     sides = ((store.of_study(""), "", (0,)), (store.of_study(name), name, tuple(seed_replicates)))
     frames = []
     for method in methods:

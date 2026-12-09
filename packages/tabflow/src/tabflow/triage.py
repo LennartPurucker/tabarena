@@ -236,13 +236,14 @@ def rerun_batch(
                     f"{now.study_name or '(none)'}, and the run under {item.study_name or '(none)'}: plan the "
                     "items again under the study of the run."
                 )
+            if now.test_sample != item.test_sample:
+                raise ValueError(
+                    f"The plan to rerun from states the sample {now.test_sample} of the test side for {at[0]} on "
+                    f"{at[1]}, and the run {item.test_sample}: a rerun predicts the rows the other items of its "
+                    "run predicted. Another sample is another study."
+                )
             item = dataclasses.replace(
-                item,
-                budget=now.budget,
-                study=now.study,
-                machine=now.machine,
-                preemptible=now.preemptible,
-                test_sample=now.test_sample,
+                item, budget=now.budget, study=now.study, machine=now.machine, preemptible=now.preemptible
             )
         items.append(dataclasses.replace(item, attempt=max(item.attempt, taken.get(at, -1) + 1)))
     if certificates is not None:

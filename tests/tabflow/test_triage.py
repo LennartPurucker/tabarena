@@ -109,6 +109,17 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     other_study = tuple(dataclasses.replace(item, study_name="other") for item in planned_today)
     with pytest.raises(ValueError, match="under the study other, and the run under"):
         rerun_batch(flow.store, worklists, batch, replanned=dataclasses.replace(today, items=other_study))
+    other_rows = tuple(
+        dataclasses.replace(item, study_name="small", test_sample={"max_rows": 10}) for item in planned_today
+    )
+    in_study = tuple(dataclasses.replace(item, study_name="small") for item in batch.items)
+    with pytest.raises(ValueError, match="states the sample {'max_rows': 10} of the test side"):
+        rerun_batch(
+            flow.store,
+            worklists,
+            dataclasses.replace(batch, items=in_study),
+            replanned=dataclasses.replace(today, items=other_rows),
+        )
     only_others = dataclasses.replace(today, items=tuple(item for item in planned_today if item.config != 5))
     with pytest.raises(ValueError, match="lacks ForkToy"):
         rerun_batch(flow.store, worklists, batch, replanned=only_others)

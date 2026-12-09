@@ -714,6 +714,11 @@ def test_the_entries_of_a_sampled_test_side_hold_its_rows_and_are_entries_of_the
     assert (len(whole), len(sampled)) == (400 + 200, 400 + 40)
     assert set(sampled.index) == set(task.split(0, 0).train_index().y.index) | set(rows)
     assert [features_lacking(batch, mirror) for batch in batches] == [[], []]
+    aside = mirror / "aside.parquet"  # the entry of a sample does not stand for the whole side's either
+    (mirror / "features" / written[0]).rename(aside)
+    lacking = [features_lacking(batch, mirror) for batch in batches]
+    assert len(lacking[0]) == 1 and "slow" in lacking[0][0] and lacking[1] == []
+    aside.rename(mirror / "features" / written[0])
     for item in (board, study):
         record = run_item(
             item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch", feature_cache_mode="require")

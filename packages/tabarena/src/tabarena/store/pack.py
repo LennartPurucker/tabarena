@@ -313,13 +313,20 @@ def pack(
 
     Raises:
         PackError: A file is not the one its record states, two records name one attempt, the configs of a split
-            name other test rows, the certificate is of another method, the worklist is none, ``out`` is not
+            name other test rows, a record of the board states a sample of the test side, the certificate is of another
+            method, the worklist is none, ``out`` is not
             empty, or the folder holds records of the board and of a study and ``study`` names none.
     """
     out = Path(out)
     if out.exists() and any(out.iterdir()):
         raise PackError(f"{out} is not empty.")
     found = find_items(items, method, study)
+    sampled = [i for i in found if not i.record.item.study and i.record.data and i.record.data.test_sample]
+    if sampled:
+        raise PackError(
+            f"{len(sampled):,} records of the board state a sample of the test side, the first in "
+            f"{sampled[0].folder}: the board predicts every test row, and a sample belongs to a study."
+        )
     last: dict[tuple, _Item] = {}
     seen: set[tuple] = set()
     for item in found:

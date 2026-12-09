@@ -7,7 +7,7 @@
     "autogluon.tabular": "1.6.4.dev0",
     "numpy": "2.5.5"
    },
-   "fingerprint": "970eb9331d56d20c",
+   "fingerprint": "626e4a0de284d3d6",
    "frozen": {
     "configs": {
      "count": 2,
@@ -167,9 +167,7 @@
         "regressor/model.safetensors"
        ],
        "folder_env": "",
-       "refs": [
-        "main"
-       ],
+       "refs": [],
        "repo": "ueuegio/LightPFN",
        "repo_type": "model"
       }

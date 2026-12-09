@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import shutil
 
 import numpy as np
@@ -162,13 +163,12 @@ def test_a_sample_of_a_task_with_units_of_rows_holds_whole_units_and_is_verified
     held, reference = store.arrays(record), store.reference(record)
 
     assert record.status == "ok" and record.data.test_sample == sample
-    frame = get_release(RELEASE).task("toy_group").split(0, 0).test().X
-    units = frame.get("g", None)
+    units = get_release(RELEASE).task("toy_group").split(0, 0).test().groups
     predicted = set(held.pred_test.index)
-    assert 0 < len(predicted) <= 80 < len(reference.positions("test"))
-    if units is not None:  # a unit is in the sample with every row or with none
-        inside = units.index.isin(predicted)
-        assert set(units[inside]).isdisjoint(units[~inside])
+    assert 0 < len(predicted) <= 80 < len(reference.positions("test")) == len(units)
+    inside = units.index.isin(predicted)  # a unit is in the sample with every row or with none
+    assert inside.sum() == len(predicted) and set(units[inside]).isdisjoint(units[~inside])
+    assert units[inside].nunique() == 8, "ten rows a unit: the units that fit into 80 rows"
     store.verify(record)
     store.verify(record, against="container")
     assert mismatches(record, held, reference) == []
@@ -199,3 +199,19 @@ def test_the_stored_predictions_of_a_sample_are_scored_again_and_ensembled_on_it
         assert alone["metric_error"] == results.loc[f"ToyCalibrated_c{config}"].metric_error
     both = scorer.evaluate_task("toy_multi", 0, ["ToyCalibrated_c0", "ToyCalibrated_c1"])
     assert np.isfinite(both["metric_error"])
+    # a side that does not state a sample is scored as the whole test side, which 60 rows are not
+    whole = {key: dataclasses.replace(side, sampled=False) for key, side in sides.items()}
+    with pytest.raises(ValueError):
+        TaskScoredEnsembleScorer(repo, whole).evaluate_task("toy_multi", 0, ["ToyCalibrated_c0"])
+
+
+def test_a_record_of_the_board_that_states_a_sample_is_not_packed(toys):
+    item, record = run(toys, "ToySystem", "toy_binary")
+    assert record.status == "ok"
+    file = toys / "items" / "ToySystem" / item.key / "record.json"
+    stated = json.loads(file.read_text())
+    stated["data"]["test_sample"] = SAMPLE
+    file.write_text(json.dumps(stated))
+
+    with pytest.raises(PackError, match="1 records of the board state a sample of the test side"):
+        pack(toys / "items" / "ToySystem", toys / "packed", study="")
