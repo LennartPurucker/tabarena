@@ -257,8 +257,8 @@ def features_lacking(
     What the steps before it leave of those columns on a split shows only when they run. Where they leave
     none, the step does not run and has no entry, and the builder of the entries leaves a note in its place
     (:meth:`~tabarena.pipeline.feature_cache.FeatureCache.note_unused`), which counts here for the items with
-    that sampler, those feature steps and that data seed. A step that names only columns its task does not have gets neither
-    and is reported for good; the step suite refuses such a step
+    that sampler, those feature steps and that data seed. A step that names only columns its task does not
+    have gets neither and is reported for good; the step suite refuses such a step
     (:func:`~tabarena.pipeline.checks.check_feature_step`).
 
     Args:
