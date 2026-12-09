@@ -159,14 +159,13 @@ def study_entries(
             (a study with a sample of the test side). Its errors are no difference to the board's:
             :meth:`TabArenaV0pt2Context.of_study` reads such a study as a leaderboard of its own.
     """
-    from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
+    from tabarena.contexts.tabarena_v0pt2.evaluation import first_apart, scored_other_rows
 
     datasets = set(context.cells(subset).dataset)
     apart = scored_other_rows(store.of_study(name), methods, datasets=datasets, board=store.of_study(""))
     if apart:
         raise ValueError(
-            f"The study {name} is not read next to the board, the two scored other test rows:\n  "
-            + "\n  ".join(apart[:10])
+            f"The study {name} is not read next to the board, the two scored other test rows:\n  " + first_apart(apart)
         )
     sides = ((store.of_study(""), "", (0,)), (store.of_study(name), name, tuple(seed_replicates)))
     frames = []

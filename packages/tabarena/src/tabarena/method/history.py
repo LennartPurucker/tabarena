@@ -551,6 +551,13 @@ def main(argv: list[str] | None = None) -> int:
         top.error("--code-change names its methods and comes with --note")
     if args.derived_from and not (args.methods and len(names) == 1):
         top.error("--derived-from names where one method comes from")
+    from tabarena.method.registry import method_entry
+
+    for name in names:
+        try:
+            method_entry(run_name(name))
+        except KeyError:
+            top.error(f"{name} builds no method: a freeze takes the names a run builds a method by")
     options = {"version": args.version, "note": args.note, "folder": args.folder, "code_change": args.code_change}
     options |= {"derived_from": args.derived_from, "before_release": args.before_release}
     for name in names:  # a refusal for one method ends the command before a history of another is written
