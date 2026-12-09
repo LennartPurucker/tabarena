@@ -156,9 +156,9 @@ def _plan(args: argparse.Namespace) -> int:
         )
         print(f"  tabflow prepare --store {store} --mirror <mirror> --features <cache>")
         print(
-            f"  tabflow features --store {store} --mirror <mirror>  # the entries the cache lacks: none for a "
-            "study that ran before. --backend skypilot --ship computes them on a run machine (then --collect), "
-            "--publish <cache> keeps them"
+            f"  tabflow features --store {store} --mirror <mirror>  # the entries the cache lacks: none when "
+            "the study ran before with these steps and this sampler. --backend skypilot --ship computes them on a "
+            "run machine (then --collect), --publish <cache> keeps them"
         )
         for line in _launch_commands(store, kind, methods, batch.items):
             print(f"  {line}")

@@ -247,14 +247,28 @@ def _launch(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
     store = RunStore.open(args.store)
+    if args.require_features and not args.mirror:
+        print(NO_FEATURES_TO_REQUIRE, file=sys.stderr)
+        return 2
     if args.mirror and Path(args.mirror).is_dir():  # a mirror this machine sees: shipped, or on a shared disk
-        from tabarena.run import mirror_lacks
+        from tabarena.run import features_lacking, mirror_lacks
 
-        lacks = mirror_lacks(store.batch(), args.mirror, methods=args.method or (), datasets=args.dataset or ())
+        only = {"methods": args.method or (), "datasets": args.dataset or ()}
+        lacks = mirror_lacks(store.batch(), args.mirror, **only)
         if lacks:
             print(
                 f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
                 f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
+            )
+            return 2
+        lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
+        if lacks:
+            more = f"; and {len(lacks) - 5:,} more" if len(lacks) > 5 else ""
+            print(
+                f"The mirror {args.mirror} lacks feature cache entries that the items of this launch require: "
+                f"{'; '.join(lacks[:5])}{more}. Compute them (tabflow features --store {args.store} --mirror "
+                f"{args.mirror}), or fetch them from a cache that holds them (tabflow prepare --store {args.store} "
+                f"--mirror {args.mirror} --features CACHE)."
             )
             return 2
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
@@ -307,6 +321,12 @@ def _launch(args: argparse.Namespace) -> int:
         count = sum(item.machine == tier for item in wanted)
         print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
     return 0
+
+
+NO_FEATURES_TO_REQUIRE = (
+    "--require-features reads the cached feature steps from the run mirror and fails an item without an entry: "
+    "without a mirror (--mirror) there is no entry to read."
+)
 
 
 def _refused_card(args: argparse.Namespace) -> bool:
@@ -503,6 +523,9 @@ def _work(args: argparse.Namespace) -> int:
     if args.require_features:
         from tabarena.run.machine import ENV_FEATURES_MODE
 
+        if not args.mirror:
+            print(NO_FEATURES_TO_REQUIRE, file=sys.stderr)
+            return 2
         os.environ[ENV_FEATURES_MODE] = "require"  # the process of an item reads it (``RunEnv``)
     store = RunStore.open(args.store)
     preemptible = None if args.preemptible is None else bool(args.preemptible)
@@ -809,8 +832,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--gpus",
         type=int,
+        default=0,
         help="the GPUs the launch gave the worker: with one or more, the torch of the environment has to compute "
-        "on them; with 0 the cards of the machine are not checked. A worker without it checks the cards it finds",
+        "on them. A worker without it checks the cards its machine has, and passes a torch built without CUDA",
     )
     sub.add_argument(
         "--no-verify-environment",

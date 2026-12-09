@@ -246,6 +246,8 @@ class FeatureCache:
         """
         if self.mode == "off":
             return None
+        if self.mode == "require" and self.split is None:
+            raise LookupError("A feature cache that is asked for an entry in mode `require` is bound to a split.")
         paths = self.paths(step, columns, upstream=upstream, rows_hash=rows_hash)
         if not paths:  # the step has no entry where it stands, so it is computed, also in mode ``require``
             return None

@@ -367,16 +367,18 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
     batch = flow.batch(flow.item())
     with pytest.raises(EnvironmentMismatchError, match="no kernels for this card"):
         _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True)
+    # a launch that gave the worker no GPU does not switch the check off: a card of the machine is asked
+    with pytest.raises(EnvironmentMismatchError, match="promised=False"):
+        _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=0)
     assert flow.store.status(flow.item()) == "missing"
-    # the launch says what the worker got: no card to check on a CPU launch, one to check on a GPU launch
-    assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=0) == 0
-    assert flow.store.status(flow.item()) == "done"
+    # a launch that gave it one asks for the card, also on a machine that shows none
     monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 0})
-    other = flow.batch(flow.item(fold=1))
     with pytest.raises(EnvironmentMismatchError, match="promised=True"):
-        _work(flow, Queue(flow.store, other, owner="here"), verify_environment=True, gpus=1)
-    assert _work(flow, Queue(flow.store, other, owner="here"), verify_environment=True) == 0
-    assert flow.store.status(flow.item(fold=1)) == "done"
+        _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=1)
+    assert flow.store.status(flow.item()) == "missing"
+    # no card and none given: nothing to ask
+    assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True) == 0
+    assert flow.store.status(flow.item()) == "done"
 
 
 def test_a_worker_ends_when_it_is_told_to_and_when_its_gpu_is_not_free(flow, monkeypatch):

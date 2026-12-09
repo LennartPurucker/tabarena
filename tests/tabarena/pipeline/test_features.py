@@ -461,6 +461,8 @@ def test_feature_cache_round_trip(tmp_path):
     fetched = mirror.prefetch(patterns)
     assert sorted(path for path in fetched if not path.endswith("step.json")) == sorted(written)
     assert sum(path.endswith("step.json") for path in fetched) == 3 and mirror.prefetch(patterns) == []
+    with pytest.raises(LookupError, match="is bound to a split"):  # nothing can be read without one
+        FeatureCache(None, tmp_path / "mirror", mode="require").lookup(TfidfText(), ["note"], upstream=[], rows_hash="")
     alone = FeatureCache(None, tmp_path / "mirror", mode="require").bound(**key)
     assert set(steps.fit(fit_rows, cache=alone).cache_use.values()) == {"off", "hit"}
     # a run that requires its cached steps fails on a missing entry and says how to get it

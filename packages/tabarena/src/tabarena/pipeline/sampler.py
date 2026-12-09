@@ -83,9 +83,10 @@ def stratified_positions(
 ) -> np.ndarray:
     """Draw at most ``n`` positions of ``y``, sorted ascending.
 
-    Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder. With it
-    (one key per row), whole keys are drawn in random order and a key is taken when all its rows still
-    fit, so the result can hold fewer than ``n`` rows. When no key fits, part of the smallest key is drawn.
+    Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder, and classes with
+    one remainder get the rows left in an order the seed draws. With it (one key per row), whole keys are drawn
+    in random order and a key is taken when all its rows still fit, so the result can hold fewer than ``n``
+    rows. When no key fits, part of the smallest key is drawn.
     The draw depends on the data only through its content: classes and keys count in the order of
     their first row, so renaming them changes nothing.
     """
@@ -112,7 +113,8 @@ def stratified_positions(
     counts = np.bincount(codes, minlength=len(classes))
     exact = n * counts / total
     take = np.floor(exact).astype(int)
-    order = np.argsort(-(exact - take), kind="stable")
+    shuffled = [rng.permutation(np.flatnonzero(codes == c)) for c in range(len(classes))]
+    tie = rng.permutation(len(classes))  # drawn after the rows, which then do not depend on it
+    order = tie[np.argsort(-(exact - take)[tie], kind="stable")]
     take[order[: n - take.sum()]] += 1
-    picked = [rng.permutation(np.flatnonzero(codes == c))[: take[c]] for c in range(len(classes))]
-    return np.sort(np.concatenate(picked))
+    return np.sort(np.concatenate([rows[:k] for rows, k in zip(shuffled, take, strict=True)]))

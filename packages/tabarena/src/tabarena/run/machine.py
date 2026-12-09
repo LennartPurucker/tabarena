@@ -14,6 +14,7 @@ import psutil
 ENV_OUT, ENV_MIRROR, ENV_SCRATCH = "TABARENA_RUN_OUT", "TABARENA_RUN_MIRROR", "TABARENA_RUN_SCRATCH"
 ENV_FEATURES, ENV_FEATURES_MODE = "TABARENA_FEATURE_CACHE", "TABARENA_FEATURE_CACHE_MODE"
 ENV_HUB = "TABARENA_RUN_HUB"
+FEATURE_CACHE_MODES = ("use", "require", "off")
 ENV_CPUS, ENV_MEMORY, ENV_GPUS, ENV_GPU_MEMORY = (
     "TABARENA_CPUS",
     "TABARENA_MEMORY_GB",
@@ -109,9 +110,19 @@ class RunEnv:
     """The feature cache behind the local one: a Hub repository or a folder; ``None`` reads only the mirror."""
     feature_cache_mode: str = field(default_factory=lambda: os.environ.get(ENV_FEATURES_MODE, "use"))
     """``use`` computes a cached step whose entry is missing, ``require`` fails the item on it, ``off`` reads no
-    entry. From ``TABARENA_FEATURE_CACHE_MODE``, which ``tabflow work --require-features`` sets, when not given."""
+    entry. From ``TABARENA_FEATURE_CACHE_MODE``, which ``tabflow work --require-features`` sets, when not given.
+    A run without a mirror and without a cache behind it has no entry to read and computes every step in any
+    mode, which is why ``tabflow launch`` and ``tabflow work`` take ``--require-features`` with a mirror only."""
     hub: Path | None = None
     """The Hub cache with the weights methods declare; ``<mirror>/hub`` when ``None`` and a mirror is named."""
+
+    def __post_init__(self) -> None:
+        """The mode of the feature cache is one of the three there are."""
+        if self.feature_cache_mode not in FEATURE_CACHE_MODES:
+            raise ValueError(
+                f"The feature cache mode is one of {', '.join(FEATURE_CACHE_MODES)}, not "
+                f"{self.feature_cache_mode!r} (RunEnv.feature_cache_mode, or {ENV_FEATURES_MODE})."
+            )
 
     @property
     def hub_cache(self) -> Path | None:

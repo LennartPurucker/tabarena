@@ -138,9 +138,9 @@ class Launch:
             str(int(self.preemptible)),
             "--machine",
             self.machine,
-            "--gpus",
-            str(self.gpus),
         ]
+        if self.gpus:  # a worker that was given none still checks a card its machine has
+            parts += ["--gpus", str(self.gpus)]
         if self.mirror is not None:
             parts += ["--mirror", self.mirror]
         if self.stage_to is not None:

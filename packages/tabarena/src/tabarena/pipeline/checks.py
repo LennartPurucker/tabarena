@@ -43,12 +43,16 @@ def check_row_sampler(
 ) -> None:
     """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole.
 
-    One whole unit cannot be split by unit for validation, so a sample that two whole units fit holds whole
-    units, and two or more of them. The suite does not know the bound a sampler works under and reads the size
-    of the sample as the room it had: a sample smaller than the two smallest units may hold rows of any units.
-    Missing values of the unit column are one unit. Where a unit is large against the sample, few sets of whole
-    units fit and one of them can be the only one, so the suite asks for other rows under another seed only
-    where every unit is small.
+    A sample that the two smallest units fit holds whole units. The suite does not know the bound a sampler
+    works under and reads the size of the sample as the room it had: a smaller sample may hold rows of any
+    units. Missing values of the unit column are one unit. How many units a sample holds is a promise of the
+    sampler and no rule here: the draw of Data Foundry (``ContainerSample``) is one whole group when a group
+    is large against the row budget, and ``StratifiedSubsample`` holds two or more.
+
+    A seeded sampler gives other rows under another seed where the sample shows that another one exists: rows
+    were left out on a task without a unit, a unit is taken in part, a unit that was left out is as large as
+    one that was taken, or every unit is small against the sample. Next to a large unit one set of whole units
+    can be the only one that fits, and every seed then gives it.
     """
     for rows, budget in cases:
 
@@ -63,20 +67,29 @@ def check_row_sampler(
         assert picked.max() < n, "positions lie inside the train side"
         assert len(picked) <= cap, f"{len(picked)} rows for a row budget of {cap}"
         _seeded(lambda: draw(1), "the sampler")
-        unit = rows.sampling_unit
-        sizes = None if unit is None else unit.value_counts(dropna=False)
-        if sampler.seeded and len(picked) < n and (sizes is None or sizes.max() * 4 <= len(picked)):
-            assert any(not np.array_equal(picked, draw(seed)) for seed in (2, 3, 4)), (
+        sizes = taken = None
+        if rows.sampling_unit is not None:
+            codes = pd.factorize(rows.sampling_unit.to_numpy(), use_na_sentinel=False)[0]
+            sizes = np.bincount(codes)
+            taken = np.bincount(codes[picked], minlength=len(sizes))
+        if sampler.seeded and len(picked) < n and _another_sample_exists(sizes, taken):
+            assert any(not np.array_equal(picked, draw(seed)) for seed in range(2, 18)), (
                 "a seeded sampler follows its seed"
             )
         if not sampler.seeded:
             assert np.array_equal(picked, draw(2)), "a sampler that is not seeded gives the same rows for every seed"
-        if sizes is not None and len(sizes) >= 2 and sizes.nsmallest(2).sum() <= len(picked):
-            taken = unit.iloc[picked].value_counts(dropna=False)
-            whole = bool((taken.to_numpy() == sizes.reindex(taken.index).to_numpy()).all())
-            assert whole, "the sampling unit is taken whole"
-            assert len(taken) >= 2, "a sample that two whole units fit holds two units or more"
+        if sizes is not None and len(sizes) >= 2 and np.sort(sizes)[:2].sum() <= len(picked):
+            assert (taken[taken > 0] == sizes[taken > 0]).all(), "the sampling unit is taken whole"
         assert np.array_equal(picked, draw(1, rows=_relabelled(rows))), "other class or unit names give the same rows"
+
+
+def _another_sample_exists(sizes: np.ndarray | None, taken: np.ndarray | None) -> bool:
+    """Whether a sample that left rows out shows a second sample of its shape; rows per unit, and those taken."""
+    if sizes is None or sizes.max() * 4 <= taken.sum():
+        return True
+    whole = (taken == sizes) & (taken > 0)
+    in_part = (taken > 0) & ~whole
+    return bool(in_part.any() or np.isin(sizes[whole], sizes[taken == 0]).any())
 
 
 def check_validation_splitter(splitter: ValidationSplitter, cases: Iterable[TrainData]) -> None:

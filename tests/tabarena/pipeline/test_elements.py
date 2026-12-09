@@ -116,6 +116,12 @@ def test_stratified_positions():
         ).all()
     )
     assert len(stratified_positions(y, n=10, keep_whole=unit, seed=1)) == 10  # no unit fits: the row count caps
+    # classes that tie for the last row of the sample get it by the seed, and not by which comes first
+    tied = pd.Series([0, 1] * 5)
+    first = {int(tied.iloc[stratified_positions(tied, n=1, keep_whole=None, seed=s)].iloc[0]) for s in range(16)}
+    assert first == {0, 1}
+    shares = [np.bincount(tied.iloc[stratified_positions(tied, n=5, keep_whole=None, seed=s)]) for s in range(16)]
+    assert {tuple(share) for share in shares} == {(2, 3), (3, 2)}
 
 
 def test_samplers():

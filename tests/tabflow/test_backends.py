@@ -31,9 +31,11 @@ def test_every_backend_starts_the_same_worker_command():
 
     assert command == (
         "/venv/bin/python -P -m tabflow work --store 'gs://bucket/run 1' --preemptible 0 --machine default "
-        "--gpus 0 --mirror /mnt/mirror "
+        "--mirror /mnt/mirror "
         "--stage-to /local/tasks --method LightGBM --method RealMLP --rank $RANK"
     )
+    # a worker that was given no GPU is told nothing, and checks a card its machine has all the same
+    assert "--gpus" not in command
     assert "--mirror" not in _launch(mirror=None).worker_command()
     assert " --gpus 1 " in _launch(gpus=1).worker_command(), "a worker knows that its launch gave it a GPU"
     assert (

@@ -41,6 +41,7 @@ from tabarena.run import (
     WorkBatch,
     ag_pooled,
     build_features,
+    features_lacking,
     item_status,
     labels_hash,
     mirror_lacks,
@@ -349,6 +350,64 @@ def test_prepare_copies_the_feature_cache_entries_of_a_batch_into_the_mirror(tmp
     assert "tabflow features" in missed.failure.exception["message"]
     monkeypatch.delenv(ENV_FEATURES_MODE)
     assert RunEnv(out=tmp_path / "strict").feature_cache_mode == "use"
+    # a launch finds the missing entry before a machine does
+    both = WorkBatch(
+        items=(batch.items[0], toy_item(task, method="CachedToy", fold=1)), release="none", lock_hash="", code_sha=""
+    )
+    assert features_lacking(batch, mirror) == []
+    assert features_lacking(both, mirror) == ["test_slow_double@1 for toy (1 split)"]
+    assert features_lacking(both, mirror, datasets=["another"]) == []
+    assert features_lacking(both, mirror, methods=["AnotherMethod"]) == []
+    assert features_lacking(both, tmp_path / "nobody_built") == ["test_slow_double@1 for toy (2 splits)"]
+
+
+def test_the_mode_of_the_feature_cache_is_one_of_three(tmp_path, monkeypatch):
+    for mode in ("use", "require", "off"):
+        assert RunEnv(out=tmp_path, feature_cache_mode=mode).feature_cache_mode == mode
+    with pytest.raises(ValueError, match="one of use, require, off, not 'required'"):
+        RunEnv(out=tmp_path, feature_cache_mode="required")
+    monkeypatch.setenv(ENV_FEATURES_MODE, "strict")  # a typo in the environment is no silent `use`
+    with pytest.raises(ValueError, match="TABARENA_FEATURE_CACHE_MODE"):
+        RunEnv.from_environment()
+
+
+@element("test_value_upper", version=1)
+@dataclass(frozen=True)
+class _ValueUpper(FeatureStep):
+    """A cached step per value of column ``c``."""
+
+    scope: ClassVar = "value"
+    cached: ClassVar = True
+
+    def consumes(self, info):
+        return ["c"]
+
+    def transform(self, X, state=None):
+        return X + 1
+
+
+def test_a_launch_looks_for_a_value_step_only_where_it_has_an_entry(tmp_path):
+    steps = FeatureSteps((("first", _ValueUpper()), ("second", _ValueUpper()), ("slow", _SlowDouble())))
+
+    class _ValueToy(ToySystem):
+        settings: ClassVar = dataclasses.replace(
+            ToySystem.settings, name="ValueToy", pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=steps)
+        )
+
+    register_method(MethodEntry(name="ValueToy", cls=_ValueToy, configs=({},)), replace=True)
+    task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
+    batch = WorkBatch(items=(toy_item(task, method="ValueToy"),), release="none", lock_hash="", code_sha="")
+    # the second step reads a column the first one wrote: it has no entry anywhere, and is not asked for one
+    assert features_lacking(batch, mirror) == [
+        "test_slow_double@1 for toy (1 split)",
+        "test_value_upper@1 for toy (1 split)",
+    ]
+    assert len(build_features(batch, mirror)) == 2
+    assert features_lacking(batch, mirror) == []
+    record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
+    assert record.status == "ok", record.failure
+    # the step without an entry is computed, also by a run that requires its cached steps
+    assert record.timing.feature_cache == {"first": "hit", "second": "miss", "slow": "hit"}
 
 
 def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_read(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import subprocess
 import sys
 
@@ -62,13 +63,14 @@ def test_a_worker_checks_its_environment_unless_told_not_to(flow):
     assert not (store / "items").exists()
 
 
-def test_a_launch_passes_on_that_its_items_require_their_cached_steps(flow, tmp_path, monkeypatch):
+def test_a_launch_passes_on_that_its_items_require_their_cached_steps(flow, tmp_path, monkeypatch, capsys):
     from tabarena.run import RunEnv
     from tabarena.run.machine import ENV_FEATURES_MODE
 
-    folder = flow.tmp / "run"
+    folder, mirror = flow.tmp / "run", tmp_path / "mirror"
+    mirror.mkdir()
     RunStore.open(folder).save_batch(flow.batch(flow.item()))
-    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run"]
+    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run", "--mirror", str(mirror)]
     assert main([*launch, "--folder", str(tmp_path / "plain")]) == 0
     assert "--require-features" not in next((tmp_path / "plain").glob("*.sbatch")).read_text()
     assert main([*launch, "--require-features", "--folder", str(tmp_path / "strict")]) == 0
@@ -82,7 +84,63 @@ def test_a_launch_passes_on_that_its_items_require_their_cached_steps(flow, tmp_
     monkeypatch.delenv(ENV_FEATURES_MODE, raising=False)
     assert main(["work", "--store", str(folder)]) == 0 and seen == {"mode": "use"}
     monkeypatch.setenv(ENV_FEATURES_MODE, "use")  # the worker states the mode for the processes of its items
-    assert main(["work", "--store", str(folder), "--require-features"]) == 0 and seen == {"mode": "require"}
+    work = ["work", "--store", str(folder), "--require-features"]
+    assert main([*work, "--mirror", str(mirror)]) == 0 and seen == {"mode": "require"}
+
+    # without a mirror there is no entry to read, and every step would be computed without a word
+    capsys.readouterr()
+    seen.clear()
+    monkeypatch.setenv(ENV_FEATURES_MODE, "use")
+    assert main(work) == 2 and not seen and os.environ[ENV_FEATURES_MODE] == "use"
+    assert "without a mirror (--mirror) there is no entry to read" in capsys.readouterr().err
+    bare = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run", "--require-features"]
+    assert main([*bare, "--folder", str(tmp_path / "bare")]) == 2 and not (tmp_path / "bare").exists()
+    assert "without a mirror (--mirror) there is no entry to read" in capsys.readouterr().err
+
+
+def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_entries(
+    flow, tmp_path, capsys, monkeypatch
+):
+    folder, mirror = flow.tmp / "run", tmp_path / "mirror"
+    mirror.mkdir()
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    asked = []
+
+    def lacking(batch, mirror, *, methods, datasets):
+        asked.append((str(mirror), tuple(methods), tuple(datasets)))
+        return [] if datasets else [f"text_tfidf@2 for task_{i} (3 splits)" for i in range(7)]
+
+    monkeypatch.setattr("tabarena.run.features_lacking", lacking)
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--mirror", str(mirror), "--dry-run"]
+    # a launch that computes what is missing does not ask
+    assert main([*launched, "--folder", str(tmp_path / "loose")]) == 0 and not asked
+    capsys.readouterr()
+    assert main([*launched, "--require-features", "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
+    said = capsys.readouterr().out
+    assert "lacks feature cache entries that the items of this launch require: text_tfidf@2 for task_0" in said
+    assert "task_4 (3 splits); and 2 more." in said and "task_5" not in said
+    assert f"tabflow features --store {folder} --mirror {mirror}" in said
+    assert f"tabflow prepare --store {folder} --mirror {mirror} --features CACHE" in said
+    assert not (tmp_path / "refused").exists()  # nothing was written or started
+    assert main([*launched, "--require-features", "--dataset", "toy", "--folder", str(tmp_path / "started")]) == 0
+    assert asked == [(str(mirror), ("ForkToy",), ()), (str(mirror), (), ("toy",))]
+
+
+def test_a_worker_is_told_of_a_gpu_only_by_a_launch_that_has_one(flow, tmp_path, monkeypatch):
+    """Every launch said ``--gpus 0`` before, and a worker read that as "ask no card": no card was ever asked."""
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cu129", (120,)))
+    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run"]
+    assert main([*launch, "--folder", str(tmp_path / "cpu")]) == 0
+    assert "--gpus" not in next((tmp_path / "cpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
+    assert main([*launch, "--gpus", "1", "--folder", str(tmp_path / "gpu")]) == 0
+    assert " --gpus 1 " in next((tmp_path / "gpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
+
+    seen = {}
+    monkeypatch.setattr("tabflow.worker.work", lambda queue, mirror, **options: seen.update(options) or 0)
+    assert main(["work", "--store", str(folder)]) == 0 and seen["gpus"] == 0
+    assert main(["work", "--store", str(folder), "--gpus", "1"]) == 0 and seen["gpus"] == 1
 
 
 def test_every_command_names_its_store():

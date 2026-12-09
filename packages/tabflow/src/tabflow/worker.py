@@ -395,7 +395,7 @@ def work(
     *,
     local: Path | None = None,
     verify_environment: bool = True,
-    gpus: int | None = None,
+    gpus: int = 0,
     benchmark_s: float = 10.0,
     handle_signals: bool = True,
     **launching: Any,
@@ -411,8 +411,8 @@ def work(
             GPUs of the machine (:func:`check_gpus`). Off only in development: records of an environment that
             was not planned cannot be told apart later.
         gpus: The GPUs the launch gave the worker. With one or more, the torch of the environment has to
-            compute on them; with 0 the cards of the machine are not checked; ``None`` for a worker that no
-            launch started, which checks the cards its machine has.
+            compute on them, so a build without CUDA and a machine without a card both end the worker. With
+            0 the cards the machine has are checked all the same, and a build without CUDA passes.
         benchmark_s: Seconds of the machine's micro-benchmark.
         handle_signals: End the running item as preempted when the worker gets SIGTERM or SIGINT.
         **launching: Options of :func:`tabflow.launcher.launch`. A ``stop`` event ends the worker when it is
@@ -427,7 +427,7 @@ def work(
         check_environment(queue.batch)
     profile = machine_profile(benchmark_s)
     store.write_json(f"{MACHINES}/{profile['id']}.json", profile, once=True)
-    if verify_environment and (profile["gpus"] if gpus is None else gpus):
+    if verify_environment and (profile["gpus"] or gpus):
         check_gpus(promised=bool(gpus))
     stop = launching.pop("stop", None) or threading.Event()
     if handle_signals:
