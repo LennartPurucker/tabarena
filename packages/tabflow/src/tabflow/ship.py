@@ -40,6 +40,9 @@ REMOTE_ROOT = "$HOME/tabflow_run"
 REMOTE_PYTHON = "venv/bin/python"
 REMOTE_MIRROR = "mirror"
 """The interpreter and the mirror of a shipped run, below :data:`REMOTE_ROOT`."""
+SETUP_TRIES = 8
+"""How often the setup of a machine tries a read from the store or a call of the package manager, with a longer
+wait after each failure: 10 seconds, then 20, up to 70."""
 MIRROR_LINKS = "mirror.links.json"
 """Below the shipped files: the links of the mirror, by name with their target."""
 TORCH_INDEX = "https://download.pytorch.org/whl/{tag}"
@@ -185,7 +188,10 @@ class Shipped:
         """The shell that builds the venv, and the mirror when one was shipped, below :data:`REMOTE_ROOT`.
 
         A machine that has built this manifest before keeps its venv, which a job that starts again after a
-        preemption relies on. The mirror is copied again each time: copying skips nothing it would need.
+        preemption relies on. The mirror is copied again each time: copying skips nothing it would need. A read
+        from the store and a call of the package manager are tried again when they fail: a new machine runs its
+        own package updates for its first minutes and holds the lock meanwhile, and an object that a later
+        launch writes again cannot be read for a moment.
 
         Args:
             store: The run store as the machine reaches it: ``gs://bucket/prefix`` or a folder.
@@ -207,8 +213,10 @@ class Shipped:
             f'ROOT="{REMOTE_ROOT}"',
             f"fetch() {{ {one}; }}",
             f"fetch_tree() {{ {tree}; }}",
+            f'again() {{ local n=0; until "$@"; do n=$((n + 1)); [ $n -lt {SETUP_TRIES} ] || return 1; '
+            'echo "try $n of $1 failed, waiting"; sleep $((10 * n)); done; }',
             'mkdir -p "$ROOT"',
-            f'fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
+            f'again fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
             'if [ -f "$ROOT/env.done" ] && cmp -s "$ROOT/env.json" "$ROOT/env.done"; then',
             '    echo "the environment of $ROOT/env.json is built"',
             "else",
@@ -237,18 +245,18 @@ class Shipped:
             '            2>/dev/null || MISSING+=("${LIBRARIES[i + 1]}")',
             "    done",
             "    if [ ${#MISSING[@]} -gt 0 ]; then",
-            "        sudo apt-get update -q",
-            '        sudo apt-get install -y -q "${MISSING[@]}"',
+            "        again sudo apt-get update -q",
+            '        again sudo apt-get install -y -q "${MISSING[@]}"',
             "    fi",
             "    for ((i = 0; i < ${#REQUIREMENTS[@]}; i += 2)); do",
-            '        fetch "${REQUIREMENTS[i]}" "$ROOT/requirements.txt"',
+            '        again fetch "${REQUIREMENTS[i]}" "$ROOT/requirements.txt"',
             '        index=(); [ "${REQUIREMENTS[i + 1]}" = "-" ] || index=(--index-url "${REQUIREMENTS[i + 1]}")',
             '        uv pip install --python "$ROOT/venv/bin/python" --no-deps ${index[@]+"${index[@]}"} \\',
             '            -r "$ROOT/requirements.txt"',
             "    done",
             "    for ((i = 0; i < ${#CHECKOUTS[@]}; i += 2)); do",
             '        mkdir -p "$ROOT/src/${CHECKOUTS[i]}"',
-            '        fetch "${CHECKOUTS[i + 1]}" "$ROOT/checkout.tar.gz"',
+            '        again fetch "${CHECKOUTS[i + 1]}" "$ROOT/checkout.tar.gz"',
             '        tar -xzf "$ROOT/checkout.tar.gz" -C "$ROOT/src/${CHECKOUTS[i]}"',
             "    done",
             '    for rel in ${EDITABLE[@]+"${EDITABLE[@]}"}; do',
@@ -265,8 +273,8 @@ class Shipped:
         if self.mirror:
             lines += [
                 'mkdir -p "$ROOT/mirror"',
-                f'fetch_tree {shlex.quote(f"{SHIPPED}/mirror")} "$ROOT/mirror"',
-                f'fetch {shlex.quote(f"{SHIPPED}/{MIRROR_LINKS}")} "$ROOT/mirror.links.json"',
+                f'again fetch_tree {shlex.quote(f"{SHIPPED}/mirror")} "$ROOT/mirror"',
+                f'again fetch {shlex.quote(f"{SHIPPED}/{MIRROR_LINKS}")} "$ROOT/mirror.links.json"',
                 'python3 - "$ROOT/mirror" "$ROOT/mirror.links.json" <<\'PY\'',
                 "import json, os, sys",
                 "for name, target in json.load(open(sys.argv[2])).items():",
@@ -278,6 +286,12 @@ class Shipped:
                 "PY",
             ]
         return "\n".join(lines) + "\n"
+
+
+def _write_changed(storage: Storage, key: str, data: bytes) -> None:
+    """Write a file unless the store holds it with this content."""
+    if storage.read(key) != data:
+        storage.write(key, data)
 
 
 def _link_inside(path: Path, mirror: Path) -> str | None:
@@ -303,6 +317,10 @@ def ship(
     libraries: Mapping[str, str] = SYSTEM_LIBRARIES,
 ) -> Shipped:
     """Write the environment of ``python``, and a run mirror, into a run store.
+
+    What the store holds already is left alone: a file with the content it would get, and a file of the mirror
+    that was not written locally since it was shipped. A second launch into a run therefore writes nothing
+    again, and the machines of the first one, which may be copying these files, read them whole.
 
     Args:
         storage: The storage of the run store.
@@ -350,21 +368,22 @@ def ship(
     requirements = []
     for k, (index, text) in enumerate(sorted(texts.items(), key=lambda entry: entry[0] or "")):
         key = f"{base}/requirements-{k}.txt"
-        storage.write(key, text.encode())
+        _write_changed(storage, key, text.encode())
         requirements.append({"key": key, "index": index})
     manifest = {**described, "requirements": requirements, "code": code}
-    storage.write(f"{base}/env.json", json.dumps(manifest, indent=1).encode())
+    _write_changed(storage, f"{base}/env.json", json.dumps(manifest, indent=1).encode())
     if mirror is not None:
         files = sorted(path for path in Path(mirror).rglob("*") if path.is_file())
         if not files:
             raise ShipError(f"The mirror {mirror} holds no file; `tabflow prepare` fills it.")
-        links = {}
+        links, shipped = {}, storage.list(f"{SHIPPED}/mirror/")
         for path in files:
             name = path.relative_to(mirror).as_posix()
             target = _link_inside(path, Path(mirror))
-            if target is None:
-                storage.put(path, f"{SHIPPED}/mirror/{name}")
-            else:
+            key = f"{SHIPPED}/mirror/{name}"
+            if target is not None:
                 links[name] = target
-        storage.write(f"{SHIPPED}/{MIRROR_LINKS}", json.dumps(links, indent=1, sort_keys=True).encode())
+            elif key not in shipped or path.stat().st_mtime > shipped[key]:
+                storage.put(path, key)
+        _write_changed(storage, f"{SHIPPED}/{MIRROR_LINKS}", json.dumps(links, indent=1, sort_keys=True).encode())
     return Shipped(manifest=f"{base}/env.json", mirror=mirror is not None, code=code)

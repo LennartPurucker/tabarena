@@ -224,3 +224,93 @@ def test_a_shipped_launch_starts_its_worker_in_the_folder_the_machine_built(tmp_
     assert " --mirror mirror " in task["run"]
     assert (planned / SHIPPED / "mirror" / "file").read_text() == "x"
     assert "shipped the environment" in capsys.readouterr().out
+
+
+class _Recording(FolderStorage):
+    """A folder store that writes down every key it is asked to write."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.written: list[str] = []
+
+    def write(self, key: str, data: bytes) -> None:
+        self.written.append(key)
+        super().write(key, data)
+
+    def put(self, local: Path, key: str) -> None:
+        self.written.append(key)
+        super().put(local, key)
+
+
+def test_a_second_launch_into_a_run_writes_nothing_that_its_store_holds(tmp_path):
+    """The machines of the first launch may be copying these files while the second one ships."""
+    checkout = _checkout(tmp_path / "repo")
+    mirror = tmp_path / "mirror"
+    (mirror / "tasks").mkdir(parents=True)
+    (mirror / "tasks" / "a.parquet").write_bytes(b"rows")
+    (mirror / "tasks" / "b.parquet").write_bytes(b"more rows")
+    storage = _Recording(tmp_path / "store")
+    options = {"frozen": _frozen(checkout), "mirror": mirror, "python_version": "3.12", "libraries": LIBRARIES}
+
+    first = ship(storage, **options)
+    assert f"{SHIPPED}/mirror/tasks/a.parquet" in storage.written and first.manifest in storage.written
+    storage.written.clear()
+    assert ship(storage, **options).manifest == first.manifest
+    assert storage.written == []
+
+    # a file of the mirror that was written since it was shipped goes up again, and only that one
+    changed = mirror / "tasks" / "b.parquet"
+    changed.write_bytes(b"other rows")
+    later = storage.list(f"{SHIPPED}/mirror/")[f"{SHIPPED}/mirror/tasks/b.parquet"] + 5
+    os.utime(changed, (later, later))
+    (mirror / "tasks" / "c.parquet").write_bytes(b"new")
+    ship(storage, **options)
+    assert sorted(storage.written) == [f"{SHIPPED}/mirror/tasks/b.parquet", f"{SHIPPED}/mirror/tasks/c.parquet"]
+    assert storage.read(f"{SHIPPED}/mirror/tasks/b.parquet") == b"other rows"
+
+
+def test_the_setup_of_a_machine_tries_again_what_fails_for_a_moment(tmp_path):
+    """A new machine holds the lock of its package manager for its first minutes."""
+    checkout = _checkout(tmp_path / "repo")
+    storage = FolderStorage(tmp_path / "store")
+    sent = ship(storage, frozen=_frozen(checkout), python_version="3.12", libraries=LIBRARIES)
+    home, tools, calls = tmp_path / "home", tmp_path / "tools", tmp_path / "uv_calls"
+    home.mkdir()
+    tools.mkdir()
+    locked = '#!/bin/bash\necho "sudo $*" >> "$UV_CALLS"\n[ "$(grep -c "^sudo" "$UV_CALLS")" -gt 2 ] || exit 100\n'
+    for name, text in (("uv", UV), ("sudo", locked), ("sleep", '#!/bin/bash\necho "sleep $*" >> "$UV_CALLS"\n')):
+        (tools / name).write_text(text)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "UV_CALLS": str(calls), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+
+    built = subprocess.run(  # noqa: S603
+        ["bash", "-c", sent.setup(str(tmp_path / "store"))],  # noqa: S607
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert built.returncode == 0, built.stderr[-2000:]
+    assert [line for line in calls.read_text().splitlines() if line.startswith(("sudo", "sleep"))] == [
+        "sudo apt-get update -q",  # the lock is held
+        "sleep 10",
+        "sudo apt-get update -q",
+        "sleep 20",
+        "sudo apt-get update -q",
+        "sudo apt-get install -y -q nothere9",
+    ]
+    assert "try 1 of sudo failed" in built.stdout
+
+    always = '#!/bin/bash\necho "sudo $*" >> "$UV_CALLS"\nexit 100\n'
+    (tools / "sudo").write_text(always)
+    (home / "tabflow_run" / "env.done").unlink()
+    failed = subprocess.run(  # noqa: S603
+        ["bash", "-c", sent.setup(str(tmp_path / "store"))],  # noqa: S607
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert failed.returncode != 0  # a lock that never frees ends the setup, after eight tries
+    assert calls.read_text().splitlines().count("sleep 70") == 1
