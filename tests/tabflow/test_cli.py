@@ -116,7 +116,7 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     assert main([*launched, "--folder", str(tmp_path / "loose")]) == 0 and not asked
     capsys.readouterr()
     assert main([*launched, "--require-features", "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
-    said = capsys.readouterr().out
+    said = capsys.readouterr().err
     assert "lacks feature cache entries that the items of this launch require: text_tfidf@2 for task_0" in said
     assert "task_4 (3 splits); and 2 more." in said and "task_5" not in said
     assert f"tabflow features --store {folder} --mirror {mirror}" in said
@@ -129,7 +129,7 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
     monkeypatch.setattr("tabflow.ship.ship", lambda *args, **kwargs: pytest.fail("shipped before the mirror was read"))
     shipped = [*launched, "--ship", "--require-features", "--folder", str(tmp_path / "shipped")]
-    assert main(shipped) == 2 and "lacks feature cache entries" in capsys.readouterr().out
+    assert main(shipped) == 2 and "lacks feature cache entries" in capsys.readouterr().err
     assert asked[-1] == (str(mirror), (), ()) and not (tmp_path / "shipped").exists()
 
     # a mirror that is no folder here: a typo on this machine, the disk of the workers on a cluster
@@ -137,9 +137,9 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     far = ["launch", "--store", str(folder), "--mirror", gone, "--dry-run", "--require-features"]
     count = len(asked)
     assert main([*far, "--backend", "local", "--folder", str(tmp_path / "typo")]) == 2
-    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().err
     assert main([*far, "--backend", "skypilot", "--ship", "--folder", str(tmp_path / "typo")]) == 2
-    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().err
     assert not (tmp_path / "typo").exists()
     assert main([*far, "--backend", "slurm", "--folder", str(tmp_path / "cluster")]) == 0
     assert "are not checked before it starts" in capsys.readouterr().out and len(asked) == count
@@ -416,6 +416,11 @@ def test_features_refuses_the_arguments_it_would_ignore(flow, tmp_path, capsys):
     assert main([*features, "--dry-run"]) == 2
     assert "on this machine there is none" in capsys.readouterr().err
     assert not (tmp_path / "mirror" / "features").exists(), "nothing was computed"
+    # a card without a GPU to put it in, as for a launch: the machine would have none
+    card = ["--backend", "skypilot", "--dry-run", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "job")]
+    assert main([*features, *card]) == 2
+    assert "names the card of a machine with --gpus, and this one has none" in capsys.readouterr().err
+    assert not (tmp_path / "job").exists()
 
 
 def test_rerun_asks_for_one_more_attempt_of_the_failures_it_is_narrowed_to(flow, capsys):
@@ -500,7 +505,7 @@ def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read
     launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--mirror", str(mirror), "--dry-run"]
 
     assert main([*launched, "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
-    said = capsys.readouterr().out
+    said = capsys.readouterr().err
     assert "lacks what the items of this launch read: the weights toy/net@abc of ForkToy" in said
     assert f"tabflow prepare --store {folder} --mirror {mirror}" in said
     assert not (tmp_path / "refused").exists()  # nothing was written or started
@@ -588,6 +593,14 @@ def test_certify_on_a_backend_is_one_job_that_runs_the_same_command_there(tmp_pa
     printed = capsys.readouterr().out
     assert "would run: sky jobs launch" in printed and "--collect" in printed
     assert not (store / "launches").exists()  # a dry run starts nothing and records nothing
+    # the card that is named is the card of the machine, and a card without a GPU is refused
+    assert main([*args, *sky[:-1], str(tmp_path / "large"), "--accelerator", "RTXPRO6000"]) == 0
+    (task_file,) = (tmp_path / "large").glob("certify-*.yaml")
+    assert yaml.safe_load(task_file.read_text())["resources"]["accelerators"] == {"RTXPRO6000": 1}
+    no_gpu = ["--backend", "skypilot", "--dry-run", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "no")]
+    assert main([*args, *no_gpu]) == 2
+    assert "names the card of a machine with --gpus, and this one has none" in capsys.readouterr().err
+    assert not (tmp_path / "no").exists()
 
 
 def test_certify_sends_the_dataset_of_the_large_tier_to_the_machine(tmp_path, monkeypatch, capsys):

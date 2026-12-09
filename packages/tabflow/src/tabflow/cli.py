@@ -244,12 +244,11 @@ def _estimate(args: argparse.Namespace) -> int:
 
 
 def _launch(args: argparse.Namespace) -> int:
-    from tabflow.backends import DEFAULT_ACCELERATOR, Launch, submit
+    from tabflow.backends import Launch, submit
 
     store = RunStore.open(args.store)
-    if _refused_launch(args, store):
+    if _refused_card(args) or _refused_launch(args, store):
         return 2
-    args.accelerator = args.accelerator or DEFAULT_ACCELERATOR
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
     shipped: dict = {}
     if args.ship:
@@ -258,8 +257,6 @@ def _launch(args: argparse.Namespace) -> int:
 
         # A machine builds what is shipped for minutes; a worker there would only then find another environment.
         check_environment(store.batch())
-    if _refused_card(args):
-        return 2
     if args.ship:
         sent = ship(store.storage, mirror=args.mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
@@ -309,21 +306,13 @@ NO_FEATURES_TO_REQUIRE = (
 
 
 def _refused_launch(args: argparse.Namespace, store: RunStore) -> bool:
-    """Whether a launch asks for what cannot run, or its mirror lacks what its items read; says why."""
-    problem = None
+    """Whether a launch requires features it cannot read, or its mirror lacks what its items read; says why."""
     if args.require_features and not args.mirror:
         problem = NO_FEATURES_TO_REQUIRE
-    elif args.accelerator and not args.gpus:
-        problem = (
-            f"--accelerator {args.accelerator} names the card of a launch with --gpus, and this launch has none: "
-            "its machines would have no GPU."
-        )
+    else:
+        problem = _mirror_problem(args, store) if args.mirror else None
     if problem:
         print(problem, file=sys.stderr)
-        return True
-    problem = _mirror_problem(args, store) if args.mirror else None
-    if problem:
-        print(problem)
     return problem is not None
 
 
@@ -365,18 +354,27 @@ def _mirror_problem(args: argparse.Namespace, store: RunStore) -> str | None:
 
 
 def _refused_card(args: argparse.Namespace) -> bool:
-    """Whether the torch of this environment cannot compute on the GPU of a launch; says why.
+    """Whether the machines of a launch, of ``features`` or of ``certify`` cannot have the card they name; says why.
 
-    A SkyPilot launch that ships this environment names its card. A launch on this machine or on SLURM runs in
-    this environment on a card that is not named here, so it is asked about the build alone.
+    A card is the card of a machine with a GPU: without ``--gpus`` the machine would have none, so naming one is
+    refused, and a machine with a GPU that names none gets the card of the GPU track. A SkyPilot launch that
+    ships this environment names its card, and the torch of this environment has to compute on it. A launch on
+    this machine or on SLURM runs in this environment on a card that is not named here, so it is asked about
+    the build alone.
     """
-    from tabflow.backends import card_problem
+    from tabflow.backends import DEFAULT_ACCELERATOR, card_problem
 
     problem = None
-    if args.gpus and args.backend == "skypilot" and args.ship:
-        problem = card_problem(args.accelerator)
+    if args.accelerator and not args.gpus:
+        problem = (
+            f"--accelerator {args.accelerator} names the card of a machine with --gpus, and this one has none: "
+            "it would have no GPU."
+        )
+    elif args.gpus and args.backend == "skypilot" and args.ship:
+        problem = card_problem(args.accelerator or DEFAULT_ACCELERATOR)
     elif args.gpus and args.backend != "skypilot":
         problem = card_problem(None)
+    args.accelerator = args.accelerator or DEFAULT_ACCELERATOR
     if problem:
         print(problem, file=sys.stderr)
     return problem is not None
@@ -689,7 +687,7 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
         sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
         sub.add_argument("--instance-type", help="SkyPilot: the machine type")
-        sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of the machine with --gpus")
+        sub.add_argument("--accelerator", help="SkyPilot: the GPU of the machine with --gpus; L4 when not named")
         sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
         sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
         sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")

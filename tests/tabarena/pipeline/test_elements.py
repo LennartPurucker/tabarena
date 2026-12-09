@@ -29,6 +29,8 @@ def test_a_reference_rebuilds_its_element():
     splitter = DefaultValidation(folds=5, temporal="forward", rare="fit_only")
     ref = ref_of(splitter)
     assert (ref.id, ref.version) == ("default_validation", 2)
+    # the sampler draws with the function of the holdout splitter: a change of its ties is a version of all three
+    assert ref_of(StratifiedSubsample(max_rows=10)).version == 3
     assert ref.params["folds"] == 5 and ref.params["stop_fraction"] is None
     assert from_ref(ref) == splitter
     assert from_ref({"id": "holdout", "version": 3, "params": {"fraction": 0.25}}) == Holdout(0.25)
@@ -131,7 +133,9 @@ def test_stratified_positions():
     assert {tuple(share) for share in shares} == {(0, 2, 0), (1, 1, 0), (0, 1, 1)}
     # the order of tied classes is drawn after the rows: a sample without a tie has the rows it always had
     seven_three = pd.Series(["a"] * 7 + ["b"] * 3)
-    assert stratified_positions(seven_three, n=4, keep_whole=None, seed=1).tolist() == [0, 1, 5, 9]
+    drawn = [stratified_positions(seven_three, n=4, keep_whole=None, seed=seed).tolist() for seed in (1, 2, 3)]
+    # seeds 2 and 3 give other rows when the order of the classes is drawn before the rows
+    assert drawn == [[0, 1, 5, 9], [2, 5, 6, 7], [2, 5, 6, 8]]
 
 
 def test_samplers():

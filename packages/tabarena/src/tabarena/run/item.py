@@ -50,6 +50,7 @@ if TYPE_CHECKING:
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
+    from tabarena.pipeline.features import FeatureSteps
     from tabarena.run.work import WorkBatch, WorkItem
 
 DATA_FOLDER = "data"
@@ -249,10 +250,11 @@ def features_lacking(
     looks at the files of the mirror and computes nothing, so it finds a step without any entry for a task and
     split: a cache that was not built or fetched for the batch, or the entries of another version of the step.
     An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
-    row step has an entry only where no earlier step reads its columns, and is looked at only there. A split
-    step is expected to have one on every task that has columns for it, by what the task declares: a pipeline
-    whose earlier step takes all those columns away leaves the later step without an entry and without a use,
-    and this reports it as lacking.
+    row step has an entry only where it is the first to read every one of its columns
+    (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
+    step is expected to have one on every task with a column for it that no earlier step reads. Behind steps
+    that read all of its columns it is not looked at: only the run shows what they left of them, and an item
+    fails on its machine where the entry is missing.
 
     Args:
         batch: The planned items.
@@ -265,7 +267,7 @@ def features_lacking(
     """
     mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
     cache = FeatureCache(None, mirror / "features")
-    steps_of: dict[tuple, tuple] = {}
+    steps_of: dict[tuple, FeatureSteps] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
     splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
@@ -274,11 +276,11 @@ def features_lacking(
             continue
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
         if method not in steps_of:
-            steps_of[method] = build(item.method, item.config, item.study).settings.pipeline.features.steps
+            steps_of[method] = build(item.method, item.config, item.study).settings.pipeline.features
         if item.task.name not in tasks:
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
-        task, taken = tasks[item.task.name], set()
+        task, features = tasks[item.task.name], steps_of[method]
         bound = cache.bound(
             dataset=task.name,
             data_fp=task.spec.fingerprints.data,
@@ -286,24 +288,23 @@ def features_lacking(
             repeat=item.repeat,
             fold=item.fold,
         )
-        for _, step in steps_of[method]:
-            columns = step.consumes(task.info) if step.scope != "fold" else []
-            ref, first = ref_of(step), not set(columns) & taken
-            taken |= set(columns)
-            # a value or row step is looked at where it is the first on its columns, which differs by pipeline
-            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), first, task.name, item.repeat, item.fold)
-            if not step.cached or not columns or key in looked:
+        by_dataset = features.dataset_cached(task.info)
+        for name, (columns, fresh) in features.first_reads(task.info).items():
+            step = features[name]
+            ref = ref_of(step)
+            # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
+            expected = step.cached and (bool(fresh) if step.scope == "split" else name in by_dataset)
+            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold)
+            if not expected or key in looked:
                 continue
             looked.add(key)
             if step.scope == "split":
                 held = any(
                     p.suffix == ".parquet" for pattern in bound.patterns(step) for p in cache.local.glob(pattern)
                 )
-            elif first:
+            else:
                 paths = bound.paths(step, list(columns), upstream=[], rows_hash="")
                 held = all((cache.local / path).exists() for path in paths.values())
-            else:
-                continue
             if not held:
                 splits.setdefault((f"{ref.id}@{ref.version}", task.name), set()).add((item.repeat, item.fold))
     return [

@@ -84,7 +84,13 @@ def check_row_sampler(
 
 
 def _another_sample_exists(sizes: np.ndarray | None, taken: np.ndarray | None) -> bool:
-    """Whether a sample that left rows out shows a second sample of its shape; rows per unit, and those taken."""
+    """Whether a sample that left rows out shows a second sample of its shape; rows per unit, and those taken.
+
+    A second sample is seen where a unit is taken in part, or where a unit that was left out is no larger than
+    one that was taken. That misses some: a sampler that takes the smallest units for every seed passes next to
+    a unit that is large against the sample. Asking for more than this fails the default sampler on layouts
+    where it draws the larger unit for few seeds.
+    """
     if sizes is None or sizes.max() * 4 <= taken.sum():
         return True
     whole, left = (taken == sizes) & (taken > 0), taken == 0
