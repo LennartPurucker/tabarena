@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 
 import yaml
-from tabflow.backends import commands, render_skypilot, render_slurm
+from tabflow.backends import card_problem, commands, render_skypilot, render_slurm, torch_kernels
 
 from tabflow import (
     Launch,
@@ -112,3 +112,27 @@ def test_commands_and_what_a_launch_leaves_in_the_store(flow, tmp_path):
     assert ran == [["sbatch", str(tmp_path / "tabflow-test.sbatch")]]
     assert (record["backend"], record["workers"], record["commands"]) == ("slurm", 3, ran)
     assert record["lock_hash"] and "tabarena" in record["code_shas"]
+
+
+def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypatch):
+    builds = {
+        "cu126": ("2.13.0+cu126", (50, 60, 70, 75, 80, 86, 90)),
+        "cu129": ("2.13.0+cu129", (75, 80, 86, 90, 100, 120)),
+        "none": None,
+    }
+
+    def problem(card: str, build: str) -> str | None:
+        monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: builds[build])
+        return card_problem(card)
+
+    assert problem("L4", "cu126") is None and problem("L4", "cu129") is None, "sm_86 kernels run on sm_89"
+    assert problem("H100", "cu126") is None and problem("T4", "cu129") is None
+    refused = problem("RTXPRO6000", "cu126")
+    assert "torch 2.13.0+cu126" in refused and "none that runs on RTXPRO6000 (sm_120)" in refused
+    assert problem("RTXPRO6000", "cu129") is None
+    assert problem("B200", "cu126") is not None and problem("B200", "cu129") is None
+    assert problem("a card of tomorrow", "cu126") is None, "a card without a known capability is the worker's to check"
+    assert problem("RTXPRO6000", "none") is None, "no torch, or a build without kernels: nothing to compare"
+    monkeypatch.undo()
+    found = torch_kernels()
+    assert found is None or (found[0] and all(arch >= 30 for arch in found[1]))

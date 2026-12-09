@@ -18,7 +18,10 @@ tabflow triage   --store gs://bucket/runs/lightgbm --worklists triage/
 ```
 
 `plan` writes `batch.json` with the lock hash and the code sha of the environment it ran in. A worker in
-another environment refuses to run. `launch` can be repeated: it adds workers, and they pick up whatever is
+another environment refuses to run, and so does one on a machine whose GPU the installed torch cannot compute
+on: a build of torch holds kernels for a list of cards (the CUDA 12.6 build of torch 2.13 for none that runs on
+an RTX PRO 6000, the 12.9 build for the L4 and that card), and `launch --ship --gpus` asks the same of the card
+it names before it starts a machine. `launch` can be repeated: it adds workers, and they pick up whatever is
 left.
 
 `estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run

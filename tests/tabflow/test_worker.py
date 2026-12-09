@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import os
+import shutil
+import subprocess
 import threading
+from types import SimpleNamespace
 
 import pytest
 from data_foundry.task import TaskRef
 from tabflow.progress import progress
 from tabflow.worker import (
+    check_gpus,
     fork_certified,
     has_scheduler_id,
     machine_profile,
@@ -313,6 +318,43 @@ def test_a_worker_refuses_a_batch_planned_for_another_environment(flow):
     check_environment(dataclasses.replace(batch, lock_hash=lock_hash(), code_sha=code_sha()))
     with pytest.raises(EnvironmentMismatchError):
         check_environment(dataclasses.replace(batch, lock_hash=lock_hash(), code_sha="other"))
+
+
+def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
+    def ends(code: int, said: str):
+        return lambda *args, **kwargs: SimpleNamespace(returncode=code, stderr=said)
+
+    def hangs(*args, **kwargs):
+        raise subprocess.TimeoutExpired("probe", 1.0)
+
+    check_gpus(run=ends(0, ""))
+    said = "a warning\ntorch 2.13.0+cu126 (kernels for sm_90) on RTX: CUDA error: no kernel image is available"
+    with pytest.raises(EnvironmentMismatchError, match="on RTX: CUDA error: no kernel image is available"):
+        check_gpus(run=ends(1, said))
+    with pytest.raises(EnvironmentMismatchError, match="did not end within 1 seconds"):
+        check_gpus(run=hangs, timeout_s=1.0)
+    if shutil.which("nvidia-smi") is None:  # the probe itself: no torch is no problem, a torch without a card is one
+        if importlib.util.find_spec("torch") is None:
+            check_gpus()
+        else:
+            with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine"):
+                check_gpus()
+
+    # a worker on a machine with a GPU asks before it takes an item
+    def refuse() -> None:
+        raise EnvironmentMismatchError("no kernels for this card")
+
+    profile = machine_profile(0.02)
+    monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
+    monkeypatch.setattr("tabflow.worker.check_gpus", refuse)
+    monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 1})
+    batch = flow.batch(flow.item())
+    with pytest.raises(EnvironmentMismatchError, match="no kernels for this card"):
+        _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True)
+    assert flow.store.status(flow.item()) == "missing"
+    monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 0})
+    assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True) == 0
+    assert flow.store.status(flow.item()) == "done"
 
 
 def test_a_worker_ends_when_it_is_told_to_and_when_its_gpu_is_not_free(flow, monkeypatch):

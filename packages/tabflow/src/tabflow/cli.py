@@ -164,6 +164,8 @@ def _features(args: argparse.Namespace) -> int:
         print("--dry-run prints the job of a backend: on this machine there is none.", file=sys.stderr)
         return 2
     if args.backend != "local":
+        if _refused_card(args):
+            return 2
         name = time.strftime("features-%Y%m%d-%H%M%S")
 
         def command(mirror: str | None) -> list[str]:
@@ -256,6 +258,8 @@ def _launch(args: argparse.Namespace) -> int:
 
         # A machine builds what is shipped for minutes; a worker there would only then find another environment.
         check_environment(store.batch())
+        if _refused_card(args):
+            return 2
         sent = ship(store.storage, mirror=args.mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
         shipped = {"python": REMOTE_PYTHON, "workdir": REMOTE_ROOT}
@@ -294,6 +298,16 @@ def _launch(args: argparse.Namespace) -> int:
         count = sum(item.machine == tier for item in wanted)
         print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
     return 0
+
+
+def _refused_card(args: argparse.Namespace) -> bool:
+    """Whether the torch this machine ships cannot compute on the card of a SkyPilot launch; says why."""
+    from tabflow.backends import card_problem
+
+    problem = card_problem(args.accelerator) if args.ship and args.gpus and args.backend == "skypilot" else None
+    if problem:
+        print(problem, file=sys.stderr)
+    return problem is not None
 
 
 CERTIFICATES = "certificates"
@@ -394,6 +408,8 @@ def _certify(args: argparse.Namespace) -> int:
             out += ["--mirror", mirror]
         return [*out, *_certify_arguments(args)]
 
+    if _refused_card(args):
+        return 2
     _on_a_machine(args, store, name, folder, mirror, command, methods=tuple(args.method))
     print(f"when the job is done: tabflow certify --store {args.store} --collect")
     return 0

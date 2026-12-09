@@ -20,6 +20,46 @@ import yaml
 from tabarena.run import code_shas, lock_hash
 from tabflow.store import LAUNCHES
 
+CARDS = {"T4": 75, "A100": 80, "A100-80GB": 80, "L4": 89, "H100": 90, "B200": 100, "RTXPRO6000": 120}
+"""The CUDA compute capability of the cards a SkyPilot launch names: ten times the major version plus the minor."""
+
+
+def torch_kernels() -> tuple[str, tuple[int, ...]] | None:
+    """The version of the installed torch and the compute capabilities it holds kernels for.
+
+    ``None`` without torch, and for a build that names none, as a CPU build.
+    """
+    try:
+        import torch
+
+        flags = torch._C._cuda_getArchFlags()  # readable on a machine without a GPU, unlike `get_arch_list`
+    except (ImportError, AttributeError):
+        return None
+    built = tuple(int(flag[3:]) for flag in (flags or "").split() if flag.startswith("sm_") and flag[3:].isdigit())
+    return (torch.__version__, built) if built else None
+
+
+def card_problem(accelerator: str) -> str | None:
+    """Why the installed torch cannot compute on a card; ``None`` when it can, and when that is not known here.
+
+    Kernels run on a card of their major compute capability and of their minor version or a later one. The
+    check needs no machine, so a launch that ships this environment asks before it starts one. A worker
+    computes on the card it got (:func:`tabflow.worker.check_gpus`), whatever its name.
+    """
+    card, found = CARDS.get(accelerator), torch_kernels()
+    if card is None or found is None:
+        return None
+    version, built = found
+    if any(arch // 10 == card // 10 and arch <= card for arch in built):
+        return None
+    return (
+        f"torch {version} of this environment holds kernels for {', '.join(f'sm_{arch}' for arch in built)} and "
+        f"none that runs on {accelerator} (sm_{card}): every item would fail on that card. Install the build of "
+        "this torch version for a later CUDA (its tag, such as +cu129, names the wheel index), then plan and "
+        "launch again."
+    )
+
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 

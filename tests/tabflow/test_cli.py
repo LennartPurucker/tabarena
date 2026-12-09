@@ -342,6 +342,20 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
 
 
+def test_a_launch_that_ships_refuses_a_card_the_installed_torch_has_no_kernels_for(flow, tmp_path, capsys, monkeypatch):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(dataclasses.replace(flow.batch(flow.item()), **_here()))
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cu126", (75, 80, 86, 90)))
+    sky = ["--backend", "skypilot", "--gpus", "1", "--ship", "--dry-run", "--accelerator", "RTXPRO6000"]
+
+    assert main(["launch", "--store", str(folder), *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    features = ["features", "--store", str(folder), "--mirror", str(tmp_path / "mirror")]
+    assert main([*features, *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    assert not (tmp_path / "launch").exists() and not (folder / "shipped").exists(), "nothing shipped, no job written"
+
+
 def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read(flow, tmp_path, capsys, monkeypatch):
     folder, mirror = flow.tmp / "run", tmp_path / "mirror"
     mirror.mkdir()
