@@ -97,11 +97,18 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     planned_today = tuple(
         dataclasses.replace(item, budget=looser, study={"calibration": None}, machine="large") for item in batch.items
     )
-    today = dataclasses.replace(batch, items=planned_today)
+    planned_today = tuple(dataclasses.replace(item, preemptible=not item.preemptible) for item in planned_today)
+    today = dataclasses.replace(batch, items=planned_today, lock_hash=lock_hash(), code_sha=code_sha())
     replanned = rerun_batch(flow.store, worklists, batch, replanned=today)
     assert [item.key for item in replanned.items] == [item.key for item in rerun.items], "the same attempts"
     assert {(item.budget, item.machine) for item in replanned.items} == {(looser, "large")}
     assert all(item.study == {"calibration": None} for item in replanned.items)
+    assert {item.preemptible for item in replanned.items} == {not batch.items[0].preemptible}
+    with pytest.raises(ValueError, match="another environment or from other code"):
+        rerun_batch(flow.store, worklists, batch, replanned=dataclasses.replace(today, code_sha="older"))
+    other_study = tuple(dataclasses.replace(item, study_name="other") for item in planned_today)
+    with pytest.raises(ValueError, match="under the study other, and the run under"):
+        rerun_batch(flow.store, worklists, batch, replanned=dataclasses.replace(today, items=other_study))
     only_others = dataclasses.replace(today, items=tuple(item for item in planned_today if item.config != 5))
     with pytest.raises(ValueError, match="lacks ForkToy"):
         rerun_batch(flow.store, worklists, batch, replanned=only_others)

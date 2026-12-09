@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
@@ -163,6 +164,10 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     )
     assert set(board.values()) == {3_600.0}
     assert smoke.budget.large_above_cells == context.policy.large_above_cells, "and runs on the tier of the board"
+    wide = SimpleNamespace(split_facts=[SimpleNamespace(n_train=200_000)], info=SimpleNamespace(features=range(400)))
+    on_board, in_smoke = context.policy.budget(wide), smoke.budget.budget(wide)
+    assert (on_board.predict_s, context.policy.machine(wide)) == (36_000.0, "large"), "80 million train cells"
+    assert (in_smoke.fit_s, in_smoke.predict_s, smoke.budget.machine(wide)) == (1_800.0, 36_000.0, "large")
     pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
     assert pipeline.validation == DefaultValidation(folds=3)
     small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS)

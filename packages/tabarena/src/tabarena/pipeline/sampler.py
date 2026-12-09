@@ -49,7 +49,8 @@ class StratifiedSubsample:
     cells bound leaves ``min_rows`` rows, however wide the task is.
 
     The sampling unit is kept whole while the sample then holds two units or more. Rows of a single unit cannot
-    be split by unit for validation, so the rows are then drawn across the units and no unit is whole.
+    be split by unit for validation, so the rows are then drawn across the units and no unit is whole. The rule
+    counts units and not classes: a sample of two whole units can hold a class in one of them only.
     """
 
     max_rows: int

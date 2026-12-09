@@ -153,6 +153,16 @@ def _features(args: argparse.Namespace) -> int:
 
     store = RunStore.open(args.store)
     cache = FeatureCache(args.publish, Path(args.mirror) / FEATURES)
+    if args.backend != "local" and (args.collect or args.keep or args.publish):
+        print(
+            "A machine of a backend computes the entries into the run store and nothing else: --collect and "
+            "--publish follow on this machine when its job is done.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.backend == "local" and args.dry_run:
+        print("--dry-run prints the job of a backend: on this machine there is none.", file=sys.stderr)
+        return 2
     if args.backend != "local":
         name = time.strftime("features-%Y%m%d-%H%M%S")
 
@@ -511,6 +521,9 @@ def _rerun_failed(args: argparse.Namespace) -> int:
 def _triage(args: argparse.Namespace) -> int:
     from tabflow.triage import triage, untriaged
 
+    if (args.replan or args.earlier_rerun) and not args.rerun_store:
+        print("--replan and --earlier-rerun state how --rerun-store plans: name the store to plan.", file=sys.stderr)
+        return 2
     store = RunStore.open(args.store)
     for (method, version), entries in triage(store, args.worklists).items():
         waiting = sum(entry["count"] for entry in entries if entry["status"] == "open")
@@ -533,7 +546,11 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
     planned = store.batch()
     earlier = [RunStore.open(url) for url in args.earlier_rerun or ()]
     shared = {"earlier": earlier, "replanned": RunStore.open(args.replan).batch() if args.replan else None}
-    rerun = rerun_batch(store, args.worklists, planned, **shared)
+    try:
+        rerun = rerun_batch(store, args.worklists, planned, **shared)
+    except ValueError as error:  # a plan to rerun from that does not fit the run
+        print(error, file=sys.stderr)
+        return None
     gated = sorted({item.method for item in rerun.items if item.certificate})
     if not gated:
         return rerun

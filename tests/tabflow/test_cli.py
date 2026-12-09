@@ -12,7 +12,7 @@ from tabflow.cli import main, parser
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import ENV_CERTIFICATES, gate_names
-from tabarena.run import record_failure, run_item
+from tabarena.run import code_sha, lock_hash, record_failure, run_item
 from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 from tests.tabarena.store.helpers import RELEASE, register_toys, release
@@ -270,10 +270,37 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
 
     # the fix is in the plan: the items are planned again into a store, and the rerun takes its limits from there
     longer = dataclasses.replace(raised.budget, predict_s=raised.budget.predict_s + 600.0)
-    RunStore.open(flow.tmp / "plan").save_batch(flow.batch(dataclasses.replace(raised, budget=longer)))
+    today = dataclasses.replace(flow.batch(dataclasses.replace(raised, budget=longer)), **_here())
+    RunStore.open(flow.tmp / "plan").save_batch(today)
     assert main([*triage, "--rerun-store", str(flow.tmp / "replanned"), "--replan", str(flow.tmp / "plan")]) == 0
     (replanned,) = RunStore.open(flow.tmp / "replanned").batch().items
     assert (replanned.key, replanned.budget, replanned.certificate) == (raised.retry().key, longer, key)
+
+    # a plan that does not fit the run is an error line and plans nothing, and so is --replan with no store to plan
+    capsys.readouterr()
+    RunStore.open(flow.tmp / "empty").save_batch(dataclasses.replace(today, items=()))
+    assert main([*triage, "--rerun-store", str(flow.tmp / "unfit"), "--replan", str(flow.tmp / "empty")]) == 2
+    assert "The plan to rerun from lacks ForkToy" in capsys.readouterr().err
+    assert not (flow.tmp / "unfit").exists()
+    assert main([*triage, "--replan", str(flow.tmp / "plan")]) == 2
+    assert "name the store to plan" in capsys.readouterr().err
+
+
+def _here() -> dict[str, str]:
+    """The environment and the code a plan of this process is made for."""
+    return {"lock_hash": lock_hash(), "code_sha": code_sha()}
+
+
+def test_features_refuses_the_arguments_it_would_ignore(flow, tmp_path, capsys):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    features = ["features", "--store", str(folder), "--mirror", str(tmp_path / "mirror")]
+
+    assert main([*features, "--backend", "skypilot", "--dry-run", "--collect"]) == 2
+    assert "follow on this machine" in capsys.readouterr().err
+    assert main([*features, "--dry-run"]) == 2
+    assert "on this machine there is none" in capsys.readouterr().err
+    assert not (tmp_path / "mirror" / "features").exists(), "nothing was computed"
 
 
 def test_rerun_asks_for_one_more_attempt_of_the_failures_it_is_narrowed_to(flow, capsys):

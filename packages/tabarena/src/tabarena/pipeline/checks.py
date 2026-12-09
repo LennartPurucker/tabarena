@@ -41,7 +41,11 @@ if TYPE_CHECKING:
 def check_row_sampler(
     sampler: RowSampler, cases: Iterable[tuple[TrainIndex, RowBudget | None]], ctx: Any = None
 ) -> None:
-    """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole."""
+    """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole.
+
+    One whole unit cannot be split by unit for validation. A sample smaller than two of the largest units may
+    therefore hold rows of two units or more in place of whole ones.
+    """
     for rows, budget in cases:
 
         def draw(seed: int, rows: Any = rows, budget: Any = budget) -> np.ndarray:
@@ -63,8 +67,10 @@ def check_row_sampler(
             assert np.array_equal(picked, draw(2)), "a sampler that is not seeded gives the same rows for every seed"
         unit = rows.sampling_unit
         if unit is not None and len(picked) >= unit.value_counts().min():
-            taken = unit.iloc[picked].value_counts()
-            assert (taken == unit.value_counts().loc[taken.index]).all(), "the sampling unit is taken whole"
+            sizes, taken = unit.value_counts(), unit.iloc[picked].value_counts()
+            whole = bool((taken == sizes.loc[taken.index]).all())
+            across = len(picked) < 2 * sizes.max() and len(taken) >= 2
+            assert whole or across, "the sampling unit is taken whole"
         assert np.array_equal(picked, draw(1, rows=_relabelled(rows))), "other class or unit names give the same rows"
 
 

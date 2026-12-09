@@ -194,11 +194,17 @@ def rerun_batch(
             or an element of a study) reaches the rerun. ``None`` reruns every item as it was planned.
 
     Raises:
-        ValueError: ``replanned`` is a plan of another release, or lacks an item to rerun.
+        ValueError: ``replanned`` is a plan of another release, of another environment or of other code than
+            this one, lacks an item to rerun, or states one under another study than the run.
     """
     batch = batch or store.batch()
     if replanned is not None and replanned.release != batch.release:
         raise ValueError(f"The plan to rerun from is of {replanned.release}, and the run is of {batch.release}.")
+    if replanned is not None and (replanned.lock_hash, replanned.code_sha) != (lock_hash(), code_sha()):
+        raise ValueError(
+            "The plan to rerun from was made in another environment or from other code than this one, which the "
+            "rerun is planned for: plan the items again here."
+        )
     today = None if replanned is None else {(item.method, base_key(item)): item for item in replanned.items}
     methods, keys = set(), set()
     for failure in failures(store, batch):
@@ -224,6 +230,12 @@ def rerun_batch(
             if at not in today:
                 raise ValueError(f"The plan to rerun from lacks {at[0]} on {at[1]}: plan the items of the run again.")
             now = today[at]
+            if now.study_name != item.study_name:
+                raise ValueError(
+                    f"The plan to rerun from states {at[0]} on {at[1]} under the study "
+                    f"{now.study_name or '(none)'}, and the run under {item.study_name or '(none)'}: plan the "
+                    "items again under the study of the run."
+                )
             item = dataclasses.replace(
                 item, budget=now.budget, study=now.study, machine=now.machine, preemptible=now.preemptible
             )
