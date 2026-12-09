@@ -34,6 +34,10 @@ fix, never something to sign off:
   a root of its own, and give that plan to the rerun (``tabflow triage --rerun-store ... --replan <its run
   store>``), so the failed items run again under the study as it is now.
 
+A smoke test of one method on a few tasks is the same three steps with ``plan --method NAME --dataset TASK``
+(both repeat): ``evaluate`` writes the board of the tasks the run stores planned. The feature cache of the study
+serves any method, because an entry is keyed by the step, the dataset build, the split and the sampled rows.
+
 The default roster holds one method of every kind the run path treats differently: three CPU models with a second
 config, so tuning and the ensemble have something to choose from, a system, a network on a GPU and two foundation
 models. ``--method NAME`` or ``--method NAME=CONFIGS`` names another roster. The results are those of a study, so
@@ -177,6 +181,20 @@ def _counts(run: Path) -> dict[str, int]:
     return counts
 
 
+def _planned_subset(pilot, runs: list[Path]):
+    """The subset ``pilot`` on the tasks the run stores planned, and their number.
+
+    A plan with ``--dataset`` names some tasks of the release. The board of such a run is of those tasks: on the
+    whole subset every method would lack the items nobody planned.
+    """
+    import dataclasses
+
+    from tabarena.run import WorkBatch
+
+    planned = {item.task.name for run in runs for item in WorkBatch.load(run / "batch.json").items}
+    return dataclasses.replace(pilot, tasks=lambda spec: pilot.tasks(spec) and spec.name in planned), len(planned)
+
+
 def _figure(board, path: Path, title: str) -> None:
     """The Elo of every entry of a leaderboard with its interval, best on top.
 
@@ -292,12 +310,16 @@ def _evaluate(args: argparse.Namespace) -> int:
         return 1
 
     context = TabArenaV0pt2Context(args.release).of_study(STUDY, n_configs=counts)
+    subset, planned = _planned_subset(context.subset("pilot"), runs)
+    of_release = len(context.tasks("pilot"))
+    if planned < of_release:
+        print(f"The run stores planned {planned:,} of the {of_release:,} tasks of the release: the board is of those.")
     store = ResultStore(bucket, ARENA).of_study(STUDY)
     first = [args.reference] if args.reference else []
     reference = tuple(f"{name} (default)" for name in dict.fromkeys([*first, *counts]))
     # With failures allowed, an entry stays on the board whatever share of its cells is imputed.
     settings = EvaluationSettings(reference=reference, max_imputed_share=1.0 if unfinished else 0.0)
-    evaluation = context.evaluate(store, list(counts), subset="pilot", settings=settings, workers=args.workers)
+    evaluation = context.evaluate(store, list(counts), subset=subset, settings=settings, workers=args.workers)
     for method, state in evaluation.states.items():
         print(f"{method}: {state.state}. {state.why}")
     states = {state.state for state in evaluation.states.values()}
