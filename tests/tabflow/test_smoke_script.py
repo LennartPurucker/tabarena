@@ -135,6 +135,16 @@ def test_the_script_plans_some_tasks_and_evaluates_them(tmp_path, monkeypatch, c
         assert "plan a second config" not in said and "imputed cells" not in said and "smoke run passed" not in said
         assert sorted(pd.read_csv(out / "results.csv").dataset) == ["toy_binary", "toy_reg"]
 
+    # with a board left: the method with a failed item is not on it, and no cell of the others is imputed
+    failing = {"crashed": ["ToyCalibrated"]}
+    code, said, out = ran(
+        "left_out", "ToySystem", "ToyTuned=2", "ToyCalibrated", failing=failing, flags=("--allow-failures",)
+    )
+    assert code == 1 and "Planned items did not finish: this is no result of a smoke run." in said
+    board = pd.read_csv(out / "leaderboard.csv", index_col=0)
+    assert len(board) == 6 and not any("ToyCalibrated" in entry for entry in board.index)
+    assert (board.imputed == 0).all()
+
     code, said, out = ran("nothing", "ToySystem", failing={"unrun": ["ToySystem"]}, flags=("--allow-failures",))
     assert code == 1 and "No board: no planned item has a record." in said and not (out / "results.csv").exists()
 

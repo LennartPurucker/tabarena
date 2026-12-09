@@ -47,9 +47,9 @@ they are in no leaderboard of the arena, and the numbers are never published: a 
 after 30 minutes says that the run path works, and little about the method.
 
 Every method's default is a reference of the board, in the order of the roster, and the first one anchors the
-Elo. ``--allow-failures`` writes a board while items are still failed, to look at a run that is not finished: a
-missing cell then takes a reference value, the column ``imputed`` states the share per entry, and the figure
-draws an entry with an imputed cell hollow. Such a board is no result of a smoke run.
+Elo. ``--allow-failures`` evaluates a run that is not finished: a method with a failed or missing item is left
+out, and the methods that are complete give the board, or the results per task when one entry is left. No cell is
+imputed for an item that failed: it is fixed and run again. Such an output is no result of a smoke run.
 """
 
 from __future__ import annotations
@@ -309,7 +309,7 @@ def _evaluate(args: argparse.Namespace) -> int:
             print(
                 "A smoke run passes when every item finished. Fix what failed and run it again: `tabflow rerun` "
                 "for a crash outside the method, `tabflow triage --rerun-store` after a fix in the code. "
-                "--allow-failures writes a board of what is there.",
+                "--allow-failures evaluates the methods that are complete.",
                 file=sys.stderr,
             )
             return 1
@@ -395,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument(
         "--allow-failures",
         action="store_true",
-        help="write a board while items are failed, with imputed cells; the command still exits with 1",
+        help="evaluate the methods that are complete while items of others failed; the command still exits with 1",
     )
     evaluate.add_argument("--workers", type=int, default=1)
     evaluate.add_argument("--no-website", action="store_true", help="leave out the website output")
