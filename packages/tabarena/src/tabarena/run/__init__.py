@@ -7,6 +7,7 @@ from tabarena.run.budget import DEFAULT_MACHINE, LARGE_MACHINE, MACHINES, Budget
 from tabarena.run.environment import code_sha, code_shas, lock_hash
 from tabarena.run.item import (
     build_features,
+    features_lacking,
     item_status,
     mirror_lacks,
     open_split,
@@ -61,6 +62,7 @@ __all__ = [
     "code_sha",
     "code_shas",
     "deadline",
+    "features_lacking",
     "item_status",
     "labels_hash",
     "lock_hash",

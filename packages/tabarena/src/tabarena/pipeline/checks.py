@@ -43,8 +43,16 @@ def check_row_sampler(
 ) -> None:
     """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole.
 
-    One whole unit cannot be split by unit for validation. A sample smaller than two of the largest units may
-    therefore hold rows of two units or more in place of whole ones.
+    A sample that the two smallest units fit holds whole units. The suite does not know the bound a sampler
+    works under and reads the size of the sample as the room it had: a smaller sample may hold rows of any
+    units. Missing values of the unit column are one unit. How many units a sample holds is a promise of the
+    sampler and no rule here: the draw of Data Foundry (``ContainerSample``) is one whole group when a group
+    is large against the row budget, and ``StratifiedSubsample`` holds two or more.
+
+    A seeded sampler gives other rows under another seed where the sample shows that another one exists: rows
+    were left out on a task without a unit, a unit is taken in part, a unit that was left out is no larger than
+    one that was taken, or every unit is small against the sample. Where only larger units were left out, the
+    sample can be the only set of whole units that fits, and every seed then gives it.
     """
     for rows, budget in cases:
 
@@ -59,19 +67,29 @@ def check_row_sampler(
         assert picked.max() < n, "positions lie inside the train side"
         assert len(picked) <= cap, f"{len(picked)} rows for a row budget of {cap}"
         _seeded(lambda: draw(1), "the sampler")
-        if sampler.seeded and len(picked) < n:
-            assert any(not np.array_equal(picked, draw(seed)) for seed in (2, 3, 4)), (
+        sizes = taken = None
+        if rows.sampling_unit is not None:
+            codes = pd.factorize(rows.sampling_unit.to_numpy(), use_na_sentinel=False)[0]
+            sizes = np.bincount(codes)
+            taken = np.bincount(codes[picked], minlength=len(sizes))
+        if sampler.seeded and len(picked) < n and _another_sample_exists(sizes, taken):
+            assert any(not np.array_equal(picked, draw(seed)) for seed in range(2, 18)), (
                 "a seeded sampler follows its seed"
             )
         if not sampler.seeded:
             assert np.array_equal(picked, draw(2)), "a sampler that is not seeded gives the same rows for every seed"
-        unit = rows.sampling_unit
-        if unit is not None and len(picked) >= unit.value_counts().min():
-            sizes, taken = unit.value_counts(), unit.iloc[picked].value_counts()
-            whole = bool((taken == sizes.loc[taken.index]).all())
-            across = len(picked) < 2 * sizes.max() and len(taken) >= 2
-            assert whole or across, "the sampling unit is taken whole"
+        if sizes is not None and len(sizes) >= 2 and np.sort(sizes)[:2].sum() <= len(picked):
+            assert (taken[taken > 0] == sizes[taken > 0]).all(), "the sampling unit is taken whole"
         assert np.array_equal(picked, draw(1, rows=_relabelled(rows))), "other class or unit names give the same rows"
+
+
+def _another_sample_exists(sizes: np.ndarray | None, taken: np.ndarray | None) -> bool:
+    """Whether a sample that left rows out shows a second sample of its shape; rows per unit, and those taken."""
+    if sizes is None or sizes.max() * 4 <= taken.sum():
+        return True
+    whole, left = (taken == sizes) & (taken > 0), taken == 0
+    in_part = (taken > 0) & ~whole
+    return bool(in_part.any() or (whole.any() and left.any() and sizes[left].min() <= sizes[whole].max()))
 
 
 def check_validation_splitter(splitter: ValidationSplitter, cases: Iterable[TrainData]) -> None:
@@ -252,8 +270,9 @@ def _relabelled(data: Any) -> Any:
     changes = {}
     for name in ("groups", "units", "entities", "sampling_unit"):
         keys = getattr(data, name, None)
-        if keys is not None:
-            changes[name] = keys.map(lambda k: f"k{hash(('other', str(k))) % 10**9:09d}")
+        if keys is not None:  # one new name per key, missing ones included: no two keys share a name
+            codes, uniques = pd.factorize(keys.to_numpy(), use_na_sentinel=False)
+            changes[name] = pd.Series([f"k{len(uniques) - code:012d}" for code in codes], index=keys.index)
     info = data.info
     if info.classes is not None:
         names = {c: f"z{len(info.classes) - i:04d}" for i, c in enumerate(info.classes)}

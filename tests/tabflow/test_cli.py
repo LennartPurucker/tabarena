@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import subprocess
 import sys
 
@@ -60,6 +61,114 @@ def test_a_worker_checks_its_environment_unless_told_not_to(flow):
     assert refused.returncode != 0
     assert "EnvironmentMismatchError" in refused.stderr
     assert not (store / "items").exists()
+
+
+def test_a_launch_passes_on_that_its_items_require_their_cached_steps(flow, tmp_path, monkeypatch, capsys):
+    from tabarena.run import RunEnv
+    from tabarena.run.machine import ENV_FEATURES_MODE
+
+    folder, mirror = flow.tmp / "run", tmp_path / "mirror"
+    mirror.mkdir()
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run", "--mirror", str(mirror)]
+    assert main([*launch, "--folder", str(tmp_path / "plain")]) == 0
+    assert "--require-features" not in next((tmp_path / "plain").glob("*.sbatch")).read_text()
+    assert main([*launch, "--require-features", "--folder", str(tmp_path / "strict")]) == 0
+    assert " --require-features " in next((tmp_path / "strict").glob("*.sbatch")).read_text()
+
+    seen = {}
+    monkeypatch.setattr(
+        "tabflow.worker.work",
+        lambda queue, mirror, **options: seen.update(mode=RunEnv(out=tmp_path).feature_cache_mode) or 0,
+    )
+    monkeypatch.delenv(ENV_FEATURES_MODE, raising=False)
+    assert main(["work", "--store", str(folder)]) == 0 and seen == {"mode": "use"}
+    monkeypatch.setenv(ENV_FEATURES_MODE, "use")  # the worker states the mode for the processes of its items
+    work = ["work", "--store", str(folder), "--require-features"]
+    assert main([*work, "--mirror", str(mirror)]) == 0 and seen == {"mode": "require"}
+
+    # without a mirror there is no entry to read, and every step would be computed without a word
+    capsys.readouterr()
+    seen.clear()
+    monkeypatch.setenv(ENV_FEATURES_MODE, "use")
+    assert main(work) == 2 and not seen and os.environ[ENV_FEATURES_MODE] == "use"
+    assert "without a mirror (--mirror) there is no entry to read" in capsys.readouterr().err
+    bare = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run", "--require-features"]
+    assert main([*bare, "--folder", str(tmp_path / "bare")]) == 2 and not (tmp_path / "bare").exists()
+    assert "without a mirror (--mirror) there is no entry to read" in capsys.readouterr().err
+
+
+def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_entries(
+    flow, tmp_path, capsys, monkeypatch
+):
+    folder, mirror = flow.tmp / "run", tmp_path / "mirror"
+    mirror.mkdir()
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    asked = []
+
+    def lacking(batch, mirror, *, methods, datasets):
+        asked.append((str(mirror), tuple(methods), tuple(datasets)))
+        return [] if datasets else [f"text_tfidf@2 for task_{i} (3 splits)" for i in range(7)]
+
+    monkeypatch.setattr("tabarena.run.features_lacking", lacking)
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--mirror", str(mirror), "--dry-run"]
+    # a launch that computes what is missing does not ask
+    assert main([*launched, "--folder", str(tmp_path / "loose")]) == 0 and not asked
+    capsys.readouterr()
+    assert main([*launched, "--require-features", "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
+    said = capsys.readouterr().out
+    assert "lacks feature cache entries that the items of this launch require: text_tfidf@2 for task_0" in said
+    assert "task_4 (3 splits); and 2 more." in said and "task_5" not in said
+    assert f"tabflow features --store {folder} --mirror {mirror}" in said
+    assert f"tabflow prepare --store {folder} --mirror {mirror} --features CACHE" in said
+    assert not (tmp_path / "refused").exists()  # nothing was written or started
+    assert main([*launched, "--require-features", "--dataset", "toy", "--folder", str(tmp_path / "started")]) == 0
+    assert asked == [(str(mirror), ("ForkToy",), ()), (str(mirror), (), ("toy",))]
+
+    # a launch that ships its mirror asks before it ships anything
+    monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
+    monkeypatch.setattr("tabflow.ship.ship", lambda *args, **kwargs: pytest.fail("shipped before the mirror was read"))
+    shipped = [*launched, "--ship", "--require-features", "--folder", str(tmp_path / "shipped")]
+    assert main(shipped) == 2 and "lacks feature cache entries" in capsys.readouterr().out
+    assert asked[-1] == (str(mirror), (), ()) and not (tmp_path / "shipped").exists()
+
+    # a mirror that is no folder here: a typo on this machine, the disk of the workers on a cluster
+    gone = str(tmp_path / "no_such_mirror")
+    far = ["launch", "--store", str(folder), "--mirror", gone, "--dry-run", "--require-features"]
+    count = len(asked)
+    assert main([*far, "--backend", "local", "--folder", str(tmp_path / "typo")]) == 2
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert main([*far, "--backend", "skypilot", "--ship", "--folder", str(tmp_path / "typo")]) == 2
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert not (tmp_path / "typo").exists()
+    assert main([*far, "--backend", "slurm", "--folder", str(tmp_path / "cluster")]) == 0
+    assert "are not checked before it starts" in capsys.readouterr().out and len(asked) == count
+
+
+def test_a_worker_is_told_of_a_gpu_only_by_a_launch_that_has_one(flow, tmp_path, monkeypatch):
+    """Every launch said ``--gpus 0`` before, and a worker read that as "ask no card": no card was ever asked."""
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cu129", (120,)))
+    launch = ["launch", "--store", str(folder), "--backend", "slurm", "--dry-run"]
+    assert main([*launch, "--folder", str(tmp_path / "cpu")]) == 0
+    assert "--gpus" not in next((tmp_path / "cpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
+    assert main([*launch, "--gpus", "1", "--folder", str(tmp_path / "gpu")]) == 0
+    assert " --gpus 1 " in next((tmp_path / "gpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
+
+    # a card without a GPU to put it in: the machines of that launch would have none
+    assert (
+        main([*launch, "--backend", "skypilot", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "no")]) == 2
+    )
+    assert not (tmp_path / "no").exists()
+    sky = [*launch, "--backend", "skypilot", "--gpus", "1", "--folder", str(tmp_path / "l4")]
+    assert main(sky) == 0  # a GPU launch that names no card gets the card of the GPU track
+    assert yaml.safe_load(next((tmp_path / "l4").glob("*.yaml")).read_text())["resources"]["accelerators"] == {"L4": 1}
+
+    seen = {}
+    monkeypatch.setattr("tabflow.worker.work", lambda queue, mirror, **options: seen.update(options) or 0)
+    assert main(["work", "--store", str(folder)]) == 0 and seen["gpus"] == 0
+    assert main(["work", "--store", str(folder), "--gpus", "1"]) == 0 and seen["gpus"] == 1
 
 
 def test_every_command_names_its_store():
@@ -186,6 +295,10 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
 
     assert main([*plan, "--store", str(tmp_path / "generic")]) == 2
     assert "needs --budget-a and --budget-b" in capsys.readouterr().err
+    budget = ["--budget-a", "1", "--budget-b", "0.5", "--uncertified", "a reason that nothing would read"]
+    assert main([*plan, *budget, "--store", str(tmp_path / "generic")]) == 2
+    assert "a plan without --arena asks for none" in capsys.readouterr().err
+    assert not (tmp_path / "generic").exists()
     assert main([*arena, "--store", str(tmp_path / "refused")]) == 2
     assert "ToySystem: it has no certificate" in capsys.readouterr().err
     assert not (tmp_path / "refused").exists()
@@ -284,6 +397,8 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
     assert not (flow.tmp / "unfit").exists()
     assert main([*triage, "--replan", str(flow.tmp / "plan")]) == 2
     assert "name the store to plan" in capsys.readouterr().err
+    assert main([*triage, "--uncertified", "a reason that nothing would read"]) == 2
+    assert "name the store to plan" in capsys.readouterr().err
 
 
 def _here() -> dict[str, str]:
@@ -354,6 +469,21 @@ def test_a_launch_that_ships_refuses_a_card_the_installed_torch_has_no_kernels_f
     assert main([*features, *sky, "--folder", str(tmp_path / "launch")]) == 2
     assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
     assert not (tmp_path / "launch").exists() and not (folder / "shipped").exists(), "nothing shipped, no job written"
+    # certify asks before it mirrors a dataset for the machine
+    monkeypatch.setattr(
+        "tabflow.cli._mirrored_datasets", lambda args: pytest.fail("mirrored before the card was asked")
+    )
+    certify = ["certify", "--store", str(folder), "--method", "LightGBM", "--tier", "large", "--task", "toy"]
+    assert main([*certify, "--release", "toy@1", *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    # a launch on this machine or on SLURM names no card: a build without CUDA computes on none
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cpu", None))
+    here = ["launch", "--store", str(folder), "--gpus", "1", "--dry-run", "--folder", str(tmp_path / "launch")]
+    for backend in ("local", "slurm"):
+        assert main([*here, "--backend", backend]) == 2
+        assert "built without CUDA" in capsys.readouterr().err
+    assert not (tmp_path / "launch").exists()
+    assert main(["launch", "--store", str(folder), "--dry-run", "--folder", str(tmp_path / "launch")]) == 0
 
 
 def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read(flow, tmp_path, capsys, monkeypatch):

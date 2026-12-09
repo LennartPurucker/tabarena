@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 
 import yaml
-from tabflow.backends import card_problem, commands, render_skypilot, render_slurm, torch_kernels
+from tabflow.backends import card_problem, commands, render_skypilot, render_slurm
 
 from tabflow import (
     Launch,
@@ -33,7 +34,14 @@ def test_every_backend_starts_the_same_worker_command():
         "--mirror /mnt/mirror "
         "--stage-to /local/tasks --method LightGBM --method RealMLP --rank $RANK"
     )
+    # a worker that was given no GPU is told nothing, and checks a card its machine has all the same
+    assert "--gpus" not in command
     assert "--mirror" not in _launch(mirror=None).worker_command()
+    assert " --gpus 1 " in _launch(gpus=1).worker_command(), "a worker knows that its launch gave it a GPU"
+    assert (
+        "--require-features" not in command
+        and " --require-features " in _launch(require_features=True).worker_command()
+    )
 
 
 def test_a_slurm_launch_is_an_array_that_passes_the_end_signal_to_the_worker(tmp_path):
@@ -118,6 +126,8 @@ def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypat
     builds = {
         "cu126": ("2.13.0+cu126", (50, 60, 70, 75, 80, 86, 90)),
         "cu129": ("2.13.0+cu129", (75, 80, 86, 90, 100, 120)),
+        "cpu": ("2.13.0+cpu", None),
+        "unnamed": ("2.0.0+cu118", ()),
         "none": None,
     }
 
@@ -132,7 +142,14 @@ def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypat
     assert problem("RTXPRO6000", "cu129") is None
     assert problem("B200", "cu126") is not None and problem("B200", "cu129") is None
     assert problem("a card of tomorrow", "cu126") is None, "a card without a known capability is the worker's to check"
-    assert problem("RTXPRO6000", "none") is None, "no torch, or a build without kernels: nothing to compare"
+    assert problem("RTXPRO6000", "none") is None, "no torch: nothing to compare"
+    assert problem("RTXPRO6000", "unnamed") is None, "a CUDA build that names no kernels here: the worker's to check"
+    assert "built without CUDA" in problem("L4", "cpu"), "a build without CUDA computes on no card"
+    assert "built without CUDA" in problem(None, "cpu") and problem(None, "cu126") is None, (
+        "a launch without a card name"
+    )
     monkeypatch.undo()
-    found = torch_kernels()
-    assert found is None or (found[0] and all(arch >= 30 for arch in found[1]))
+    # the build of this environment, asked in a process of its own: a test process that imported torch cannot
+    # fork an item any more, as a worker cannot
+    asks = "from tabflow.backends import torch_kernels as k; f = k(); assert f is None or (f[0] and all(a >= 30 for a in f[1] or ())), f"
+    subprocess.run([sys.executable, "-P", "-c", asks], check=True)  # noqa: S603

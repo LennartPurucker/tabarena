@@ -29,6 +29,7 @@ from tabarena.pipeline import (
     build_split_entries,
     check_validation,
     hold_to_range,
+    ref_of,
 )
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import Machine, RunEnv
@@ -236,6 +237,79 @@ def mirror_lacks(
             if (weights.fetched(mirror / HUB_FOLDER) is None or not placed) and line not in lacks:
                 lacks.append(line)
     return lacks
+
+
+def features_lacking(
+    batch: WorkBatch, mirror: str | Path, *, methods: Iterable[str] = (), datasets: Iterable[str] = ()
+) -> list[str]:
+    """The cached feature steps that have no entry in a run mirror for the items of a batch.
+
+    A run that requires its cached steps (``RunEnv.feature_cache_mode``) fails an item on an entry its mirror
+    lacks, on the machine and after its setup. A launch of such a run reads this before it starts a machine. It
+    looks at the files of the mirror and computes nothing, so it finds a step without any entry for a task and
+    split: a cache that was not built or fetched for the batch, or the entries of another version of the step.
+    An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
+    row step has an entry only where no earlier step reads its columns, and is looked at only there. A split
+    step is expected to have one on every task that has columns for it, by what the task declares: a pipeline
+    whose earlier step takes all those columns away leaves the later step without an entry and without a use,
+    and this reports it as lacking.
+
+    Args:
+        batch: The planned items.
+        mirror: The run mirror, with the tasks of the batch in it.
+        methods: Look at the items of these methods only.
+        datasets: Look at the items of these datasets only.
+
+    Returns:
+        One line per step and task without an entry; empty when every step has one for every split.
+    """
+    mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
+    cache = FeatureCache(None, mirror / "features")
+    steps_of: dict[tuple, tuple] = {}
+    tasks: dict[str, Task] = {}
+    looked: set[tuple] = set()
+    splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
+    for item in batch.items:
+        if (methods and item.method not in methods) or (datasets and item.task.name not in datasets):
+            continue
+        method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
+        if method not in steps_of:
+            steps_of[method] = build(item.method, item.config, item.study).settings.pipeline.features.steps
+        if item.task.name not in tasks:
+            store = None if item.task.path is not None else mirror / DATA_FOLDER
+            tasks[item.task.name] = Task.open(item.task, store=store)
+        task, taken = tasks[item.task.name], set()
+        bound = cache.bound(
+            dataset=task.name,
+            data_fp=task.spec.fingerprints.data,
+            fit_key=task.fit_key,
+            repeat=item.repeat,
+            fold=item.fold,
+        )
+        for _, step in steps_of[method]:
+            columns = step.consumes(task.info) if step.scope != "fold" else []
+            ref, first = ref_of(step), not set(columns) & taken
+            taken |= set(columns)
+            # a value or row step is looked at where it is the first on its columns, which differs by pipeline
+            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), first, task.name, item.repeat, item.fold)
+            if not step.cached or not columns or key in looked:
+                continue
+            looked.add(key)
+            if step.scope == "split":
+                held = any(
+                    p.suffix == ".parquet" for pattern in bound.patterns(step) for p in cache.local.glob(pattern)
+                )
+            elif first:
+                paths = bound.paths(step, list(columns), upstream=[], rows_hash="")
+                held = all((cache.local / path).exists() for path in paths.values())
+            else:
+                continue
+            if not held:
+                splits.setdefault((f"{ref.id}@{ref.version}", task.name), set()).add((item.repeat, item.fold))
+    return [
+        f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'})"
+        for (step, name), found in sorted(splits.items())
+    ]
 
 
 def prefetch_features(batch: WorkBatch, mirror: str | Path, *, env: RunEnv | None = None) -> list[str]:

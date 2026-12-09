@@ -55,7 +55,7 @@ def final_prediction(record: RunRecord, held: CoreArrays, info: TaskInfo) -> Pre
     """The scored prediction of a record: the stored one, else the stored parameters applied to the raw output."""
     if held.pred_final is not None:
         return held.pred_final
-    post = Pipeline.from_refs(record.pipeline).stored_post(record.predictions.post_params, info)
+    post = Pipeline.post_from_refs(record.pipeline).stored_post(record.predictions.post_params, info)
     return post.transform(held.pred_test)
 
 
@@ -80,8 +80,7 @@ def rescore(record: RunRecord, held: CoreArrays, split: ScoredSplit, train: Trai
             f"{item.method} c{item.config} on {item.dataset} stopped or selected with the task scorer; "
             "a change to what the scorer reads needs a refit."
         )
-    pipe = Pipeline.from_refs(record.pipeline)
-    post = pipe.fit_post(held.validation, train, seed=record.seeds.data)
+    post = Pipeline.post_from_refs(record.pipeline).fit_post(held.validation, train, seed=record.seeds.data)
     scores = split.score(post.transform(held.pred_test), raw=as_scored(held.pred_test, train.info))
     if held.validation is None:
         return scores

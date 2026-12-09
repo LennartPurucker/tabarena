@@ -87,6 +87,9 @@ try:
     import torch
 except ImportError:
     sys.exit(0)
+promised = sys.argv[1:] == ["promised"]
+if torch.version.cuda is None:
+    sys.exit(f"torch {torch.__version__} is built without CUDA, and the launch gave this worker a GPU." if promised else 0)
 if not torch.cuda.is_available():
     sys.exit(f"torch {torch.__version__} sees no GPU on this machine.")
 for k in range(torch.cuda.device_count()):
@@ -100,32 +103,44 @@ for k in range(torch.cuda.device_count()):
         built = " ".join(torch.cuda.get_arch_list())
         sys.exit(f"torch {torch.__version__} (kernels for {built}) on {torch.cuda.get_device_name(k)}: {problem}")
 """
-"""What :func:`check_gpus` runs: a matrix product on every card torch sees. No torch is no problem."""
+"""What :func:`check_gpus` runs: a matrix product on every card torch sees.
+
+No torch is no problem: nothing of the environment computes on a card through it. A build of torch without CUDA
+is one only with the argument ``promised``, for a worker whose launch gave it a GPU.
+"""
 
 
-def check_gpus(*, run: Callable[..., Any] = subprocess.run, timeout_s: float = 600.0) -> None:
+def check_gpus(*, promised: bool = False, run: Callable[..., Any] = subprocess.run, timeout_s: float = 600.0) -> None:
     """Refuse to work when the torch of this environment cannot compute on a GPU of this machine.
 
     A build of torch holds kernels for a list of GPU architectures. On a card outside of it the first
     operation of every item fails, and each failure reads like one of its method. The probe computes on every
-    card in a process of its own, so the worker holds no CUDA state, and an environment without torch passes.
+    card in a process of its own, so the worker holds no CUDA state. An environment without torch passes.
+    One whose torch is built without CUDA passes on a machine that happens to have a card and fails for a
+    worker whose launch gave it one. A worker that is started by hand and shall leave the cards of its machine
+    alone states that it has none (``TABARENA_GPUS=0``) and is not checked.
 
     Args:
+        promised: The launch gave the worker a GPU, so its items are planned to compute on one.
         run: Runs the probe; ``subprocess.run`` by default.
         timeout_s: Seconds the probe may take.
 
     Raises:
-        EnvironmentMismatchError: torch sees no GPU, a product failed, or the probe did not end.
+        EnvironmentMismatchError: torch sees no GPU, has no CUDA where a GPU was promised, a product failed,
+            or the probe did not end.
     """
+    probe = [sys.executable, "-P", "-c", GPU_PROBE, *(["promised"] if promised else [])]
     try:
-        done = run([sys.executable, "-P", "-c", GPU_PROBE], capture_output=True, text=True, timeout=timeout_s)
+        done = run(probe, capture_output=True, text=True, timeout=timeout_s)
         said = (done.stderr.strip().splitlines() or [f"the probe ended with {done.returncode}"])[-1]
     except subprocess.TimeoutExpired:
         done, said = None, f"the probe did not end within {timeout_s:,.0f} seconds"
     if done is None or done.returncode:
         raise EnvironmentMismatchError(
-            f"This environment cannot compute on the GPU of this machine: {said} Install the build of torch for "
-            "this card (its CUDA tag, such as +cu129, names the wheel index), then plan and launch again."
+            f"This environment cannot compute on the GPU of this machine: {said} Check that the driver and "
+            "CUDA_VISIBLE_DEVICES show the card to torch, and that the build of torch is the one for this card "
+            "(its CUDA tag, such as +cu129, names the wheel index); after another install, plan and launch "
+            "again. A worker that shall not use the cards of its machine runs with TABARENA_GPUS=0."
         )
 
 
@@ -380,6 +395,7 @@ def work(
     *,
     local: Path | None = None,
     verify_environment: bool = True,
+    gpus: int = 0,
     benchmark_s: float = 10.0,
     handle_signals: bool = True,
     **launching: Any,
@@ -394,6 +410,9 @@ def work(
         verify_environment: Compare this environment with the batch before the first item, and compute on the
             GPUs of the machine (:func:`check_gpus`). Off only in development: records of an environment that
             was not planned cannot be told apart later.
+        gpus: The GPUs the launch gave the worker. With one or more, the torch of the environment has to
+            compute on them, so a build without CUDA and a machine without a card both end the worker. With
+            0 the cards the machine has are checked all the same, and a build without CUDA passes.
         benchmark_s: Seconds of the machine's micro-benchmark.
         handle_signals: End the running item as preempted when the worker gets SIGTERM or SIGINT.
         **launching: Options of :func:`tabflow.launcher.launch`. A ``stop`` event ends the worker when it is
@@ -408,8 +427,8 @@ def work(
         check_environment(queue.batch)
     profile = machine_profile(benchmark_s)
     store.write_json(f"{MACHINES}/{profile['id']}.json", profile, once=True)
-    if verify_environment and profile["gpus"]:
-        check_gpus()
+    if verify_environment and (profile["gpus"] or gpus):
+        check_gpus(promised=bool(gpus))
     stop = launching.pop("stop", None) or threading.Event()
     if handle_signals:
         for number in (signal.SIGTERM, signal.SIGINT):

@@ -28,10 +28,10 @@ from .toy import toy_train
 def test_a_reference_rebuilds_its_element():
     splitter = DefaultValidation(folds=5, temporal="forward", rare="fit_only")
     ref = ref_of(splitter)
-    assert (ref.id, ref.version) == ("default_validation", 1)
+    assert (ref.id, ref.version) == ("default_validation", 2)
     assert ref.params["folds"] == 5 and ref.params["stop_fraction"] is None
     assert from_ref(ref) == splitter
-    assert from_ref({"id": "holdout", "version": 2, "params": {"fraction": 0.25}}) == Holdout(0.25)
+    assert from_ref({"id": "holdout", "version": 3, "params": {"fraction": 0.25}}) == Holdout(0.25)
     with pytest.raises(ValueError, match="No element"):
         from_ref({"id": "holdout", "version": 99, "params": {}})
 
@@ -79,7 +79,7 @@ def test_an_element_is_a_frozen_dataclass_with_a_unique_id():
 
     with pytest.raises(ValueError, match="already"):
 
-        @element("holdout", version=2)
+        @element("holdout", version=3)
         @dataclass(frozen=True)
         class Other:
             fraction: float = 0.1
@@ -93,7 +93,7 @@ def test_elements_nest_in_references():
         sizes: tuple = (1, 2)
 
     ref = ref_of(Outer(Holdout(0.5)))
-    assert ref.params == {"inner": {"id": "holdout", "version": 2, "params": {"fraction": 0.5}}, "sizes": [1, 2]}
+    assert ref.params == {"inner": {"id": "holdout", "version": 3, "params": {"fraction": 0.5}}, "sizes": [1, 2]}
     assert from_ref(ref) == Outer(Holdout(0.5))
 
 
@@ -116,6 +116,22 @@ def test_stratified_positions():
         ).all()
     )
     assert len(stratified_positions(y, n=10, keep_whole=unit, seed=1)) == 10  # no unit fits: the row count caps
+    # classes that tie for the last row of the sample get it by the seed, and not by which comes first
+    tied = pd.Series([0, 1] * 5)
+    first = {int(tied.iloc[stratified_positions(tied, n=1, keep_whole=None, seed=s)].iloc[0]) for s in range(16)}
+    assert first == {0, 1}
+    shares = [np.bincount(tied.iloc[stratified_positions(tied, n=5, keep_whole=None, seed=s)]) for s in range(16)]
+    assert {tuple(share) for share in shares} == {(2, 3), (3, 2)}
+    # classes of other sizes tie too: 1, 4 and 1 rows have a third of a row left each, in whole numbers
+    uneven = pd.Series([0, 1, 1, 1, 1, 2])
+    shares = [
+        np.bincount(uneven.iloc[stratified_positions(uneven, n=2, keep_whole=None, seed=s)], minlength=3)
+        for s in range(40)
+    ]
+    assert {tuple(share) for share in shares} == {(0, 2, 0), (1, 1, 0), (0, 1, 1)}
+    # the order of tied classes is drawn after the rows: a sample without a tie has the rows it always had
+    seven_three = pd.Series(["a"] * 7 + ["b"] * 3)
+    assert stratified_positions(seven_three, n=4, keep_whole=None, seed=1).tolist() == [0, 1, 5, 9]
 
 
 def test_samplers():
@@ -150,6 +166,15 @@ def test_samplers():
         assert len(picked) <= bound and len(set(unit[picked])) >= 2, bound
         kept_whole = all((unit[picked] == key).sum() == (unit == key).sum() for key in set(unit[picked]))
         assert kept_whole == whole, bound
+    # one large unit next to small ones: whichever unit the seed draws first, two whole units fit and are taken
+    rows.sampling_unit = pd.Series(np.maximum(np.arange(1000) - 400, -1) // 100, index=train.y.index)
+    unit = rows.sampling_unit.to_numpy()
+    assert sorted(np.bincount(unit + 1)) == [100] * 6 + [400]
+    for seed in range(30):
+        picked = StratifiedSubsample(max_rows=450)(rows, budget=None, seed=seed, ctx=None)
+        taken = set(unit[picked])
+        assert len(taken) >= 2 and len(picked) <= 450, seed
+        assert all((unit[picked] == key).sum() == (unit == key).sum() for key in taken), seed
     rows.sampling_unit = None
     assert len(StratifiedSubsample(max_rows=200)(rows, budget=None, seed=1, ctx=None)) == 200
     assert len(StratifiedSubsample(max_rows=5000)(rows, budget=None, seed=1, ctx=None)) == 1000

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 import os
-import shutil
 import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -14,6 +13,7 @@ import pytest
 from data_foundry.task import TaskRef
 from tabflow.progress import progress
 from tabflow.worker import (
+    GPU_PROBE,
     check_gpus,
     fork_certified,
     has_scheduler_id,
@@ -333,16 +333,32 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
         check_gpus(run=ends(1, said))
     with pytest.raises(EnvironmentMismatchError, match="did not end within 1 seconds"):
         check_gpus(run=hangs, timeout_s=1.0)
-    if shutil.which("nvidia-smi") is None:  # the probe itself: no torch is no problem, a torch without a card is one
-        if importlib.util.find_spec("torch") is None:
+    compile(GPU_PROBE, "the probe", "exec")
+    seen = []
+    check_gpus(promised=True, run=lambda command, **kwargs: seen.append(command) or ends(0, "")())
+    assert seen[0][-3:] == ["-c", GPU_PROBE, "promised"]
+    # the probe itself, with the torch and the cards of this machine. The test asks about them in a process of
+    # its own, as the probe does: a process that imported torch cannot fork an item any more.
+    asks = (
+        "import torch; print('cpu' if torch.version.cuda is None else 'card' if torch.cuda.is_available() else 'none')"
+    )
+    asked = subprocess.run([sys.executable, "-P", "-c", asks], capture_output=True, text=True, check=False)  # noqa: S603
+    torch = asked.stdout.strip() if asked.returncode == 0 else None
+    if torch is None:
+        check_gpus(promised=True)  # nothing of the environment computes on a card through torch
+    elif torch == "cpu":
+        check_gpus()  # a card the machine happens to have is not this environment's
+        with pytest.raises(EnvironmentMismatchError, match="built without CUDA, and the launch gave this worker"):
+            check_gpus(promised=True)
+    elif torch == "none":
+        with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine.*CUDA_VISIBLE_DEVICES"):
             check_gpus()
-        else:
-            with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine"):
-                check_gpus()
+    else:
+        check_gpus(promised=True)
 
     # a worker on a machine with a GPU asks before it takes an item
-    def refuse() -> None:
-        raise EnvironmentMismatchError("no kernels for this card")
+    def refuse(*, promised: bool = False) -> None:
+        raise EnvironmentMismatchError(f"no kernels for this card ({promised=})")
 
     profile = machine_profile(0.02)
     monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
@@ -351,8 +367,16 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
     batch = flow.batch(flow.item())
     with pytest.raises(EnvironmentMismatchError, match="no kernels for this card"):
         _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True)
+    # a launch that gave the worker no GPU does not switch the check off: a card of the machine is asked
+    with pytest.raises(EnvironmentMismatchError, match="promised=False"):
+        _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=0)
     assert flow.store.status(flow.item()) == "missing"
+    # a launch that gave it one asks for the card, also on a machine that shows none
     monkeypatch.setattr("tabflow.worker.machine_profile", lambda seconds: {**profile, "gpus": 0})
+    with pytest.raises(EnvironmentMismatchError, match="promised=True"):
+        _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True, gpus=1)
+    assert flow.store.status(flow.item()) == "missing"
+    # no card and none given: nothing to ask
     assert _work(flow, Queue(flow.store, batch, owner="here"), verify_environment=True) == 0
     assert flow.store.status(flow.item()) == "done"
 

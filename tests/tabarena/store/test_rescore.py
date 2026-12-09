@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 from data_foundry.release import get_release
 
+from tabarena.pipeline import ElementRef, Pipeline
 from tabarena.store import NeedsRefitError, final_prediction, rescore, write_references, write_rescored
 from tabarena.store.rescore import KEY_COLUMNS, SCORE_COLUMNS
 
@@ -42,6 +43,29 @@ def test_a_rescore_with_the_same_scorer_gives_the_scores_of_the_run(calibrated):
     assert (final.values.tobytes() != held.pred_test.values.tobytes()) == kept
     rows = store.rows(record, "test")
     assert np.array_equal(rows[["pred_final.0", "pred_final.1", "pred_final.2"]].to_numpy(), final.values)
+
+
+def test_a_record_of_an_earlier_version_of_a_feature_step_or_sampler_is_scored_again(calibrated):
+    """Scoring again reads calibration and the decision rule, so the other elements need not be registered."""
+    store = calibrated.store()
+    record = store.record(method="ToyCalibrated", config=0, dataset="toy_multi", repeat=0, fold=0)
+    held, reference = store.arrays(record), store.reference(record)
+    gone = {
+        "sampler": ElementRef("stratified_subsample", 0, {"max_rows": 10}),
+        "features": ElementRef("no_such_steps", 1, {}),
+    }
+    earlier = record.model_copy(update={"pipeline": {**record.pipeline, **gone}})
+    with pytest.raises(ValueError, match="No element 'stratified_subsample' at version 0 is registered"):
+        Pipeline.from_refs(earlier.pipeline)
+
+    assert rescore(earlier, held, reference, reference.train_rows(held.fit_rows.to_numpy())) == record.scores
+    raw = dataclasses.replace(held, pred_final=None)
+    final = final_prediction(earlier, raw, reference.spec.info)
+    assert final.values.tobytes() == final_prediction(record, held, reference.spec.info).values.tobytes()
+    # the two elements that are read still have to be registered
+    unknown = {**record.pipeline, "calibration": ElementRef("no_such_calibrator", 1, {})}
+    with pytest.raises(ValueError, match="No element 'no_such_calibrator'"):
+        final_prediction(record.model_copy(update={"pipeline": unknown}), raw, reference.spec.info)
 
 
 def test_a_changed_label_changes_the_rescore_and_nothing_stored(calibrated, tmp_path):

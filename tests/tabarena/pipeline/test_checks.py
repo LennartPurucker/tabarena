@@ -29,6 +29,7 @@ from tabarena.pipeline import (
     element,
 )
 from tabarena.pipeline.checks import (
+    _relabelled,
     check_calibrator,
     check_decision_rule,
     check_feature_step,
@@ -62,8 +63,20 @@ def _index(train, *, unit=False, default=None):
     return Index(train.y, train.groups, train.units, train.groups if unit else None, train.info, rows)
 
 
+def _units(sizes, names=None):
+    """A train side whose sampling unit has units of these sizes, in rows that follow each other."""
+    train = toy_train(sum(sizes))
+    names = np.arange(len(sizes), dtype=float) if names is None else names
+    unit = pd.Series(np.repeat(names, sizes), index=train.y.index)
+    return Index(train.y, train.groups, train.units, unit, train.info, np.arange(len(train.y)))
+
+
+def _budget(train):
+    return SimpleNamespace(train=train, test=None)
+
+
 def _sampler_cases():
-    budget = SimpleNamespace(train=300, test=None)
+    budget = _budget(300)
     grouped = toy_train(1000, groups=50)
     whole = np.flatnonzero(grouped.groups.to_numpy() < 12)  # Data Foundry's sample keeps the unit whole
     return [
@@ -89,10 +102,45 @@ def _trains():
 def test_default_samplers_pass_the_suite():
     check_row_sampler(ContainerSample(), _sampler_cases())
     check_row_sampler(StratifiedSubsample(max_rows=250), _sampler_cases())
-    # a sample that holds one whole unit and not two: the rows are drawn across the units
+    # bounds around the size of two units: whole units when two fit, rows across the units when none do
     grouped = [(_index(toy_train(1_000, groups=50), unit=True), None)]
-    for bound in (19, 20, 30):
+    for bound in (19, 20, 30, 45):
         check_row_sampler(StratifiedSubsample(max_rows=bound), grouped)
+    # one set of whole units fits: every seed gives it
+    check_row_sampler(StratifiedSubsample(max_rows=1_000), [(_units([300, 400, 800]), None)])
+    # rows without a unit name are one unit
+    check_row_sampler(StratifiedSubsample(max_rows=400), [(_units([300, 300], names=[1.0, np.nan]), None)])
+    # no two units fit: the rows may come from one of them, and follow the seed
+    check_row_sampler(StratifiedSubsample(max_rows=3), [(_units([2, 7]), None)])
+    check_row_sampler(StratifiedSubsample(max_rows=1), [(_units([1, 1]), None)])
+    # a train side of a few rows, where the classes tie for the rows of the sample
+    for problem in ("binary", "multiclass", "regression"):
+        for n in range(2, 7):
+            few = _index(toy_train(n, problem=problem), default=np.arange(n))
+            for bound in range(1, n + 1):
+                check_row_sampler(StratifiedSubsample(max_rows=bound), [(few, None)])
+
+
+def test_the_draw_of_data_foundry_passes_the_suite_when_it_is_one_whole_group():
+    from data_foundry.sampling import sample_train_positions
+
+    rows, units = _units([300, 400, 800]), set()
+    frame = pd.DataFrame({"unit": rows.sampling_unit.to_numpy()})
+    for random_state in range(6):
+        drawn = sample_train_positions(frame, np.arange(len(rows)), 1_000, group_on="unit", random_state=random_state)
+        units.add((len(drawn), rows.sampling_unit.iloc[drawn].nunique()))
+        check_row_sampler(ContainerSample(), [(dataclasses.replace(rows, default_rows=drawn), _budget(1_000))])
+    assert units == {(800, 1), (700, 2)}  # the large group alone under some seeds, the two others under the rest
+
+
+def test_the_suite_names_many_units_apart():
+    """Names made by a hash gave two units one name on a task of tens of thousands, in most processes."""
+    rows = _units([2] * 60_000)
+    again = _relabelled(rows)
+    assert again.sampling_unit.nunique() == 60_000 and not again.sampling_unit.isin(rows.sampling_unit).any()
+    named = _units([3, 3, 4], names=[1.0, np.nan, 2.0])  # rows without a name stay one unit of their own
+    assert _relabelled(named).sampling_unit.value_counts().sort_index().tolist() == [4, 3, 3]
+    check_row_sampler(StratifiedSubsample(max_rows=10_000), [(rows, None)])
 
 
 @element("test_bad_sampler", version=1)
@@ -109,8 +157,11 @@ class _BadSampler:
             return np.sort(np.random.choice(len(rows), n, replace=False))
         if self.fault == "ignores seed":
             return np.arange(n)
-        if self.fault == "splits units":
+        if self.fault in ("splits units", "splits units next to a large one"):
             return np.sort(np.random.default_rng(seed).choice(len(rows), n, replace=False))
+        if self.fault == "the first units for every seed":
+            unit = rows.sampling_unit.to_numpy()
+            return np.flatnonzero(np.isin(unit, pd.unique(unit)[1:4]))
         tie = np.random.default_rng(seed).random(len(rows))
         return np.sort(np.lexsort((tie, rows.y.astype(str).to_numpy()))[:n])  # reads class names
 
@@ -128,6 +179,85 @@ class _BadSampler:
 def test_sampler_suite_catches(fault, rule):
     with pytest.raises(AssertionError, match=rule):
         check_row_sampler(_BadSampler(fault), _sampler_cases())
+
+
+@pytest.mark.parametrize(
+    ("fault", "rule"),
+    [("the first units for every seed", "follows its seed"), ("splits units next to a large one", "taken whole")],
+)
+def test_sampler_suite_catches_a_fault_next_to_a_large_unit(fault, rule):
+    # one unit is larger than the sample, so the suite cannot read "every unit is small" off the sizes
+    with pytest.raises(AssertionError, match=rule):
+        check_row_sampler(_BadSampler(fault), [(_units([400, *[100] * 6]), _budget(300))])
+
+
+@element("test_constant_sampler", version=1)
+@dataclass(frozen=True)
+class _ConstantSampler:
+    """Says it is seeded and gives one sample for every seed."""
+
+    takes: str
+    seeded: ClassVar[bool] = True
+
+    def __call__(self, rows, *, budget, seed, ctx):
+        n, unit = budget.train, rows.sampling_unit
+        if self.takes == "the first rows":
+            return np.arange(n)
+        if self.takes == "the first unit":
+            return np.flatnonzero((unit == unit.iloc[0]).to_numpy())
+        sizes, taken = unit.value_counts().sort_values(kind="stable"), []  # the smallest units that fit
+        for name, size in sizes.items():
+            if sizes[taken].sum() + size <= n:
+                taken.append(name)
+        return np.flatnonzero(unit.isin(taken).to_numpy())
+
+
+@pytest.mark.parametrize(
+    ("takes", "sizes", "budget"),
+    [
+        # the unit of 400 rows alone, where any of the smaller ones would fit in its place
+        ("the first unit", [400, 100, 110, 120, 130, 140, 150], 450),
+        # every unit is small against the sample, and only larger ones are left out
+        ("the smallest units", list(range(10, 31)), 250),
+        # no two units fit, so rows of a unit in part: the first ones for every seed
+        ("the first rows", [200, 300], 100),
+    ],
+)
+def test_sampler_suite_catches_a_seeded_sampler_that_gives_one_sample(takes, sizes, budget):
+    with pytest.raises(AssertionError, match="follows its seed"):
+        check_row_sampler(_ConstantSampler(takes), [(_units(sizes), _budget(budget))])
+
+
+def test_sampler_suite_tries_enough_seeds_for_a_sampler_with_two_samples():
+    """A sampler that picks one of two units gives the first one four times in a row for some seeds."""
+
+    @element("test_two_sample_sampler", version=1)
+    @dataclass(frozen=True)
+    class OneOfTwo:
+        seeded: ClassVar[bool] = True
+
+        def __call__(self, rows, *, budget, seed, ctx):
+            unit = rows.sampling_unit.to_numpy()
+            return np.flatnonzero(unit == pd.unique(unit)[int(seed >= 5)])
+
+    check_row_sampler(OneOfTwo(), [(_units([100, 100, 500]), _budget(150))])
+
+
+def test_sampler_suite_reads_a_sample_that_must_be_what_it_is():
+    """One set of whole units fits next to the large one, so a seeded sampler may give it for every seed."""
+
+    @element("test_only_set_sampler", version=1)
+    @dataclass(frozen=True)
+    class OnlySet:
+        seeded: ClassVar[bool] = True
+
+        def __call__(self, rows, *, budget, seed, ctx):
+            unit = rows.sampling_unit.to_numpy()
+            return np.flatnonzero(np.isin(unit, pd.unique(unit)[:2]))
+
+    check_row_sampler(OnlySet(), [(_units([300, 400, 800]), _budget(1_000))])
+    with pytest.raises(AssertionError, match="follows its seed"):  # a third unit of 300 rows could take the place
+        check_row_sampler(OnlySet(), [(_units([300, 400, 800, 300]), _budget(1_000))])
 
 
 def test_default_splitters_pass_the_suite():

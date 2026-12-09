@@ -63,9 +63,9 @@ def test_the_plan_prints_a_launch_per_method_and_machine_tier(tmp_path):
     other = toy_item(task, method="B")
     lines = smoke._launch_commands("gs://run/gpu", "gpu", ["A", "B"], [small, large, other])
     assert [line.split("--ship")[1] for line in lines] == [
-        " --gpus 1 --method A --workers <n> --hours 4  # 1 items",
-        " --gpus 1 --method B --workers <n> --hours 4  # 1 items",
-        " --gpus 1 --machine large --accelerator RTXPRO6000 --method A --workers <n> --hours 4  # 1 items",
+        " --gpus 1 --require-features --method A --workers <n> --hours 4  # 1 items",
+        " --gpus 1 --require-features --method B --workers <n> --hours 4  # 1 items",
+        " --gpus 1 --machine large --accelerator RTXPRO6000 --require-features --method A --workers <n> --hours 4  # 1 items",
     ]
     (cpu,) = smoke._launch_commands("gs://run/cpu", "cpu", ["A"], [large])
-    assert "--machine large --method A" in cpu and "--accelerator" not in cpu and "--gpus" not in cpu
+    assert "--machine large --require-features --method A" in cpu and "--accelerator" not in cpu and "--gpus" not in cpu

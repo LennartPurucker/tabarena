@@ -80,6 +80,13 @@ def _plan(args: argparse.Namespace) -> int:
     elif args.budget_a is None or args.budget_b is None:
         print("a plan without --arena needs --budget-a and --budget-b.", file=sys.stderr)
         return 2
+    elif args.uncertified:
+        print(
+            "--uncertified is the reason to plan a method of an arena without its certificate: a plan without "
+            "--arena asks for none.",
+            file=sys.stderr,
+        )
+        return 2
     else:
         policy = BudgetPolicy(a=args.budget_a, b=args.budget_b, fit_min_s=args.fit_min_s, fit_max_s=args.fit_max_s)
         first = lambda spec: [(f.repeat, f.fold) for f in spec.split_facts[:1]]
@@ -237,19 +244,12 @@ def _estimate(args: argparse.Namespace) -> int:
 
 
 def _launch(args: argparse.Namespace) -> int:
-    from tabflow.backends import Launch, submit
+    from tabflow.backends import DEFAULT_ACCELERATOR, Launch, submit
 
     store = RunStore.open(args.store)
-    if args.mirror and Path(args.mirror).is_dir():  # a mirror this machine sees: shipped, or on a shared disk
-        from tabarena.run import mirror_lacks
-
-        lacks = mirror_lacks(store.batch(), args.mirror, methods=args.method or (), datasets=args.dataset or ())
-        if lacks:
-            print(
-                f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
-                f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
-            )
-            return 2
+    if _refused_launch(args, store):
+        return 2
+    args.accelerator = args.accelerator or DEFAULT_ACCELERATOR
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
     shipped: dict = {}
     if args.ship:
@@ -258,8 +258,9 @@ def _launch(args: argparse.Namespace) -> int:
 
         # A machine builds what is shipped for minutes; a worker there would only then find another environment.
         check_environment(store.batch())
-        if _refused_card(args):
-            return 2
+    if _refused_card(args):
+        return 2
+    if args.ship:
         sent = ship(store.storage, mirror=args.mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
         shipped = {"python": REMOTE_PYTHON, "workdir": REMOTE_ROOT}
@@ -279,6 +280,7 @@ def _launch(args: argparse.Namespace) -> int:
         datasets=tuple(args.dataset or ()),
         machine=args.machine,
         stage_to=args.stage_to,
+        require_features=args.require_features,
         instance_type=args.instance_type,
         accelerator=args.accelerator,
         setup=setup,
@@ -300,11 +302,81 @@ def _launch(args: argparse.Namespace) -> int:
     return 0
 
 
+NO_FEATURES_TO_REQUIRE = (
+    "--require-features reads the cached feature steps from the run mirror and fails an item without an entry: "
+    "without a mirror (--mirror) there is no entry to read."
+)
+
+
+def _refused_launch(args: argparse.Namespace, store: RunStore) -> bool:
+    """Whether a launch asks for what cannot run, or its mirror lacks what its items read; says why."""
+    problem = None
+    if args.require_features and not args.mirror:
+        problem = NO_FEATURES_TO_REQUIRE
+    elif args.accelerator and not args.gpus:
+        problem = (
+            f"--accelerator {args.accelerator} names the card of a launch with --gpus, and this launch has none: "
+            "its machines would have no GPU."
+        )
+    if problem:
+        print(problem, file=sys.stderr)
+        return True
+    problem = _mirror_problem(args, store) if args.mirror else None
+    if problem:
+        print(problem)
+    return problem is not None
+
+
+def _mirror_problem(args: argparse.Namespace, store: RunStore) -> str | None:
+    """What the mirror of a launch lacks for its items, or ``None``.
+
+    A mirror that is a folder of this machine is read before a machine starts: the one a launch ships, or one on
+    a shared disk. A mirror of the workers alone, on a cluster or on the machines of SkyPilot without ``--ship``,
+    cannot be read here, and a launch that requires cached steps says so.
+    """
+    if not Path(args.mirror).is_dir():
+        if args.backend == "local" or args.ship:  # the mirror of such a launch is a folder of this machine
+            return f"The mirror {args.mirror} is no folder on this machine."
+        if args.require_features:
+            print(
+                f"The mirror {args.mirror} is not on this machine, so the feature cache entries this launch "
+                "requires are not checked before it starts: an item fails on its machine where one is missing."
+            )
+        return None
+    from tabarena.run import features_lacking, mirror_lacks
+
+    only = {"methods": args.method or (), "datasets": args.dataset or ()}
+    lacks = mirror_lacks(store.batch(), args.mirror, **only)
+    if lacks:
+        return (
+            f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
+            f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
+        )
+    lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
+    if lacks:
+        more = f"; and {len(lacks) - 5:,} more" if len(lacks) > 5 else ""
+        return (
+            f"The mirror {args.mirror} lacks feature cache entries that the items of this launch require: "
+            f"{'; '.join(lacks[:5])}{more}. Compute them (tabflow features --store {args.store} --mirror "
+            f"{args.mirror}), or fetch them from a cache that holds them (tabflow prepare --store {args.store} "
+            f"--mirror {args.mirror} --features CACHE)."
+        )
+    return None
+
+
 def _refused_card(args: argparse.Namespace) -> bool:
-    """Whether the torch this machine ships cannot compute on the card of a SkyPilot launch; says why."""
+    """Whether the torch of this environment cannot compute on the GPU of a launch; says why.
+
+    A SkyPilot launch that ships this environment names its card. A launch on this machine or on SLURM runs in
+    this environment on a card that is not named here, so it is asked about the build alone.
+    """
     from tabflow.backends import card_problem
 
-    problem = card_problem(args.accelerator) if args.ship and args.gpus and args.backend == "skypilot" else None
+    problem = None
+    if args.gpus and args.backend == "skypilot" and args.ship:
+        problem = card_problem(args.accelerator)
+    elif args.gpus and args.backend != "skypilot":
+        problem = card_problem(None)
     if problem:
         print(problem, file=sys.stderr)
     return problem is not None
@@ -389,6 +461,8 @@ def _certify(args: argparse.Namespace) -> int:
 
     name = time.strftime("certify-%Y%m%d-%H%M%S")
     folder, mirror = args.folder or f"tabflow_launches/{name}", args.mirror
+    if _refused_card(args):
+        return 2
     probed = _mirrored_datasets(args)
     if probed:
         # The machine reads the datasets of a release from a mirror, as an item does: it needs no access to the
@@ -408,8 +482,6 @@ def _certify(args: argparse.Namespace) -> int:
             out += ["--mirror", mirror]
         return [*out, *_certify_arguments(args)]
 
-    if _refused_card(args):
-        return 2
     _on_a_machine(args, store, name, folder, mirror, command, methods=tuple(args.method))
     print(f"when the job is done: tabflow certify --store {args.store} --collect")
     return 0
@@ -483,6 +555,13 @@ def _mirrored_datasets(args: argparse.Namespace) -> list[str]:
 def _work(args: argparse.Namespace) -> int:
     from tabflow.worker import Queue, work
 
+    if args.require_features:
+        from tabarena.run.machine import ENV_FEATURES_MODE
+
+        if not args.mirror:
+            print(NO_FEATURES_TO_REQUIRE, file=sys.stderr)
+            return 2
+        os.environ[ENV_FEATURES_MODE] = "require"  # the process of an item reads it (``RunEnv``)
     store = RunStore.open(args.store)
     preemptible = None if args.preemptible is None else bool(args.preemptible)
     queue = Queue(
@@ -500,6 +579,7 @@ def _work(args: argparse.Namespace) -> int:
         local=None if args.local is None else Path(args.local),
         stage_to=args.stage_to,
         verify_environment=not args.no_verify_environment,
+        gpus=args.gpus,
     )
 
 
@@ -537,8 +617,11 @@ def _rerun_failed(args: argparse.Namespace) -> int:
 def _triage(args: argparse.Namespace) -> int:
     from tabflow.triage import triage, untriaged
 
-    if (args.replan or args.earlier_rerun) and not args.rerun_store:
-        print("--replan and --earlier-rerun state how --rerun-store plans: name the store to plan.", file=sys.stderr)
+    if (args.replan or args.earlier_rerun or args.uncertified is not None) and not args.rerun_store:
+        print(
+            "--replan, --earlier-rerun and --uncertified state how --rerun-store plans: name the store to plan.",
+            file=sys.stderr,
+        )
         return 2
     store = RunStore.open(args.store)
     for (method, version), entries in triage(store, args.worklists).items():
@@ -717,6 +800,13 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--method", action="append")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
     sub.add_argument("--stage-to", help="a folder on each worker's local disk for the task of an item")
+    sub.add_argument(
+        "--require-features",
+        action="store_true",
+        help="an item fails on a cached feature step (text, group context, SMILES, spectrum) that has no entry in the "
+        "mirror, in place of computing it: every method then reads the same columns and counts the same seconds. "
+        "tabflow features computes the entries of a batch",
+    )
     sub.add_argument("--instance-type", help="SkyPilot: the machine type")
     sub.add_argument(
         "--machine",
@@ -725,7 +815,7 @@ def parser() -> argparse.ArgumentParser:
         help="the machine tier of the workers: they take the items planned for it. The large tier is for the "
         "tasks above the size bound of the plan, on a machine with more memory (--memory-gb, --accelerator)",
     )
-    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of a worker with --gpus")
+    sub.add_argument("--accelerator", help="SkyPilot: the GPU of a worker with --gpus; L4 when not named")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
     sub.add_argument(
         "--ship",
@@ -773,8 +863,18 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--max-attempts", type=int, default=3)
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")
+    sub.add_argument("--require-features", action="store_true", help="as for launch, which passes it on")
     sub.add_argument(
-        "--no-verify-environment", action="store_true", help="development only: skip the lock and code check"
+        "--gpus",
+        type=int,
+        default=0,
+        help="the GPUs the launch gave the worker: with one or more, the torch of the environment has to compute "
+        "on them. A worker without it checks the cards its machine has, and passes a torch built without CUDA",
+    )
+    sub.add_argument(
+        "--no-verify-environment",
+        action="store_true",
+        help="development only: skip the lock and code check and the check of the machine's GPUs",
     )
 
     command("status", _status, "Count the planned items by status.")

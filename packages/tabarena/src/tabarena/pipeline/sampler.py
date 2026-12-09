@@ -39,7 +39,7 @@ class ContainerSample:
         return np.asarray(rows.default_rows)
 
 
-@element("stratified_subsample", version=1)
+@element("stratified_subsample", version=2)
 @dataclass(frozen=True)
 class StratifiedSubsample:
     """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole.
@@ -48,9 +48,11 @@ class StratifiedSubsample:
     ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too. The
     cells bound leaves ``min_rows`` rows, however wide the task is.
 
-    The sampling unit is kept whole while the sample then holds two units or more. Rows of a single unit cannot
-    be split by unit for validation, so the rows are then drawn across the units and no unit is whole. The rule
-    counts units and not classes: a sample of two whole units can hold a class in one of them only.
+    The sampling unit is kept whole whenever two whole units fit the sample, and the sample then holds two
+    units or more: a unit that would leave no room for a second one is not drawn. Rows of a single unit cannot be
+    split by unit for validation, so when no two units fit, the rows are drawn across the units and no unit is
+    whole. The rule counts units and not classes: a sample of two whole units can hold a class in one of them
+    only.
     """
 
     max_rows: int
@@ -64,9 +66,16 @@ class StratifiedSubsample:
             n = min(n, max(self.max_cells // max(1, len(rows.info.features)), self.min_rows, 1))
         unit, stratify = rows.sampling_unit, rows.info.problem_type != "regression"
         picked = stratified_positions(rows.y, n=n, keep_whole=unit, seed=seed, stratify=stratify)
-        if unit is not None and unit.iloc[picked].nunique(dropna=False) < 2 <= unit.nunique(dropna=False):
-            picked = stratified_positions(rows.y, n=n, keep_whole=None, seed=seed, stratify=stratify)
-        return picked
+        if unit is None or unit.iloc[picked].nunique(dropna=False) >= 2 or unit.nunique(dropna=False) < 2:
+            return picked
+        codes, keys = pd.factorize(unit.to_numpy(), use_na_sentinel=False)
+        sizes = np.bincount(codes, minlength=len(keys))
+        smallest = np.sort(sizes)[:2]
+        if smallest.sum() > n:  # no two whole units fit
+            return stratified_positions(rows.y, n=n, keep_whole=None, seed=seed, stratify=stratify)
+        # Two fit, and the draw took one that left no room: draw among the units that leave room for the smallest.
+        among = np.flatnonzero(sizes[codes] <= n - smallest[0])
+        return among[stratified_positions(rows.y.iloc[among], n=n, keep_whole=unit.iloc[among], seed=seed)]
 
 
 def stratified_positions(
@@ -74,9 +83,11 @@ def stratified_positions(
 ) -> np.ndarray:
     """Draw at most ``n`` positions of ``y``, sorted ascending.
 
-    Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder. With it
-    (one key per row), whole keys are drawn in random order and a key is taken when all its rows still
-    fit, so the result can hold fewer than ``n`` rows. When no key fits, part of the smallest key is drawn.
+    Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder, and classes with
+    one remainder get the rows left in an order the seed draws. The shares are computed in whole numbers, so
+    equal remainders are equal. With ``keep_whole`` (one key per row), whole keys are drawn in random order and
+    a key is taken when all its rows still fit, so the result can hold fewer than ``n`` rows. When no key fits,
+    part of the smallest key is drawn.
     The draw depends on the data only through its content: classes and keys count in the order of
     their first row, so renaming them changes nothing.
     """
@@ -100,10 +111,10 @@ def stratified_positions(
     if not stratify:
         return np.sort(rng.choice(total, size=n, replace=False))
     codes, classes = pd.factorize(y.to_numpy(), use_na_sentinel=False)
-    counts = np.bincount(codes, minlength=len(classes))
-    exact = n * counts / total
-    take = np.floor(exact).astype(int)
-    order = np.argsort(-(exact - take), kind="stable")
+    counts = np.bincount(codes, minlength=len(classes)).astype(np.int64)
+    take, remainder = np.divmod(n * counts, total)
+    shuffled = [rng.permutation(np.flatnonzero(codes == c)) for c in range(len(classes))]
+    tie = rng.permutation(len(classes))  # drawn after the rows, which then do not depend on it
+    order = tie[np.argsort(-remainder[tie], kind="stable")]
     take[order[: n - take.sum()]] += 1
-    picked = [rng.permutation(np.flatnonzero(codes == c))[: take[c]] for c in range(len(classes))]
-    return np.sort(np.concatenate(picked))
+    return np.sort(np.concatenate([rows[:k] for rows, k in zip(shuffled, take, strict=True)]))

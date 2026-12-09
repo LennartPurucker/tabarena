@@ -24,33 +24,46 @@ CARDS = {"T4": 75, "A100": 80, "A100-80GB": 80, "L4": 89, "H100": 90, "B200": 10
 """The CUDA compute capability of the cards a SkyPilot launch names: ten times the major version plus the minor."""
 
 
-def torch_kernels() -> tuple[str, tuple[int, ...]] | None:
+def torch_kernels() -> tuple[str, tuple[int, ...] | None] | None:
     """The version of the installed torch and the compute capabilities it holds kernels for.
 
-    ``None`` without torch, and for a build that names none, as a CPU build.
+    ``None`` without torch. The capabilities are ``None`` for a build without CUDA, and empty for a CUDA build
+    that names none on this machine.
     """
     try:
         import torch
-
-        flags = torch._C._cuda_getArchFlags()  # readable on a machine without a GPU, unlike `get_arch_list`
-    except (ImportError, AttributeError):
+    except ImportError:
         return None
-    built = tuple(int(flag[3:]) for flag in (flags or "").split() if flag.startswith("sm_") and flag[3:].isdigit())
-    return (torch.__version__, built) if built else None
+    if torch.version.cuda is None:
+        return torch.__version__, None
+    flags = torch.cuda.get_arch_list()  # of the build: torch 2.13 answers on a machine without a GPU too
+    return torch.__version__, tuple(int(f[3:]) for f in flags if f.startswith("sm_") and f[3:].isdigit())
 
 
-def card_problem(accelerator: str) -> str | None:
+DEFAULT_ACCELERATOR = "L4"
+"""SkyPilot: the card of a launch with GPUs that names none."""
+
+
+def card_problem(accelerator: str | None) -> str | None:
     """Why the installed torch cannot compute on a card; ``None`` when it can, and when that is not known here.
 
-    Kernels run on a card of their major compute capability and of their minor version or a later one. The
-    check needs no machine, so a launch that ships this environment asks before it starts one. A worker
-    computes on the card it got (:func:`tabflow.worker.check_gpus`), whatever its name.
+    A build without CUDA computes on no card. Kernels run on a card of their major compute capability and of
+    their minor version or a later one; ``accelerator`` is ``None`` for a launch that names no card, which is
+    then asked about the build alone. The check needs no machine, so a launch asks before it starts one. A
+    worker computes on the card it got (:func:`tabflow.worker.check_gpus`), whatever its name.
     """
-    card, found = CARDS.get(accelerator), torch_kernels()
-    if card is None or found is None:
+    found = torch_kernels()
+    if found is None:
         return None
     version, built = found
-    if any(arch // 10 == card // 10 and arch <= card for arch in built):
+    if built is None:
+        return (
+            f"torch {version} of this environment is built without CUDA: no item would compute on the GPU of "
+            "this launch. Install the CUDA build of this torch version (its tag, such as +cu129, names the "
+            "wheel index), then plan and launch again."
+        )
+    card = CARDS.get(accelerator) if accelerator else None
+    if card is None or not built or any(arch // 10 == card // 10 and arch <= card for arch in built):
         return None
     return (
         f"torch {version} of this environment holds kernels for {', '.join(f'sm_{arch}' for arch in built)} and "
@@ -93,9 +106,11 @@ class Launch:
     python: str = sys.executable
     stage_to: str | None = None
     """A folder on each worker's local disk that an item's task is copied to before it is read."""
+    require_features: bool = False
+    """Whether an item fails on a cached feature step that has no entry in the mirror, in place of computing it."""
     instance_type: str | None = None
     """SkyPilot: the machine type; the cores and memory above are requested when ``None``."""
-    accelerator: str = "L4"
+    accelerator: str = DEFAULT_ACCELERATOR
     """SkyPilot: the GPU, when ``gpus`` is not 0. ``L4`` is the card of the GPU track; a larger one
     (``RTXPRO6000``) is the one of the ``large`` machine tier, and a record names the machine it ran on."""
     setup: str = ""
@@ -128,10 +143,14 @@ class Launch:
             "--machine",
             self.machine,
         ]
+        if self.gpus:  # a worker that was given none still checks a card its machine has
+            parts += ["--gpus", str(self.gpus)]
         if self.mirror is not None:
             parts += ["--mirror", self.mirror]
         if self.stage_to is not None:
             parts += ["--stage-to", self.stage_to]
+        if self.require_features:
+            parts += ["--require-features"]
         for method in self.methods:
             parts += ["--method", method]
         for dataset in self.datasets:

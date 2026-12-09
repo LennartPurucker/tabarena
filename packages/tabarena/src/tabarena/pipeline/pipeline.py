@@ -92,9 +92,20 @@ class Pipeline:
 
     @classmethod
     def from_refs(cls, refs: dict[str, ElementRef | dict]) -> Pipeline:
-        """Rebuild a recorded pipeline."""
+        """Rebuild a recorded pipeline. Every element has to be registered at the version the record names."""
         refs = {name: ElementRef(**ref) if isinstance(ref, dict) else ref for name, ref in refs.items()}
         return cls(**{name: None if ref == NONE_REF else from_ref(ref) for name, ref in refs.items()})
+
+    @classmethod
+    def post_from_refs(cls, refs: dict[str, ElementRef | dict]) -> Pipeline:
+        """The calibration and the decision rule of a recorded pipeline; its other elements are not rebuilt.
+
+        Stored predictions are post-processed and scored again with these two alone (:meth:`fit_post`,
+        :meth:`stored_post`). A record of an earlier run can name a feature step or a sampler at a version that
+        is no longer registered, and it is read all the same. The other places hold the defaults, which say
+        nothing about the record.
+        """
+        return cls.from_refs({name: refs[name] for name in POST_ELEMENTS if name in refs})
 
     def fit_post(self, validation: Validation | None, train: TrainData, *, seed: int = 0) -> FittedPost:
         """Fit calibration and the decision rule on the validated rows; each is kept only when it helps."""
@@ -105,6 +116,8 @@ class Pipeline:
         return stored_post(self.calibration, self.decision, params, info)
 
 
+POST_ELEMENTS = ("calibration", "decision")
+"""The elements that turn a stored prediction into the scored one."""
 DEFAULT_PIPELINE = Pipeline()
 """The pipeline of a model that states nothing else."""
 SYSTEM_PIPELINE = Pipeline(features=NO_FEATURES, calibration=None, decision=None)

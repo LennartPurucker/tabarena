@@ -21,8 +21,17 @@ tabflow triage   --store gs://bucket/runs/lightgbm --worklists triage/
 another environment refuses to run, and so does one on a machine whose GPU the installed torch cannot compute
 on: a build of torch holds kernels for a list of cards (the CUDA 12.6 build of torch 2.13 for none that runs on
 an RTX PRO 6000, the 12.9 build for the L4 and that card), and `launch --ship --gpus` asks the same of the card
-it names before it starts a machine. `launch` can be repeated: it adds workers, and they pick up whatever is
+it names before it starts a machine. No launch with `--gpus` that runs in this environment (local, SLURM, or
+SkyPilot with `--ship`) starts with a build of torch without CUDA. A worker asks every card its machine has,
+whatever its launch gave it. `launch` can be repeated: it adds workers, and they pick up whatever is
 left.
+
+`features` computes the feature cache entries a batch can read (the text, group-context, SMILES and spectrum
+steps) into the mirror, and `prepare --features` fetches the ones a cache holds. A worker computes a cached step
+that has no entry. `launch --require-features` fails the item instead, so every method of a run reads the same
+columns with the same seconds: launch a board run with it, after `features` computed what was missing. It needs
+`--mirror`. With a mirror the launching machine sees (the one it ships, or a shared disk), it starts no machine
+while a cached step has no entry there for a task of its items.
 
 `estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run
 it is a bound: every item at its deadlines. With `--measured STORE` an item is expected to take the mean time

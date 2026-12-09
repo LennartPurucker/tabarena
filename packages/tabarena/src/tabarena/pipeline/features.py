@@ -310,13 +310,31 @@ def block_scale(block: np.ndarray) -> float:
     return 1.0 if scale < 10 * np.finfo(scale.dtype).eps else float(scale)
 
 
-@element("text_tfidf", version=1)
+NULL_SINGULAR = 1e-10
+"""A component of the text SVD whose singular value is at most this share of the largest holds rounding noise."""
+
+
+def _null(svd: Any) -> np.ndarray:
+    """Which components of a fitted SVD have no singular value to speak of."""
+    return svd.singular_values_ <= NULL_SINGULAR * svd.singular_values_.max()
+
+
+@element("text_tfidf", version=2)
 @dataclass(frozen=True)
 class TfidfText(FeatureStep):
     """TF-IDF on character n-grams inside word boundaries, then SVD. One vocabulary and one SVD per text column.
 
     With few rows or few terms there is no SVD and the first TF-IDF columns are kept. The block of a column is
     divided by its total standard deviation on the train rows. Output columns are named ``<column>.<NN>``.
+
+    The SVD is computed in double precision and the columns are stored in single precision. In single precision
+    the rounding of a machine decides the components wherever two singular values lie close together, and two
+    machines then give columns that differ in their leading digits. A column with fewer patterns than components
+    has components without a singular value, which hold rounding noise that a method would scale up to a
+    feature: they are set to zero (:data:`NULL_SINGULAR`). Components of equal singular values (strings that
+    occur equally often and share no n-gram) are one basis of their space among many in any precision: a run
+    whose methods have to read the same columns reads the step from the feature cache
+    (``TABARENA_FEATURE_CACHE_MODE=require``).
     """
 
     n_components: int = 32
@@ -336,7 +354,7 @@ class TfidfText(FeatureStep):
         for col in X:
             tfidf = TfidfVectorizer(analyzer="char_wb", ngram_range=tuple(self.ngram_range))
             try:
-                terms = tfidf.fit_transform(clean_text(X[col])).astype("float32")
+                terms = tfidf.fit_transform(clean_text(X[col]))  # float64
             except ValueError:  # no term at all: the column gives no feature
                 state[col] = None
                 continue
@@ -344,6 +362,7 @@ class TfidfText(FeatureStep):
             if min(terms.shape) > self.n_components:
                 svd = TruncatedSVD(n_components=self.n_components, random_state=0)
                 block = svd.fit_transform(terms)
+                block[:, _null(svd)] = 0.0
             else:
                 block = terms[:, : self.n_components].toarray()
             state[col] = (tfidf, svd, block_scale(block))
@@ -355,8 +374,11 @@ class TfidfText(FeatureStep):
             if state[col] is None:
                 continue
             tfidf, svd, scale = state[col]
-            terms = tfidf.transform(clean_text(X[col])).astype("float32")
-            block = svd.transform(terms) if svd is not None else terms[:, : self.n_components].toarray()
+            terms = tfidf.transform(clean_text(X[col]))
+            block = terms[:, : self.n_components].toarray()
+            if svd is not None:
+                block = svd.transform(terms)
+                block[:, _null(svd)] = 0.0
             digits = len(str(block.shape[1] - 1))
             names = [f"{col}.{i:0{digits}d}" for i in range(block.shape[1])]
             blocks.append(pd.DataFrame((block / scale).astype("float32"), index=X.index, columns=names))

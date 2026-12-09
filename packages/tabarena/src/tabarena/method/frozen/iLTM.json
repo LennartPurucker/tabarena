@@ -7,7 +7,7 @@
     "autogluon.tabular": "1.6.4.dev0",
     "numpy": "2.5.5"
    },
-   "fingerprint": "9ce3ebccf5809842",
+   "fingerprint": "569aee698d223a6b",
    "frozen": {
     "configs": {
      "count": 25,
@@ -56,7 +56,7 @@
             4
            ]
           },
-          "version": 1
+          "version": 2
          }
         ],
         [
@@ -125,7 +125,7 @@
        "stop_fraction": null,
        "temporal": "blocked"
       },
-      "version": 1
+      "version": 2
      },
      "weighting": {
       "id": "pass_or_resample",
@@ -173,7 +173,7 @@
      ]
     }
    },
-   "frozen_on": "2026-12-08",
+   "frozen_on": "2026-12-09",
    "note": "The settings as TabArena-v0.2 starts with them.",
    "version": "1"
   }

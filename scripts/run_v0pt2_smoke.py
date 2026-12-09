@@ -12,7 +12,8 @@ prints their commands.
     python -P scripts/run_v0pt2_smoke.py plan --release TabArena-v0.2-dev-hub@2026.12.0-rc5 \
         --store gs://<bucket>/<prefix>/smoke
 
-    # 2. Certify, prepare and launch with tabflow, as the plan prints them, and copy the run stores back.
+    # 2. Certify, prepare, compute the feature cache entries that are missing and launch with tabflow, as the
+    #    plan prints them, and copy the run stores back.
 
     # 3. Evaluate: pack and upload the run stores into a folder that stands for the results bucket, then
     #    write the leaderboard, a figure of it and the website output.
@@ -92,7 +93,8 @@ def _launch_commands(store: str, kind: str, methods: list[str], items) -> list[s
     """The ``tabflow launch`` commands of a run store: one per method and machine tier that has items.
 
     Workers take the items of their machine tier, so the tasks the board runs on the large machine have a launch
-    of their own, with the larger card on the GPU track.
+    of their own, with the larger card on the GPU track. Every item reads its cached feature steps from the
+    mirror and fails without an entry (``--require-features``), so every method of the run gets the same columns.
     """
     from tabarena.run import DEFAULT_MACHINE
 
@@ -105,7 +107,7 @@ def _launch_commands(store: str, kind: str, methods: list[str], items) -> list[s
             if count:
                 lines.append(
                     f"tabflow launch --store {store} --mirror <mirror> --backend skypilot --ship{gpus}{large} "
-                    f"--method {name} --workers <n> --hours 4  # {count:,} items"
+                    f"--require-features --method {name} --workers <n> --hours 4  # {count:,} items"
                 )
     return lines
 
@@ -152,7 +154,12 @@ def _plan(args: argparse.Namespace) -> int:
         print(
             f"{kind}: {len(batch.items):,} items planned into {store} ({counts}); at most {hours:,.1f} machine hours."
         )
-        print(f"  tabflow prepare --store {store} --mirror <mirror>")
+        print(f"  tabflow prepare --store {store} --mirror <mirror> --features <cache>")
+        print(
+            f"  tabflow features --store {store} --mirror <mirror>  # the entries the cache lacks: none when "
+            "the study ran before with these steps and this sampler. --backend skypilot --ship computes them on a "
+            "run machine (then --collect), --publish <cache> keeps them"
+        )
         for line in _launch_commands(store, kind, methods, batch.items):
             print(f"  {line}")
     print(f"Then copy every run store into a folder and run: {Path(__file__).name} evaluate --run <folder> ...")
