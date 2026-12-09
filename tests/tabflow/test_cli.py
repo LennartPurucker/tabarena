@@ -234,6 +234,31 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
 
 
+def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read(flow, tmp_path, capsys, monkeypatch):
+    folder, mirror = flow.tmp / "run", tmp_path / "mirror"
+    mirror.mkdir()
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    asked = []
+
+    def lacks(batch, mirror, *, methods, datasets):
+        asked.append((len(batch.items), str(mirror), tuple(methods), tuple(datasets)))
+        return [] if datasets else ["the weights toy/net@abc of ForkToy"]
+
+    monkeypatch.setattr("tabarena.run.mirror_lacks", lacks)
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--mirror", str(mirror), "--dry-run"]
+
+    assert main([*launched, "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
+    said = capsys.readouterr().out
+    assert "lacks what the items of this launch read: the weights toy/net@abc of ForkToy" in said
+    assert f"tabflow prepare --store {folder} --mirror {mirror}" in said
+    assert not (tmp_path / "refused").exists()  # nothing was written or started
+    assert main([*launched, "--dataset", "toy", "--folder", str(tmp_path / "started")]) == 0
+    assert asked == [(1, str(mirror), ("ForkToy",), ()), (1, str(mirror), (), ("toy",))]
+    # a mirror this machine does not see is one of the workers: nothing can be read of it here
+    elsewhere = [*launched[:-3], "--mirror", "/not/on/this/machine", "--dry-run", "--folder", str(tmp_path / "far")]
+    assert main(elsewhere) == 0 and len(asked) == 2
+
+
 def test_a_launch_is_for_one_machine_tier_and_says_what_waits_for_the_other(flow, tmp_path, capsys, monkeypatch):
     folder = flow.tmp / "run"
     big = dataclasses.replace(flow.item(method="FlowToy"), machine="large")

@@ -449,6 +449,9 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
         file = Path(options["local_dir"]) / "text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"
         file.parent.mkdir(parents=True)
         file.write_bytes(b"entry")
+        state = Path(options["local_dir"]) / ".cache/huggingface/download/r0_f2-xyz.parquet.lock"
+        state.parent.mkdir(parents=True)
+        state.write_bytes(b"")
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     local = tmp_path / "local"
@@ -458,6 +461,8 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
     options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
     assert calls == [("org/features", options)]
+    # the folder is a run mirror that gets shipped: the locks and bookkeeping of the download do not stay in it
+    assert [path.name for path in local.iterdir()] == ["text_tfidf@1-abc"]
 
     def missing(repo, **options):
         raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)

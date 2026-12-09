@@ -160,6 +160,16 @@ def _launch(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
     store = RunStore.open(args.store)
+    if args.mirror and Path(args.mirror).is_dir():  # a mirror this machine sees: shipped, or on a shared disk
+        from tabarena.run import mirror_lacks
+
+        lacks = mirror_lacks(store.batch(), args.mirror, methods=args.method or (), datasets=args.dataset or ())
+        if lacks:
+            print(
+                f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
+                f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
+            )
+            return 2
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
     shipped: dict = {}
     if args.ship:

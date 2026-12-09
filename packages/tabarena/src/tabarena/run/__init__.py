@@ -8,6 +8,7 @@ from tabarena.run.environment import code_sha, code_shas, lock_hash
 from tabarena.run.item import (
     build_features,
     item_status,
+    mirror_lacks,
     open_split,
     prepare,
     record_failure,
@@ -63,6 +64,7 @@ __all__ = [
     "item_status",
     "labels_hash",
     "lock_hash",
+    "mirror_lacks",
     "open_split",
     "plan",
     "prepare",

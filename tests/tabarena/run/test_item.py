@@ -43,6 +43,7 @@ from tabarena.run import (
     build_features,
     item_status,
     labels_hash,
+    mirror_lacks,
     prepare,
     read_arrays,
     read_heartbeat,
@@ -728,6 +729,24 @@ def _fake_hub(monkeypatch, content: bytes = b"weights"):
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", download)
     return calls
+
+
+def test_a_mirror_filled_for_another_batch_names_the_weights_it_lacks(tmp_path, monkeypatch):
+    """A launch reads this before it starts a machine: on the machine every item of the method would fail."""
+    _fake_hub(monkeypatch)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "cache_of_the_machine"))
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    task = toy_task(tmp_path)
+    plain, weighted = toy_item(task), toy_item(task, method="WeightsToy")
+    both = WorkBatch(items=(plain, weighted), release="none", lock_hash="", code_sha="")
+    mirror, env = tmp_path / "mirror", RunEnv(out=tmp_path / "out")
+    prepare(WorkBatch(items=(plain,), release="none", lock_hash="", code_sha=""), mirror, env=env)
+
+    assert mirror_lacks(both, mirror) == [f"the weights toy/net@{TOY_WEIGHTS.commit} of WeightsToy"]
+    assert mirror_lacks(both, mirror, methods=[plain.method]) == []
+    assert mirror_lacks(both, mirror, datasets=["another"]) == []
+    prepare(both, mirror, env=env)
+    assert mirror_lacks(both, mirror) == []
 
 
 def test_prepare_fetches_declared_weights_and_an_item_reads_them_with_the_hub_offline(tmp_path, monkeypatch):
