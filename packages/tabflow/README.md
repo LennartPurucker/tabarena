@@ -29,8 +29,8 @@ are not counted.
 
 `--study NAME` plans a study the arena names in place of the board: the study carries its change to the
 pipeline, the tasks it runs on and, when it has them, a budget policy, a subset and a config count of its own.
-`smoke` is the study for a check of the whole path (the first split of every task under a 15 minute budget
-with three inner folds); `scripts/run_v0pt2_smoke.py` in the repository root plans a roster under it and
+`smoke` is the study for a check of the whole path (the first split of every task, a small sample of its
+train rows, 30 minutes per fit and three inner folds); `scripts/run_v0pt2_smoke.py` in the repository root plans a roster under it and
 evaluates the result to a leaderboard.
 
 ## The run store

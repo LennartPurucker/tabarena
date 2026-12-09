@@ -95,8 +95,8 @@ class AutoGluonSystemModel(ExternalSystemModel):
     def get_metadata(self) -> dict:
         """The preset and the models the fit trained, counted by family, for the record of the run.
 
-        AutoGluon skips a model whose fit raises and goes on, so a family that is missing here failed on the
-        task without failing the run.
+        AutoGluon skips a model whose fit raises, or that its time does not reach, and goes on. A family that
+        is missing here was therefore not trained on the task, although the run passed.
         """
         return {"preset": self.preset, **self._trained}
 
@@ -113,7 +113,11 @@ class AutoGluonSystemModel(ExternalSystemModel):
 
 
 def trained_models(names: list[str], best: str | None) -> dict:
-    """The models of a fitted predictor by family: the part of a model's name before its first underscore."""
+    """The models of a fitted predictor by family: the part of a model's name before its first underscore.
+
+    AutoGluon names the variants of a model in that part (``LightGBMXT``, ``RandomForestGini``), so each variant
+    counts as a family of its own.
+    """
     families: dict[str, int] = {}
     for name in names:
         family = name.split("_")[0]

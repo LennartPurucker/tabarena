@@ -607,7 +607,7 @@ def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
     record = run_item(item, env=env)
     assert record.status == "ok", record.failure
     assert record.pipeline["sampler"].id == "stratified_subsample"
-    assert record.pipeline["sampler"].params == {"max_rows": 100, "max_cells": None}
+    assert record.pipeline["sampler"].params == {"max_rows": 100, "max_cells": None, "min_rows": 1}
     assert record.data.n_fit_rows == 100
     assert record.timing.fit_s == pytest.approx(record.timing.parts["fit"] + record.timing.parts["sampler"])
     default = run_item(toy_item(task, fold=1), env=env)

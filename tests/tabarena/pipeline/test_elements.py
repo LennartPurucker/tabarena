@@ -139,6 +139,18 @@ def test_samplers():
     assert len(wide(rows, budget=None, seed=1, ctx=None)) == 120
     assert len(StratifiedSubsample(max_rows=400, max_cells=10**9)(rows, budget=None, seed=1, ctx=None)) == 400
     assert len(StratifiedSubsample(max_rows=400, max_cells=1)(rows, budget=None, seed=1, ctx=None)) == 1
+    # the cells bound leaves a wide task min_rows rows, and never more than the rows bound allows
+    assert len(StratifiedSubsample(max_rows=400, max_cells=1, min_rows=50)(rows, budget=None, seed=1, ctx=None)) == 50
+    assert len(StratifiedSubsample(max_rows=40, max_cells=1, min_rows=50)(rows, budget=None, seed=1, ctx=None)) == 40
+    # the sampling unit is kept whole while two units or more fit; rows of one unit could not be validated by unit
+    rows.sampling_unit = pd.Series(np.arange(1000) // 150, index=train.y.index)
+    unit = rows.sampling_unit.to_numpy()
+    for bound, whole in ((400, True), (160, False), (80, False)):
+        picked = StratifiedSubsample(max_rows=bound)(rows, budget=None, seed=1, ctx=None)
+        assert len(picked) <= bound and len(set(unit[picked])) >= 2, bound
+        kept_whole = all((unit[picked] == key).sum() == (unit == key).sum() for key in set(unit[picked]))
+        assert kept_whole == whole, bound
+    rows.sampling_unit = None
     assert len(StratifiedSubsample(max_rows=200)(rows, budget=None, seed=1, ctx=None)) == 200
     assert len(StratifiedSubsample(max_rows=5000)(rows, budget=None, seed=1, ctx=None)) == 1000
     assert not ContainerSample.seeded and StratifiedSubsample.seeded
