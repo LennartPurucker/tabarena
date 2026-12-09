@@ -5,9 +5,8 @@ from tabarena.models._model_info import ModelInfo
 from tabarena.models.firepfn.hpo import gen_firepfn
 from tabarena.models.firepfn.model import FirePFNModel, prefetch_weights
 
-#: Keep in sync with the `firepfn` extra in pyproject.toml. The release is an alpha, so it is pinned exactly.
-#: mamba-ssm, a dependency of firepfn, needs a prebuilt wheel that matches torch (see the extra's comment).
-_PIP_EXTRA = ("FirePFN==0.0.1a0", "flash-linear-attention==0.6.0")
+#: Keep in sync with the `firepfn` extra in pyproject.toml. The release is an early one, so it is pinned exactly.
+_PIP_EXTRA = ("FirePFN==0.0.3",)
 
 #: Intrinsic facts shared by every run of the model.
 firepfn_descriptor = ModelDescriptor(
@@ -15,7 +14,10 @@ firepfn_descriptor = ModelDescriptor(
     compute="gpu",
     is_bag=False,
     reference_url="https://arxiv.org/abs/2612.05628",
-    organization="Leibniz University Hannover",
+    # The authors come from several institutions and asked to be shown under the FirePFN logo
+    # (autogluon/tabarena#771): assets/firepfn-logo.png of LUH-AI/FirePFN@2295c966, which the
+    # leaderboard Space maps to "FirePFN" in `ORGANIZATION_LOGOS` (update-leaderboard, Step 1b).
+    organization="FirePFN",
     # Code and FirePFN weights BSD-3-Clause; the frozen Kumo-Tabular encoder in the checkpoint OpenMDW-1.1.
     license="BSD-3-Clause AND OpenMDW-1.1",
     commercial_use=True,
@@ -28,10 +30,10 @@ firepfn_method_metadata = firepfn_descriptor.method_metadata(
     model_key="FIREPFN",
     config_default="FirePFN_c1_default_BAG_L1",
     can_hpo=False,
-    date="2026-12-04",
+    date="2026-12-07",
     validation_protocol="8x1",
-    suite="tabarena-2026-12-04",
-    verified=False,  # the authors have not confirmed the run (autogluon/tabarena#771)
+    suite="tabarena-2026-12-07",
+    verified=True,  # the authors confirmed the 0.0.3 run on autogluon/tabarena#771
     cache_type="r2",
     cache_kwargs={"bucket": "tabarena", "prefix": "cache"},
 )
