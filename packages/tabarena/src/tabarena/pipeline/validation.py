@@ -106,7 +106,7 @@ class ValidationSplitter(Protocol):
 # --- the built-in splitters ---------------------------------------------------------------------------------
 
 
-@element("default_validation", version=1)
+@element("default_validation", version=2)
 @dataclass(frozen=True)
 class DefaultValidation:
     """Default inner folds: stratified, grouped, or blocked in time, by the task's regime."""
@@ -181,7 +181,7 @@ class KFold:
         return DefaultValidation().split(train, k=self.k, repeats=self.repeats, seed=seed)
 
 
-@element("holdout", version=2)
+@element("holdout", version=3)
 @dataclass(frozen=True)
 class Holdout:
     """One validation side of about ``fraction`` of the rows: the newest rows on temporal tasks, whole

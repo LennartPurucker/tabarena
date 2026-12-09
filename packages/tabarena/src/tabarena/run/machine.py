@@ -108,7 +108,7 @@ class RunEnv:
     """Local disk a method may write to; a temporary folder per item when ``None``."""
     feature_cache: str | None = None
     """The feature cache behind the local one: a Hub repository or a folder; ``None`` reads only the mirror."""
-    feature_cache_mode: str = field(default_factory=lambda: os.environ.get(ENV_FEATURES_MODE, "use"))
+    feature_cache_mode: str = field(default_factory=lambda: os.environ.get(ENV_FEATURES_MODE) or "use")
     """``use`` computes a cached step whose entry is missing, ``require`` fails the item on it, ``off`` reads no
     entry. From ``TABARENA_FEATURE_CACHE_MODE``, which ``tabflow work --require-features`` sets, when not given.
     A run without a mirror and without a cache behind it has no entry to read and computes every step in any

@@ -29,6 +29,7 @@ from tabarena.pipeline import (
     element,
 )
 from tabarena.pipeline.checks import (
+    _relabelled,
     check_calibrator,
     check_decision_rule,
     check_feature_step,
@@ -120,26 +121,26 @@ def test_default_samplers_pass_the_suite():
                 check_row_sampler(StratifiedSubsample(max_rows=bound), [(few, None)])
 
 
-@pytest.mark.parametrize("random_state", range(6))
-def test_the_draw_of_data_foundry_passes_the_suite_when_it_is_one_whole_group(random_state):
+def test_the_draw_of_data_foundry_passes_the_suite_when_it_is_one_whole_group():
     from data_foundry.sampling import sample_train_positions
 
-    rows = _units([300, 400, 800])
+    rows, units = _units([300, 400, 800]), set()
     frame = pd.DataFrame({"unit": rows.sampling_unit.to_numpy()})
-    drawn = sample_train_positions(frame, np.arange(len(rows)), 1_000, group_on="unit", random_state=random_state)
-    units = rows.sampling_unit.iloc[drawn].nunique()
-    assert units == (1 if len(drawn) == 800 else 2)  # the large group alone, or the two others
-    check_row_sampler(ContainerSample(), [(dataclasses.replace(rows, default_rows=drawn), _budget(1_000))])
+    for random_state in range(6):
+        drawn = sample_train_positions(frame, np.arange(len(rows)), 1_000, group_on="unit", random_state=random_state)
+        units.add((len(drawn), rows.sampling_unit.iloc[drawn].nunique()))
+        check_row_sampler(ContainerSample(), [(dataclasses.replace(rows, default_rows=drawn), _budget(1_000))])
+    assert units == {(800, 1), (700, 2)}  # the large group alone under some seeds, the two others under the rest
 
 
-def test_the_draw_of_data_foundry_is_one_group_for_some_seeds():
-    from data_foundry.sampling import sample_train_positions
-
-    frame = pd.DataFrame({"unit": _units([300, 400, 800]).sampling_unit.to_numpy()})
-    sizes = {
-        len(sample_train_positions(frame, np.arange(1_500), 1_000, group_on="unit", random_state=s)) for s in range(6)
-    }
-    assert sizes == {700, 800}
+def test_the_suite_names_many_units_apart():
+    """Names made by a hash gave two units one name on a task of tens of thousands, in most processes."""
+    rows = _units([2] * 60_000)
+    again = _relabelled(rows)
+    assert again.sampling_unit.nunique() == 60_000 and not again.sampling_unit.isin(rows.sampling_unit).any()
+    named = _units([3, 3, 4], names=[1.0, np.nan, 2.0])  # rows without a name stay one unit of their own
+    assert _relabelled(named).sampling_unit.value_counts().sort_index().tolist() == [4, 3, 3]
+    check_row_sampler(StratifiedSubsample(max_rows=10_000), [(rows, None)])
 
 
 @element("test_bad_sampler", version=1)
@@ -188,6 +189,58 @@ def test_sampler_suite_catches_a_fault_next_to_a_large_unit(fault, rule):
     # one unit is larger than the sample, so the suite cannot read "every unit is small" off the sizes
     with pytest.raises(AssertionError, match=rule):
         check_row_sampler(_BadSampler(fault), [(_units([400, *[100] * 6]), _budget(300))])
+
+
+@element("test_constant_sampler", version=1)
+@dataclass(frozen=True)
+class _ConstantSampler:
+    """Says it is seeded and gives one sample for every seed."""
+
+    takes: str
+    seeded: ClassVar[bool] = True
+
+    def __call__(self, rows, *, budget, seed, ctx):
+        n, unit = budget.train, rows.sampling_unit
+        if self.takes == "the first rows":
+            return np.arange(n)
+        if self.takes == "the first unit":
+            return np.flatnonzero((unit == unit.iloc[0]).to_numpy())
+        sizes, taken = unit.value_counts().sort_values(kind="stable"), []  # the smallest units that fit
+        for name, size in sizes.items():
+            if sizes[taken].sum() + size <= n:
+                taken.append(name)
+        return np.flatnonzero(unit.isin(taken).to_numpy())
+
+
+@pytest.mark.parametrize(
+    ("takes", "sizes", "budget"),
+    [
+        # the unit of 400 rows alone, where any of the smaller ones would fit in its place
+        ("the first unit", [400, 100, 110, 120, 130, 140, 150], 450),
+        # every unit is small against the sample, and only larger ones are left out
+        ("the smallest units", list(range(10, 31)), 250),
+        # no two units fit, so rows of a unit in part: the first ones for every seed
+        ("the first rows", [200, 300], 100),
+    ],
+)
+def test_sampler_suite_catches_a_seeded_sampler_that_gives_one_sample(takes, sizes, budget):
+    with pytest.raises(AssertionError, match="follows its seed"):
+        check_row_sampler(_ConstantSampler(takes), [(_units(sizes), _budget(budget))])
+
+
+def test_sampler_suite_tries_enough_seeds_for_a_sampler_with_two_samples():
+    """A sampler that picks one of two units gives the first one four times in a row for some seeds."""
+
+    @element("test_two_sample_sampler", version=1)
+    @dataclass(frozen=True)
+    class OneOfTwo:
+        seeded: ClassVar[bool] = True
+
+        def __call__(self, rows, *, budget, seed, ctx):
+            unit = rows.sampling_unit.to_numpy()
+            return np.flatnonzero(unit == pd.unique(unit)[int(seed >= 5)])
+
+    check_row_sampler(OneOfTwo(), [(_units([100, 100, 500]), _budget(150))])
 
 
 def test_sampler_suite_reads_a_sample_that_must_be_what_it_is():

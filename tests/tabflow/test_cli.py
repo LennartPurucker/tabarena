@@ -125,6 +125,25 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     assert main([*launched, "--require-features", "--dataset", "toy", "--folder", str(tmp_path / "started")]) == 0
     assert asked == [(str(mirror), ("ForkToy",), ()), (str(mirror), (), ("toy",))]
 
+    # a launch that ships its mirror asks before it ships anything
+    monkeypatch.setattr("tabflow.worker.check_environment", lambda batch: None)
+    monkeypatch.setattr("tabflow.ship.ship", lambda *args, **kwargs: pytest.fail("shipped before the mirror was read"))
+    shipped = [*launched, "--ship", "--require-features", "--folder", str(tmp_path / "shipped")]
+    assert main(shipped) == 2 and "lacks feature cache entries" in capsys.readouterr().out
+    assert asked[-1] == (str(mirror), (), ()) and not (tmp_path / "shipped").exists()
+
+    # a mirror that is no folder here: a typo on this machine, the disk of the workers on a cluster
+    gone = str(tmp_path / "no_such_mirror")
+    far = ["launch", "--store", str(folder), "--mirror", gone, "--dry-run", "--require-features"]
+    count = len(asked)
+    assert main([*far, "--backend", "local", "--folder", str(tmp_path / "typo")]) == 2
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert main([*far, "--backend", "skypilot", "--ship", "--folder", str(tmp_path / "typo")]) == 2
+    assert f"The mirror {gone} is no folder on this machine." in capsys.readouterr().out
+    assert not (tmp_path / "typo").exists()
+    assert main([*far, "--backend", "slurm", "--folder", str(tmp_path / "cluster")]) == 0
+    assert "are not checked before it starts" in capsys.readouterr().out and len(asked) == count
+
 
 def test_a_worker_is_told_of_a_gpu_only_by_a_launch_that_has_one(flow, tmp_path, monkeypatch):
     """Every launch said ``--gpus 0`` before, and a worker read that as "ask no card": no card was ever asked."""
@@ -136,6 +155,15 @@ def test_a_worker_is_told_of_a_gpu_only_by_a_launch_that_has_one(flow, tmp_path,
     assert "--gpus" not in next((tmp_path / "cpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
     assert main([*launch, "--gpus", "1", "--folder", str(tmp_path / "gpu")]) == 0
     assert " --gpus 1 " in next((tmp_path / "gpu").glob("*.sbatch")).read_text().split("tabflow work")[1]
+
+    # a card without a GPU to put it in: the machines of that launch would have none
+    assert (
+        main([*launch, "--backend", "skypilot", "--accelerator", "RTXPRO6000", "--folder", str(tmp_path / "no")]) == 2
+    )
+    assert not (tmp_path / "no").exists()
+    sky = [*launch, "--backend", "skypilot", "--gpus", "1", "--folder", str(tmp_path / "l4")]
+    assert main(sky) == 0  # a GPU launch that names no card gets the card of the GPU track
+    assert yaml.safe_load(next((tmp_path / "l4").glob("*.yaml")).read_text())["resources"]["accelerators"] == {"L4": 1}
 
     seen = {}
     monkeypatch.setattr("tabflow.worker.work", lambda queue, mirror, **options: seen.update(options) or 0)

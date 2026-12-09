@@ -84,9 +84,10 @@ def stratified_positions(
     """Draw at most ``n`` positions of ``y``, sorted ascending.
 
     Without ``keep_whole`` each class gets its share of the ``n`` rows, by largest remainder, and classes with
-    one remainder get the rows left in an order the seed draws. With it (one key per row), whole keys are drawn
-    in random order and a key is taken when all its rows still fit, so the result can hold fewer than ``n``
-    rows. When no key fits, part of the smallest key is drawn.
+    one remainder get the rows left in an order the seed draws. The shares are computed in whole numbers, so
+    equal remainders are equal. With ``keep_whole`` (one key per row), whole keys are drawn in random order and
+    a key is taken when all its rows still fit, so the result can hold fewer than ``n`` rows. When no key fits,
+    part of the smallest key is drawn.
     The draw depends on the data only through its content: classes and keys count in the order of
     their first row, so renaming them changes nothing.
     """
@@ -110,11 +111,10 @@ def stratified_positions(
     if not stratify:
         return np.sort(rng.choice(total, size=n, replace=False))
     codes, classes = pd.factorize(y.to_numpy(), use_na_sentinel=False)
-    counts = np.bincount(codes, minlength=len(classes))
-    exact = n * counts / total
-    take = np.floor(exact).astype(int)
+    counts = np.bincount(codes, minlength=len(classes)).astype(np.int64)
+    take, remainder = np.divmod(n * counts, total)
     shuffled = [rng.permutation(np.flatnonzero(codes == c)) for c in range(len(classes))]
     tie = rng.permutation(len(classes))  # drawn after the rows, which then do not depend on it
-    order = tie[np.argsort(-(exact - take)[tie], kind="stable")]
+    order = tie[np.argsort(-remainder[tie], kind="stable")]
     take[order[: n - take.sum()]] += 1
     return np.sort(np.concatenate([rows[:k] for rows, k in zip(shuffled, take, strict=True)]))

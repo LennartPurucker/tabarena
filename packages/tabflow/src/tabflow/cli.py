@@ -244,33 +244,12 @@ def _estimate(args: argparse.Namespace) -> int:
 
 
 def _launch(args: argparse.Namespace) -> int:
-    from tabflow.backends import Launch, submit
+    from tabflow.backends import DEFAULT_ACCELERATOR, Launch, submit
 
     store = RunStore.open(args.store)
-    if args.require_features and not args.mirror:
-        print(NO_FEATURES_TO_REQUIRE, file=sys.stderr)
+    if _refused_launch(args, store):
         return 2
-    if args.mirror and Path(args.mirror).is_dir():  # a mirror this machine sees: shipped, or on a shared disk
-        from tabarena.run import features_lacking, mirror_lacks
-
-        only = {"methods": args.method or (), "datasets": args.dataset or ()}
-        lacks = mirror_lacks(store.batch(), args.mirror, **only)
-        if lacks:
-            print(
-                f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
-                f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
-            )
-            return 2
-        lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
-        if lacks:
-            more = f"; and {len(lacks) - 5:,} more" if len(lacks) > 5 else ""
-            print(
-                f"The mirror {args.mirror} lacks feature cache entries that the items of this launch require: "
-                f"{'; '.join(lacks[:5])}{more}. Compute them (tabflow features --store {args.store} --mirror "
-                f"{args.mirror}), or fetch them from a cache that holds them (tabflow prepare --store {args.store} "
-                f"--mirror {args.mirror} --features CACHE)."
-            )
-            return 2
+    args.accelerator = args.accelerator or DEFAULT_ACCELERATOR
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
     shipped: dict = {}
     if args.ship:
@@ -327,6 +306,62 @@ NO_FEATURES_TO_REQUIRE = (
     "--require-features reads the cached feature steps from the run mirror and fails an item without an entry: "
     "without a mirror (--mirror) there is no entry to read."
 )
+
+
+def _refused_launch(args: argparse.Namespace, store: RunStore) -> bool:
+    """Whether a launch asks for what cannot run, or its mirror lacks what its items read; says why."""
+    problem = None
+    if args.require_features and not args.mirror:
+        problem = NO_FEATURES_TO_REQUIRE
+    elif args.accelerator and not args.gpus:
+        problem = (
+            f"--accelerator {args.accelerator} names the card of a launch with --gpus, and this launch has none: "
+            "its machines would have no GPU."
+        )
+    if problem:
+        print(problem, file=sys.stderr)
+        return True
+    problem = _mirror_problem(args, store) if args.mirror else None
+    if problem:
+        print(problem)
+    return problem is not None
+
+
+def _mirror_problem(args: argparse.Namespace, store: RunStore) -> str | None:
+    """What the mirror of a launch lacks for its items, or ``None``.
+
+    A mirror that is a folder of this machine is read before a machine starts: the one a launch ships, or one on
+    a shared disk. A mirror of the workers alone, on a cluster or on the machines of SkyPilot without ``--ship``,
+    cannot be read here, and a launch that requires cached steps says so.
+    """
+    if not Path(args.mirror).is_dir():
+        if args.backend == "local" or args.ship:  # the mirror of such a launch is a folder of this machine
+            return f"The mirror {args.mirror} is no folder on this machine."
+        if args.require_features:
+            print(
+                f"The mirror {args.mirror} is not on this machine, so the feature cache entries this launch "
+                "requires are not checked before it starts: an item fails on its machine where one is missing."
+            )
+        return None
+    from tabarena.run import features_lacking, mirror_lacks
+
+    only = {"methods": args.method or (), "datasets": args.dataset or ()}
+    lacks = mirror_lacks(store.batch(), args.mirror, **only)
+    if lacks:
+        return (
+            f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
+            f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
+        )
+    lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
+    if lacks:
+        more = f"; and {len(lacks) - 5:,} more" if len(lacks) > 5 else ""
+        return (
+            f"The mirror {args.mirror} lacks feature cache entries that the items of this launch require: "
+            f"{'; '.join(lacks[:5])}{more}. Compute them (tabflow features --store {args.store} --mirror "
+            f"{args.mirror}), or fetch them from a cache that holds them (tabflow prepare --store {args.store} "
+            f"--mirror {args.mirror} --features CACHE)."
+        )
+    return None
 
 
 def _refused_card(args: argparse.Namespace) -> bool:
@@ -780,7 +815,7 @@ def parser() -> argparse.ArgumentParser:
         help="the machine tier of the workers: they take the items planned for it. The large tier is for the "
         "tasks above the size bound of the plan, on a machine with more memory (--memory-gb, --accelerator)",
     )
-    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of a worker with --gpus")
+    sub.add_argument("--accelerator", help="SkyPilot: the GPU of a worker with --gpus; L4 when not named")
     sub.add_argument("--setup-file", help="shell lines that make or activate the environment on a worker")
     sub.add_argument(
         "--ship",

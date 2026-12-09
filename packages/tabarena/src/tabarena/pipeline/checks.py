@@ -50,9 +50,9 @@ def check_row_sampler(
     is large against the row budget, and ``StratifiedSubsample`` holds two or more.
 
     A seeded sampler gives other rows under another seed where the sample shows that another one exists: rows
-    were left out on a task without a unit, a unit is taken in part, a unit that was left out is as large as
-    one that was taken, or every unit is small against the sample. Next to a large unit one set of whole units
-    can be the only one that fits, and every seed then gives it.
+    were left out on a task without a unit, a unit is taken in part, a unit that was left out is no larger than
+    one that was taken, or every unit is small against the sample. Where only larger units were left out, the
+    sample can be the only set of whole units that fits, and every seed then gives it.
     """
     for rows, budget in cases:
 
@@ -87,9 +87,9 @@ def _another_sample_exists(sizes: np.ndarray | None, taken: np.ndarray | None) -
     """Whether a sample that left rows out shows a second sample of its shape; rows per unit, and those taken."""
     if sizes is None or sizes.max() * 4 <= taken.sum():
         return True
-    whole = (taken == sizes) & (taken > 0)
+    whole, left = (taken == sizes) & (taken > 0), taken == 0
     in_part = (taken > 0) & ~whole
-    return bool(in_part.any() or np.isin(sizes[whole], sizes[taken == 0]).any())
+    return bool(in_part.any() or (whole.any() and left.any() and sizes[left].min() <= sizes[whole].max()))
 
 
 def check_validation_splitter(splitter: ValidationSplitter, cases: Iterable[TrainData]) -> None:
@@ -270,8 +270,9 @@ def _relabelled(data: Any) -> Any:
     changes = {}
     for name in ("groups", "units", "entities", "sampling_unit"):
         keys = getattr(data, name, None)
-        if keys is not None:
-            changes[name] = keys.map(lambda k: f"k{hash(('other', str(k))) % 10**9:09d}")
+        if keys is not None:  # one new name per key, missing ones included: no two keys share a name
+            codes, uniques = pd.factorize(keys.to_numpy(), use_na_sentinel=False)
+            changes[name] = pd.Series([f"k{len(uniques) - code:012d}" for code in codes], index=keys.index)
     info = data.info
     if info.classes is not None:
         names = {c: f"z{len(info.classes) - i:04d}" for i, c in enumerate(info.classes)}

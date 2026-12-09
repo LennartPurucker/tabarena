@@ -40,6 +40,10 @@ def torch_kernels() -> tuple[str, tuple[int, ...] | None] | None:
     return torch.__version__, tuple(int(f[3:]) for f in flags if f.startswith("sm_") and f[3:].isdigit())
 
 
+DEFAULT_ACCELERATOR = "L4"
+"""SkyPilot: the card of a launch with GPUs that names none."""
+
+
 def card_problem(accelerator: str | None) -> str | None:
     """Why the installed torch cannot compute on a card; ``None`` when it can, and when that is not known here.
 
@@ -106,7 +110,7 @@ class Launch:
     """Whether an item fails on a cached feature step that has no entry in the mirror, in place of computing it."""
     instance_type: str | None = None
     """SkyPilot: the machine type; the cores and memory above are requested when ``None``."""
-    accelerator: str = "L4"
+    accelerator: str = DEFAULT_ACCELERATOR
     """SkyPilot: the GPU, when ``gpus`` is not 0. ``L4`` is the card of the GPU track; a larger one
     (``RTXPRO6000``) is the one of the ``large`` machine tier, and a record names the machine it ran on."""
     setup: str = ""

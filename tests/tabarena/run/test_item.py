@@ -369,6 +369,8 @@ def test_the_mode_of_the_feature_cache_is_one_of_three(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV_FEATURES_MODE, "strict")  # a typo in the environment is no silent `use`
     with pytest.raises(ValueError, match="TABARENA_FEATURE_CACHE_MODE"):
         RunEnv.from_environment()
+    monkeypatch.setenv(ENV_FEATURES_MODE, "")  # a variable that is set to nothing names no mode
+    assert RunEnv.from_environment().feature_cache_mode == "use"
 
 
 @element("test_value_upper", version=1)
@@ -376,6 +378,7 @@ def test_the_mode_of_the_feature_cache_is_one_of_three(tmp_path, monkeypatch):
 class _ValueUpper(FeatureStep):
     """A cached step per value of column ``c``."""
 
+    add: int = 1
     scope: ClassVar = "value"
     cached: ClassVar = True
 
@@ -383,18 +386,27 @@ class _ValueUpper(FeatureStep):
         return ["c"]
 
     def transform(self, X, state=None):
-        return X + 1
+        return X + self.add
+
+
+def _value_toy(name, steps):
+    cls = type(
+        name,
+        (ToySystem,),
+        {
+            "settings": dataclasses.replace(
+                ToySystem.settings, name=name, pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=steps)
+            )
+        },
+    )
+    register_method(MethodEntry(name=name, cls=cls, configs=({},)), replace=True)
 
 
 def test_a_launch_looks_for_a_value_step_only_where_it_has_an_entry(tmp_path):
-    steps = FeatureSteps((("first", _ValueUpper()), ("second", _ValueUpper()), ("slow", _SlowDouble())))
-
-    class _ValueToy(ToySystem):
-        settings: ClassVar = dataclasses.replace(
-            ToySystem.settings, name="ValueToy", pipeline=dataclasses.replace(SYSTEM_PIPELINE, features=steps)
-        )
-
-    register_method(MethodEntry(name="ValueToy", cls=_ValueToy, configs=({},)), replace=True)
+    _value_toy(
+        "ValueToy", FeatureSteps((("first", _ValueUpper(1)), ("second", _ValueUpper(2)), ("slow", _SlowDouble())))
+    )
+    _value_toy("SecondAlone", FeatureSteps((("second", _ValueUpper(2)),)))
     task, mirror = toy_task(tmp_path, n=120), tmp_path / "mirror"
     batch = WorkBatch(items=(toy_item(task, method="ValueToy"),), release="none", lock_hash="", code_sha="")
     # the second step reads a column the first one wrote: it has no entry anywhere, and is not asked for one
@@ -404,6 +416,13 @@ def test_a_launch_looks_for_a_value_step_only_where_it_has_an_entry(tmp_path):
     ]
     assert len(build_features(batch, mirror)) == 2
     assert features_lacking(batch, mirror) == []
+    # the same step is the first on its columns in another method of the batch: there it has an entry, in any order
+    alone = toy_item(task, method="SecondAlone")
+    for items in ((batch.items[0], alone), (alone, batch.items[0])):
+        both = WorkBatch(items=items, release="none", lock_hash="", code_sha="")
+        assert features_lacking(both, mirror) == ["test_value_upper@1 for toy (1 split)"]
+    assert len(build_features(both, mirror)) == 1
+    assert features_lacking(both, mirror) == []
     record = run_item(batch.items[0], env=RunEnv(out=tmp_path / "out", mirror=mirror, feature_cache_mode="require"))
     assert record.status == "ok", record.failure
     # the step without an entry is computed, also by a run that requires its cached steps
@@ -664,7 +683,7 @@ def test_an_item_is_explained_in_words_before_it_runs(tmp_path):
     lines = text.splitlines()
     assert lines[0] == "ToySystem c0 on toy r0 f1 (system)"
     assert "  budget: fit 3,600 s, predict 1,800 s, setup 900 s" in lines
-    assert any(line.startswith("  validation: default_validation@1 {'folds': 8,") for line in lines)
+    assert any(line.startswith("  validation: default_validation@2 {'folds': 8,") for line in lines)
     # 400 train rows, of which seven of eight folds are one fit
     assert lines[-1] == "  largest single fit: 350 rows x 3 features; limits broken: none"
     unlimited = explain_item(toy_item(task, budget=Budget(fit_s=60.0, predict_s=None)))

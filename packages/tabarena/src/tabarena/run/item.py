@@ -249,8 +249,10 @@ def features_lacking(
     looks at the files of the mirror and computes nothing, so it finds a step without any entry for a task and
     split: a cache that was not built or fetched for the batch, or the entries of another version of the step.
     An entry for other rows or other parameters than the item asks for shows on the machine only. A value or
-    row step has an entry only where no earlier step reads its columns, and is looked at only there; a split
-    step is expected to have one on every task that has columns for it.
+    row step has an entry only where no earlier step reads its columns, and is looked at only there. A split
+    step is expected to have one on every task that has columns for it, by what the task declares: a pipeline
+    whose earlier step takes all those columns away leaves the later step without an entry and without a use,
+    and this reports it as lacking.
 
     Args:
         batch: The planned items.
@@ -288,7 +290,8 @@ def features_lacking(
             columns = step.consumes(task.info) if step.scope != "fold" else []
             ref, first = ref_of(step), not set(columns) & taken
             taken |= set(columns)
-            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold)
+            # a value or row step is looked at where it is the first on its columns, which differs by pipeline
+            key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), first, task.name, item.repeat, item.fold)
             if not step.cached or not columns or key in looked:
                 continue
             looked.add(key)
