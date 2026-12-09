@@ -16,7 +16,7 @@ from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
 from tabarena.run import Seeds, read_arrays, run_item
 from tabarena.systems import get_system_registry
 from tabarena.systems._method import DEFAULT_FIT_METRIC, RegisteredSystem, fit_scorer, handed_roles, system_method
-from tests.tabarena.run.helpers import toy_env, toy_item, toy_task
+from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
 
 FIT_ARGUMENTS = (
     "target_name",
@@ -254,7 +254,10 @@ def test_the_autogluon_system_runs_as_an_item(tmp_path, problem):
 
     method = system_method(AutoGluonSystemModel, name="AutoGluon_medium")
     register_method(MethodEntry("AutoGluon_medium", method, ({"preset": "medium_quality"},)), replace=True)
-    task = toy_task(tmp_path, problem=problem, n=900)
+    frame = toy_frame(900, problem=problem)
+    frame["c"] = pd.Categorical(frame["c"].map({0.0: "red", 1.0: "green", 2.0: "blue", 3.0: "grey"}))
+    task = toy_task(tmp_path, problem=problem, frame=frame)
+    assert dict(task.info.feature_kinds)["c"] == "categorical"
     budget = Budget(fit_s=240.0, predict_s=240.0, setup_s=120.0)
     item, env = toy_item(task, method="AutoGluon_medium", budget=budget), toy_env(tmp_path)
     record = run_item(item, env=env, on_error="raise")
@@ -268,7 +271,7 @@ def test_the_autogluon_system_runs_as_an_item(tmp_path, problem):
     constant = {"binary": lambda: 0.5, "multiclass": lambda: np.log(3), "regression": task.split(0, 0).train().y.std}
     assert record.scores.test_error < 0.8 * constant[problem]()
     # the record names the families the predictor trained, so a family whose fit AutoGluon skipped is seen;
-    # the toy task has a categorical column, which the fit of XGBoost has to take
+    # the task has a categorical column, which the fit of XGBoost has to take
     reported = record.method_reported
     assert reported["preset"] == "medium_quality" and reported["n_models"] == sum(reported["models"].values())
     assert {"LightGBM", "XGBoost", "CatBoost", "WeightedEnsemble"} <= set(reported["models"]), reported

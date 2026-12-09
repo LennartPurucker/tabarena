@@ -56,6 +56,10 @@ def test_a_budget_follows_the_cells_of_the_task(tmp_path):
     fixed = dataclasses.replace(policy, predict=600.0, part_caps={"sampler": 60.0}).budget(spec)
     assert (fixed.predict_s, fixed.limit("sampler"), fixed.limit("features")) == (600.0, 60.0, None)
     assert dataclasses.replace(policy, predict=None).budget(spec).predict_s is None
+    # a policy for the fits of a sample that takes the predict limit of another policy, which reads the whole task
+    sampled = BudgetPolicy(a=0.0, b=1.0, fit_min_s=50.0, fit_max_s=50.0, predict=policy, system_multiple=1.0)
+    assert sampled.budget(spec) == Budget(fit_s=50.0, predict_s=10.0 * cells)
+    assert sampled.budget(spec, system=True) == Budget(fit_s=50.0, predict_s=10.0 * cells)
     assert deadline(1_000.0, grace_s=120.0) == pytest.approx(1_220.0)
     assert deadline(None) is None
 

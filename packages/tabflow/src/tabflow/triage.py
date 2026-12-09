@@ -170,6 +170,7 @@ def rerun_batch(
     certificates: Mapping[str, str] | None = None,
     uncertified: Mapping[str, str] | None = None,
     earlier: Iterable[RunStore] = (),
+    replanned: WorkBatch | None = None,
 ) -> WorkBatch:
     """The items to run again after fixes, as the worklists decide: a new batch for this environment.
 
@@ -188,8 +189,23 @@ def rerun_batch(
         certificates: Per method, the key of the certificate of its fixed version. Given, every item states the
             key of its method, or none. ``None`` keeps the keys the items were planned with.
         uncertified: Per method that reruns without a certificate that holds, the reason; kept in the batch.
+        replanned: The same items as a plan of today states them. An item to rerun takes its budget, its study,
+            its machine tier and whether it may be preempted from there, so a fix in the plan itself (a limit
+            or an element of a study) reaches the rerun. ``None`` reruns every item as it was planned.
+
+    Raises:
+        ValueError: ``replanned`` is a plan of another release, of another environment or of other code than
+            this one, lacks an item to rerun, or states one under another study than the run.
     """
     batch = batch or store.batch()
+    if replanned is not None and replanned.release != batch.release:
+        raise ValueError(f"The plan to rerun from is of {replanned.release}, and the run is of {batch.release}.")
+    if replanned is not None and (replanned.lock_hash, replanned.code_sha) != (lock_hash(), code_sha()):
+        raise ValueError(
+            "The plan to rerun from was made in another environment or from other code than this one, which the "
+            "rerun is planned for: plan the items again here."
+        )
+    today = None if replanned is None else {(item.method, base_key(item)): item for item in replanned.items}
     methods, keys = set(), set()
     for failure in failures(store, batch):
         entry = _decision(Path(folder), failure)
@@ -210,6 +226,19 @@ def rerun_batch(
         if at[0] not in methods and at not in keys:
             continue
         item = state.item.retry() if state.status != "missing" else state.item
+        if today is not None:
+            if at not in today:
+                raise ValueError(f"The plan to rerun from lacks {at[0]} on {at[1]}: plan the items of the run again.")
+            now = today[at]
+            if now.study_name != item.study_name:
+                raise ValueError(
+                    f"The plan to rerun from states {at[0]} on {at[1]} under the study "
+                    f"{now.study_name or '(none)'}, and the run under {item.study_name or '(none)'}: plan the "
+                    "items again under the study of the run."
+                )
+            item = dataclasses.replace(
+                item, budget=now.budget, study=now.study, machine=now.machine, preemptible=now.preemptible
+            )
         items.append(dataclasses.replace(item, attempt=max(item.attempt, taken.get(at, -1) + 1)))
     if certificates is not None:
         items = [dataclasses.replace(item, certificate=certificates.get(item.method, "")) for item in items]

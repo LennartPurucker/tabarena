@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from tabarena.contexts.tabarena_v0pt2.budget import POLICY
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 from tabarena.pipeline import DefaultValidation, StratifiedSubsample
 from tabarena.run import BudgetPolicy
@@ -32,6 +33,8 @@ SMOKE_ROWS = 10_000
 """The train rows of an item of the ``smoke`` study, at most."""
 SMOKE_CELLS = 1_000_000
 """The train cells of an item of the ``smoke`` study, at most: its rows times the feature columns of the task."""
+SMOKE_MIN_ROWS = 1_000
+"""The train rows the cells bound of the ``smoke`` study leaves a task, however wide it is."""
 STUDY_COLUMNS = (*COLUMNS, "study", "seed_replicate")
 """The columns of :func:`study_entries`: the entry columns, the study (empty on the board), the seed replicate."""
 ENTRY = ["method", "base_method", "dataset"]
@@ -101,11 +104,17 @@ STUDY_PLANS: dict[str, StudyPlan] = {
             "Does every stage run end to end on every task of the release, from the plan to a leaderboard?",
             {
                 "validation": DefaultValidation(folds=3),
-                "sampler": StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS),
+                "sampler": StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS),
             },
             _every_task,
             budget=BudgetPolicy(
-                a=0.0, b=1.0, fit_min_s=1_800.0, fit_max_s=1_800.0, predict=1_800.0, system_multiple=1.0
+                a=0.0,
+                b=1.0,
+                fit_min_s=1_800.0,
+                fit_max_s=1_800.0,
+                predict=POLICY,
+                system_multiple=1.0,
+                large_above_cells=POLICY.large_above_cells,
             ),
             subset="pilot",
             configs=1,
@@ -114,15 +123,18 @@ STUDY_PLANS: dict[str, StudyPlan] = {
 }
 """The three ablations of the default validation on temporal tasks, each read against the board with
 :func:`against_board`, and ``smoke``, the check of the run path: the first split of every task, the default
-config, at most :data:`SMOKE_ROWS` train rows and :data:`SMOKE_CELLS` train cells, three inner folds, and 30
-minutes each for a fit, for the fit of a system and for a prediction. The sample is drawn with the seed every
-method shares on a split, so every method of a smoke run fits the same rows, and a method's own sampler is
-replaced. The cells bound is there for the wide tasks: a pretrained model that cannot stop early needed more
-than 15 minutes for 10,000 rows of a task with 477 columns, which its text step turns into 1,684. The test
-side is the task's own: a model that predicts from its train rows in context needs minutes for the half a
-million test rows of the largest tasks. A small train side gets 25 inner fits (5 folds, 5 repeats), which took
-a pretrained model up to 14 minutes. The limits are set so that no item of a registry method fails; a smoke run with a failed item has found something to fix, in the method, the
-run path or the study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
+config, at most :data:`SMOKE_ROWS` train rows and :data:`SMOKE_CELLS` train cells (and :data:`SMOKE_MIN_ROWS`
+rows of a task that wide), three inner folds, and 30 minutes for a fit and for the fit of a system. The sample
+is drawn with the seed every method shares on a split, so every method of a smoke run fits the same rows, and a
+method's own sampler is replaced. The cells bound is there for the wide tasks: a method that cannot stop early
+pays for every column of its rows, and a text step multiplies the columns. The 30 minutes cover the slow case
+of a small sample, the 25 inner fits (5 folds, 5 repeats) of a small train side. The test side is the task's
+own, so what follows from it is the board's (:data:`~tabarena.contexts.tabarena_v0pt2.budget.POLICY`): the
+limit of a prediction and the machine tier of the task. A model that predicts from its train rows in context
+pays for every test row and column whatever the sample is, in time and in memory, and one that misses the
+limit on the machine of the board would miss it on the board. The limits are set so that no item of a registry
+method fails; a smoke run with a failed item has found something to fix, in the method, the run path or the
+study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
 study as a leaderboard of its own."""
 
 

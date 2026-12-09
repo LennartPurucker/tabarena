@@ -5,6 +5,8 @@ tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --arena ta
 tabflow plan     --store RUN --release NAME@VERSION --method LightGBM --budget-a 0.5 --budget-b 0.6
 tabflow prepare  --store RUN --mirror MIRROR --features ORG/NAME
 tabflow features --store RUN --mirror MIRROR --publish ORG/NAME
+tabflow features --store RUN --mirror MIRROR --backend skypilot --ship
+tabflow features --store RUN --mirror MIRROR --collect --publish ORG/NAME
 tabflow estimate --store RUN --price-preemptible 0.25 --workers 50
 tabflow launch   --store RUN --mirror MIRROR --backend slurm --workers 50
 tabflow status   --store RUN
@@ -14,8 +16,10 @@ tabflow triage   --store RUN --worklists triage/ --rerun-store RERUN
 
 A failed item runs again in one of two ways. ``rerun`` asks for one more attempt in the same run and the same
 environment, for a crash that came from outside the method. After a fix in the code the environment is another
-one, so ``triage --rerun-store`` plans the items into a new run store. Neither gives an item another machine
-than its task was planned for: the machine tier follows from the size of the task (``launch --machine``).
+one, so ``triage --rerun-store`` plans the items into a new run store. When the fix is in the plan itself (a
+limit or an element of a study), the items are planned again into a store of their own and ``--replan`` names
+it, so the reruns take their limits and their study from the plan of today. Neither gives an item another
+machine than its task is planned for: the machine tier follows from the size of the task (``launch --machine``).
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ from typing import TYPE_CHECKING
 from tabflow.store import RunStore
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tabarena.run import WorkBatch
 
 ARENAS = ("tabarena-v0.2",)
@@ -111,15 +117,89 @@ def _prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+FEATURES = "features"
+"""The folder of a run mirror that holds its feature cache entries, and the folder of a run store that keeps the
+entries a machine of a backend computed for it."""
+
+
+def _collect_features(store: RunStore, local: Path) -> tuple[int, int]:
+    """Copy the feature cache files a run store keeps into a local folder: how many were copied, and of how many.
+
+    A file the folder holds is left as it is.
+    """
+    kept = sorted(store.storage.list(f"{FEATURES}/"))
+    new = [key for key in kept if not (local / key.removeprefix(f"{FEATURES}/")).exists()]
+    for key in new:
+        target = local / key.removeprefix(f"{FEATURES}/")
+        partial = target.with_name(f"{target.name}.part")
+        if store.storage.get(key, partial):
+            os.replace(partial, target)  # a copy that was cut off leaves no file that counts as an entry
+    return len(new), len(kept)
+
+
 def _features(args: argparse.Namespace) -> int:
-    """Compute the feature cache entries of a batch in its mirror, and publish them when a cache is named."""
+    """Compute the feature cache entries of a batch in its mirror, and publish them when a cache is named.
+
+    An entry stores the seconds its step took, and a run that reads it counts them on its clocks, so the entries
+    of a run are computed on the kind of machine its items run on. With a backend, one machine of it runs this
+    command with ``--backend local --keep``, with ``--ship`` in the environment and with the mirror this machine
+    ships. It keeps every entry in the run store as soon as the entries of a task and split are computed, and
+    starts from the entries the store keeps, so a machine that replaces a preempted one goes on where that one
+    stopped. ``--collect`` copies the entries of the store into the mirror here, from where a launch ships them
+    to its workers and ``--publish`` sends them to a cache.
+    """
     from tabarena.pipeline import FeatureCache
     from tabarena.run import build_features
 
-    written = build_features(RunStore.open(args.store).batch(), args.mirror, say=print)
-    print(f"{len(written):,} feature cache entries computed into {args.mirror}/features.")
+    store = RunStore.open(args.store)
+    cache = FeatureCache(args.publish, Path(args.mirror) / FEATURES)
+    if args.backend != "local" and (args.collect or args.keep or args.publish):
+        print(
+            "A machine of a backend computes the entries into the run store and nothing else: --collect and "
+            "--publish follow on this machine when its job is done.",
+            file=sys.stderr,
+        )
+        return 2
+    if args.backend == "local" and args.dry_run:
+        print("--dry-run prints the job of a backend: on this machine there is none.", file=sys.stderr)
+        return 2
+    if args.backend != "local":
+        if _refused_card(args):
+            return 2
+        name = time.strftime("features-%Y%m%d-%H%M%S")
+
+        def command(mirror: str | None) -> list[str]:
+            return ["features", "--store", args.store, "--mirror", str(mirror), "--backend", "local", "--keep"]
+
+        _on_a_machine(args, store, name, args.folder or f"tabflow_launches/{name}", args.mirror, command)
+        print(f"when the job is done: tabflow features --store {args.store} --mirror {args.mirror} --collect")
+        return 0
+    if args.collect or args.keep:
+        copied, kept = _collect_features(store, cache.local)
+        print(f"{copied:,} of the {kept:,} feature cache files of {args.store} copied into {cache.local}.")
+    if not args.collect:
+        held, count = set(cache.entries()), 0
+
+        def keep() -> None:
+            nonlocal count
+            new = sorted(set(cache.entries()) - held)
+            for path in new:
+                store.storage.put(cache.local / path, f"{FEATURES}/{path}")
+            held.update(new)
+            count += len(new)
+
+        def say(line: str) -> None:  # called before the entries of a task and split: those before it are whole
+            print(line, flush=True)
+            if args.keep:
+                keep()
+
+        written = build_features(store.batch(), args.mirror, say=say)
+        print(f"{len(written):,} feature cache entries computed into {cache.local}.")
+        if args.keep:
+            keep()
+            print(f"{count:,} feature cache files kept in the run store {args.store}.")
     if args.publish:
-        published = FeatureCache(args.publish, Path(args.mirror) / "features").publish()
+        published = cache.publish()
         print(f"{len(published):,} feature cache files published to {args.publish}.")
     return 0
 
@@ -178,6 +258,8 @@ def _launch(args: argparse.Namespace) -> int:
 
         # A machine builds what is shipped for minutes; a worker there would only then find another environment.
         check_environment(store.batch())
+        if _refused_card(args):
+            return 2
         sent = ship(store.storage, mirror=args.mirror)
         print(f"shipped the environment ({sent.manifest}) with the code {sent.code}")
         shipped = {"python": REMOTE_PYTHON, "workdir": REMOTE_ROOT}
@@ -216,6 +298,16 @@ def _launch(args: argparse.Namespace) -> int:
         count = sum(item.machine == tier for item in wanted)
         print(f"{count:,} items are planned for the {tier} machine tier: this launch takes none of them (--machine).")
     return 0
+
+
+def _refused_card(args: argparse.Namespace) -> bool:
+    """Whether the torch this machine ships cannot compute on the card of a SkyPilot launch; says why."""
+    from tabflow.backends import card_problem
+
+    problem = card_problem(args.accelerator) if args.ship and args.gpus and args.backend == "skypilot" else None
+    if problem:
+        print(problem, file=sys.stderr)
+    return problem is not None
 
 
 CERTIFICATES = "certificates"
@@ -295,9 +387,6 @@ def _certify(args: argparse.Namespace) -> int:
                 store.storage.put(path, f"{CERTIFICATES}/{method}/{path.name}")
         return code
 
-    from tabflow.backends import Launch, submit
-
-    setup, python, shipped = (Path(args.setup_file).read_text() if args.setup_file else ""), sys.executable, {}
     name = time.strftime("certify-%Y%m%d-%H%M%S")
     folder, mirror = args.folder or f"tabflow_launches/{name}", args.mirror
     probed = _mirrored_datasets(args)
@@ -310,6 +399,39 @@ def _certify(args: argparse.Namespace) -> int:
 
         mirror = mirror or str(Path(folder) / "mirror")
         get_release(args.release).mirror(Path(mirror) / DATA_FOLDER, datasets=probed)
+
+    def command(mirror: str | None) -> list[str]:
+        out = ["certify", "--store", args.store, "--backend", "local"]
+        for method in args.method:
+            out += ["--method", method]
+        if mirror:
+            out += ["--mirror", mirror]
+        return [*out, *_certify_arguments(args)]
+
+    if _refused_card(args):
+        return 2
+    _on_a_machine(args, store, name, folder, mirror, command, methods=tuple(args.method))
+    print(f"when the job is done: tabflow certify --store {args.store} --collect")
+    return 0
+
+
+def _on_a_machine(
+    args: argparse.Namespace,
+    store: RunStore,
+    name: str,
+    folder: str,
+    mirror: str | None,
+    command: Callable[[str | None], list[str]],
+    methods: tuple[str, ...] = (),
+) -> None:
+    """Start one machine of the backend of ``args`` that runs a command of tabflow, and print what was run.
+
+    With ``--ship`` the machine builds the environment of this one and gets the mirror. ``command`` is given the
+    mirror as the machine sees it and returns the arguments that follow ``-m tabflow``.
+    """
+    from tabflow.backends import Launch, submit
+
+    setup, python, shipped = (Path(args.setup_file).read_text() if args.setup_file else ""), sys.executable, {}
     if args.ship:
         from tabflow.ship import REMOTE_MIRROR, REMOTE_PYTHON, REMOTE_ROOT, ship
 
@@ -318,11 +440,6 @@ def _certify(args: argparse.Namespace) -> int:
         python, shipped = REMOTE_PYTHON, {"workdir": REMOTE_ROOT}
         setup = sent.setup(args.store) + setup
         mirror = REMOTE_MIRROR if sent.mirror else None
-    command = [python, "-P", "-m", "tabflow", "certify", "--store", args.store, "--backend", "local"]
-    for method in args.method:
-        command += ["--method", method]
-    if mirror:
-        command += ["--mirror", mirror]
     launch = Launch(
         store=args.store,
         mirror=None,
@@ -333,20 +450,18 @@ def _certify(args: argparse.Namespace) -> int:
         gpus=args.gpus,
         hours=args.hours,
         preemptible=not args.on_demand,
-        methods=tuple(args.method),
+        methods=methods,
         instance_type=args.instance_type,
         accelerator=args.accelerator,
         setup=setup,
         options=tuple(args.sbatch or ()),
         python=python,
-        command=" ".join(shlex.quote(part) for part in [*command, *_certify_arguments(args)]),
+        command=" ".join(shlex.quote(part) for part in [python, "-P", "-m", "tabflow", *command(mirror)]),
         name=name,
         **shipped,
     )
     for started in submit(launch, store, folder, dry_run=args.dry_run):
         print(("would run: " if args.dry_run else "ran: ") + " ".join(started))
-    print(f"when the job is done: tabflow certify --store {args.store} --collect")
-    return 0
 
 
 def _mirrored_datasets(args: argparse.Namespace) -> list[str]:
@@ -422,6 +537,9 @@ def _rerun_failed(args: argparse.Namespace) -> int:
 def _triage(args: argparse.Namespace) -> int:
     from tabflow.triage import triage, untriaged
 
+    if (args.replan or args.earlier_rerun) and not args.rerun_store:
+        print("--replan and --earlier-rerun state how --rerun-store plans: name the store to plan.", file=sys.stderr)
+        return 2
     store = RunStore.open(args.store)
     for (method, version), entries in triage(store, args.worklists).items():
         waiting = sum(entry["count"] for entry in entries if entry["status"] == "open")
@@ -443,7 +561,12 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
 
     planned = store.batch()
     earlier = [RunStore.open(url) for url in args.earlier_rerun or ()]
-    rerun = rerun_batch(store, args.worklists, planned, earlier=earlier)
+    shared = {"earlier": earlier, "replanned": RunStore.open(args.replan).batch() if args.replan else None}
+    try:
+        rerun = rerun_batch(store, args.worklists, planned, **shared)
+    except ValueError as error:  # a plan to rerun from that does not fit the run
+        print(error, file=sys.stderr)
+        return None
     gated = sorted({item.method for item in rerun.items if item.certificate})
     if not gated:
         return rerun
@@ -458,7 +581,7 @@ def _rerun(store: RunStore, args: argparse.Namespace) -> WorkBatch | None:
         print("Certify the fixed versions, or pass --uncertified REASON.", file=sys.stderr)
         return None
     reasons = {method: f"{args.uncertified} ({why})" for method, why in without.items()}
-    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, earlier=earlier)
+    return rerun_batch(store, args.worklists, planned, certificates=keys, uncertified=reasons, **shared)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -473,6 +596,22 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--store", required=True, help="the run store: a folder, gs://... or s3://...")
         sub.set_defaults(run=run)
         return sub
+
+    def one_machine(sub: argparse.ArgumentParser) -> None:
+        """The arguments of a command that one machine of a backend can run in place of this one."""
+        sub.add_argument("--backend", choices=("local", "slurm", "skypilot"), default="local")
+        sub.add_argument("--cpus", type=int, default=16, help="virtual CPUs of the machine")
+        sub.add_argument("--memory-gb", type=int, default=64)
+        sub.add_argument("--gpus", type=int, default=0)
+        sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
+        sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
+        sub.add_argument("--instance-type", help="SkyPilot: the machine type")
+        sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of the machine with --gpus")
+        sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
+        sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
+        sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")
+        sub.add_argument("--folder", help="where the launch's files and logs go")
+        sub.add_argument("--dry-run", action="store_true", help="write the files and print the commands")
 
     sub = command("plan", _plan, "Write the work items of methods on a release into a new run store.")
     sub.add_argument("--release", required=True, help="the Data Foundry release, as name@version")
@@ -523,9 +662,23 @@ def parser() -> argparse.ArgumentParser:
         "features",
         _features,
         "Compute the feature cache entries the items of the batch can read, in the mirror that prepare filled. "
-        "An entry stores the seconds its step took, so run this on the kind of machine the items run on.",
+        "An entry stores the seconds its step took, so run this on the kind of machine the items run on: "
+        "--backend starts one such machine, which keeps the entries in the run store, and --collect copies them "
+        "into the mirror here.",
     )
     sub.add_argument("--mirror", required=True)
+    sub.add_argument(
+        "--keep",
+        action="store_true",
+        help="copy every computed entry into the run store and start from the entries it keeps: what the machine "
+        "of a backend does",
+    )
+    sub.add_argument(
+        "--collect",
+        action="store_true",
+        help="compute nothing: copy the entries the run store keeps into the mirror, and publish with --publish",
+    )
+    one_machine(sub)
     sub.add_argument(
         "--publish",
         help="copy every entry of the mirror to this cache: a Hub dataset repository that exists (org/name or "
@@ -608,19 +761,7 @@ def parser() -> argparse.ArgumentParser:
     )
     sub.add_argument("--out", help="the local folder of certificates; the one a plan reads when absent")
     sub.add_argument("--collect", action="store_true", help="copy the certificates of the store into --out")
-    sub.add_argument("--backend", choices=("local", "slurm", "skypilot"), default="local")
-    sub.add_argument("--cpus", type=int, default=16, help="virtual CPUs of the machine")
-    sub.add_argument("--memory-gb", type=int, default=64)
-    sub.add_argument("--gpus", type=int, default=0)
-    sub.add_argument("--hours", type=float, default=6.0, help="the backend's limit on the job")
-    sub.add_argument("--on-demand", action="store_true", help="a machine that is not preempted")
-    sub.add_argument("--instance-type", help="SkyPilot: the machine type")
-    sub.add_argument("--accelerator", default="L4", help="SkyPilot: the GPU of the machine with --gpus")
-    sub.add_argument("--setup-file", help="shell lines that make or activate the environment on the machine")
-    sub.add_argument("--ship", action="store_true", help="SkyPilot: build this environment on the machine")
-    sub.add_argument("--sbatch", action="append", help="SLURM: one more #SBATCH line")
-    sub.add_argument("--folder", help="where the launch's files and logs go")
-    sub.add_argument("--dry-run", action="store_true", help="write the files and print the commands")
+    one_machine(sub)
 
     sub = command("work", _work, "Run items of the queue on this machine until none is left: what a backend starts.")
     sub.add_argument("--mirror")
@@ -663,6 +804,12 @@ def parser() -> argparse.ArgumentParser:
         action="append",
         help="with --rerun-store: the run store of a rerun planned from this run before, whose attempts are taken; "
         "repeat for more",
+    )
+    sub.add_argument(
+        "--replan",
+        help="with --rerun-store: a run store that holds a plan of today for the same items (tabflow plan into a "
+        "new store). The reruns take their limits and their study from it, which a fix in the plan itself needs: "
+        "a changed limit or element of a study. Without it every item reruns as it was planned",
     )
     sub.add_argument("--uncertified", help="the reason to rerun methods without a certificate of the fixed version")
     return top

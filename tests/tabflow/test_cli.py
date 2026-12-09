@@ -12,7 +12,7 @@ from tabflow.cli import main, parser
 
 from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import ENV_CERTIFICATES, gate_names
-from tabarena.run import record_failure, run_item
+from tabarena.run import code_sha, lock_hash, record_failure, run_item
 from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 from tests.tabarena.store.helpers import RELEASE, register_toys, release
@@ -94,6 +94,78 @@ def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_th
     assert "2 feature cache files published to org/name@cache" in capsys.readouterr().out
 
 
+def test_features_on_a_backend_is_one_job_that_keeps_its_entries_in_the_store(flow, capsys):
+    """An entry stores the seconds of the machine that computed it, so a run computes its entries on such a one."""
+    store, mirror, launch = flow.tmp / "run", flow.tmp / "mirror", flow.tmp / "launch"
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    sky = ["--backend", "skypilot", "--cpus", "8", "--dry-run", "--folder", str(launch)]
+    assert main(["features", "--store", str(store), "--mirror", str(mirror), *sky]) == 0
+    (task_file,) = launch.glob("features-*.yaml")
+    task = yaml.safe_load(task_file.read_text())
+    assert task["resources"] == {"use_spot": True, "cpus": "8+", "memory": "64+"}
+    ran = f"-P -m tabflow features --store {store} --mirror {mirror} --backend local --keep"
+    assert task["run"].strip().endswith(ran)
+    printed = capsys.readouterr().out
+    assert "would run: sky jobs launch" in printed
+    assert f"tabflow features --store {store} --mirror {mirror} --collect" in printed
+    assert not (store / "features").exists()  # a dry run computes nothing and keeps nothing
+
+
+def test_a_machine_keeps_the_entries_it_computes_and_collect_brings_them_home(flow, monkeypatch, capsys):
+    """Three machines on one run store: one that is preempted, the one that replaces it, and the maintainer's."""
+    store, entries = flow.tmp / "run", ["slow@1-abc/toy/k/r0_f0-ff.parquet", "slow@1-abc/toy/k/r0_f1-ff.parquet"]
+    RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
+    computed = []
+
+    def build(preempted_after: int | None = None):
+        def run(planned, into, say=None):
+            written = []
+            for number, entry in enumerate(entries):
+                say(f"toy split {number}")
+                if number == preempted_after:
+                    raise KeyboardInterrupt
+                file = flow.tmp / into / "features" / entry
+                if not file.exists():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(f"{into} {entry}".encode())
+                    (file.parents[2] / "step.json").write_text("{}")
+                    written.append(entry)
+            computed.append(written)
+            return written
+
+        return run
+
+    def features(mirror: str, *more: str) -> int:
+        return main(["features", "--store", str(store), "--mirror", str(flow.tmp / mirror), *more])
+
+    monkeypatch.setattr("tabarena.run.build_features", build(preempted_after=1))
+    with pytest.raises(KeyboardInterrupt):
+        features("first", "--keep")
+    kept = sorted(p.relative_to(store / "features").as_posix() for p in (store / "features").rglob("*") if p.is_file())
+    assert kept == ["slow@1-abc/step.json", entries[0]], "what was whole when the machine was lost is in the store"
+
+    monkeypatch.setattr("tabarena.run.build_features", build())
+    assert features("second", "--keep") == 0
+    assert computed == [[entries[1]]], "the machine that replaces it computes what the store lacks"
+    assert (flow.tmp / "second" / "features" / entries[0]).read_bytes().endswith(b"first " + entries[0].encode())
+    printed = capsys.readouterr().out
+    assert "2 of the 2 feature cache files" in printed and "1 feature cache files kept in the run store" in printed
+
+    published = []
+    monkeypatch.setattr("tabarena.pipeline.FeatureCache.publish", lambda cache: published.append(cache.entries()) or [])
+    monkeypatch.setattr("tabarena.run.build_features", lambda *a, **k: pytest.fail("collect computes nothing"))
+    assert features("home", "--collect", "--publish", "org/name@cache") == 0
+    assert published == [["slow@1-abc/step.json", *entries]]
+    assert "3 of the 3 feature cache files" in capsys.readouterr().out
+    assert features("home", "--collect") == 0
+    assert "0 of the 3 feature cache files" in capsys.readouterr().out, "a file the mirror holds is left as it is"
+    assert not list((flow.tmp / "home").rglob("*.part"))
+
+    monkeypatch.setattr("tabarena.run.build_features", build())
+    assert features("alone") == 0  # without --keep nothing reads or writes the store's entries
+    assert computed[-1] == entries and len(list((store / "features").rglob("*.parquet"))) == 2
+
+
 def test_prepare_fetches_from_the_feature_cache_it_is_told(flow, monkeypatch, capsys):
     store, seen = flow.tmp / "run", []
     RunStore.open(store).save_batch(flow.batch(flow.item(method="FlowToy")))
@@ -159,7 +231,9 @@ def test_a_study_the_arena_names_is_planned_by_its_name(tmp_path, monkeypatch, c
     assert main([*smoke, "--study", "smoke", "--store", str(tmp_path / "smoke")]) == 0
     planned = RunStore.open(tmp_path / "smoke").batch().items
     assert len(planned) == 5, "the first split of the five tasks, the default config"
-    assert {(item.repeat, item.fold, item.config, item.budget.predict_s) for item in planned} == {(0, 0, 0, 1_800.0)}
+    assert {(item.repeat, item.fold, item.config) for item in planned} == {(0, 0, 0)}
+    # the fits of the sample are short; a prediction is of the task's own test side and has the limit of the board
+    assert {(item.budget.fit_s, item.budget.predict_s) for item in planned} == {(1_800.0, 3_600.0)}
 
 
 def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flow, monkeypatch, capsys):
@@ -193,6 +267,40 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
     assert main([*triage, "--rerun-store", str(flow.tmp / "rerun")]) == 0
     rerun = RunStore.open(flow.tmp / "rerun").batch()
     assert ([item.certificate for item in rerun.items], rerun.uncertified) == ([key], {})
+
+    # the fix is in the plan: the items are planned again into a store, and the rerun takes its limits from there
+    longer = dataclasses.replace(raised.budget, predict_s=raised.budget.predict_s + 600.0)
+    today = dataclasses.replace(flow.batch(dataclasses.replace(raised, budget=longer)), **_here())
+    RunStore.open(flow.tmp / "plan").save_batch(today)
+    assert main([*triage, "--rerun-store", str(flow.tmp / "replanned"), "--replan", str(flow.tmp / "plan")]) == 0
+    (replanned,) = RunStore.open(flow.tmp / "replanned").batch().items
+    assert (replanned.key, replanned.budget, replanned.certificate) == (raised.retry().key, longer, key)
+
+    # a plan that does not fit the run is an error line and plans nothing, and so is --replan with no store to plan
+    capsys.readouterr()
+    RunStore.open(flow.tmp / "empty").save_batch(dataclasses.replace(today, items=()))
+    assert main([*triage, "--rerun-store", str(flow.tmp / "unfit"), "--replan", str(flow.tmp / "empty")]) == 2
+    assert "The plan to rerun from lacks ForkToy" in capsys.readouterr().err
+    assert not (flow.tmp / "unfit").exists()
+    assert main([*triage, "--replan", str(flow.tmp / "plan")]) == 2
+    assert "name the store to plan" in capsys.readouterr().err
+
+
+def _here() -> dict[str, str]:
+    """The environment and the code a plan of this process is made for."""
+    return {"lock_hash": lock_hash(), "code_sha": code_sha()}
+
+
+def test_features_refuses_the_arguments_it_would_ignore(flow, tmp_path, capsys):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    features = ["features", "--store", str(folder), "--mirror", str(tmp_path / "mirror")]
+
+    assert main([*features, "--backend", "skypilot", "--dry-run", "--collect"]) == 2
+    assert "follow on this machine" in capsys.readouterr().err
+    assert main([*features, "--dry-run"]) == 2
+    assert "on this machine there is none" in capsys.readouterr().err
+    assert not (tmp_path / "mirror" / "features").exists(), "nothing was computed"
 
 
 def test_rerun_asks_for_one_more_attempt_of_the_failures_it_is_narrowed_to(flow, capsys):
@@ -232,6 +340,20 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     task = yaml.safe_load(path.read_text())
     assert task["resources"]["accelerators"] == {"RTXPRO6000": 1}
     assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
+
+
+def test_a_launch_that_ships_refuses_a_card_the_installed_torch_has_no_kernels_for(flow, tmp_path, capsys, monkeypatch):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(dataclasses.replace(flow.batch(flow.item()), **_here()))
+    monkeypatch.setattr("tabflow.backends.torch_kernels", lambda: ("2.13.0+cu126", (75, 80, 86, 90)))
+    sky = ["--backend", "skypilot", "--gpus", "1", "--ship", "--dry-run", "--accelerator", "RTXPRO6000"]
+
+    assert main(["launch", "--store", str(folder), *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    features = ["features", "--store", str(folder), "--mirror", str(tmp_path / "mirror")]
+    assert main([*features, *sky, "--folder", str(tmp_path / "launch")]) == 2
+    assert "none that runs on RTXPRO6000 (sm_120)" in capsys.readouterr().err
+    assert not (tmp_path / "launch").exists() and not (folder / "shipped").exists(), "nothing shipped, no job written"
 
 
 def test_a_launch_starts_no_machine_with_a_mirror_that_lacks_what_its_items_read(flow, tmp_path, capsys, monkeypatch):

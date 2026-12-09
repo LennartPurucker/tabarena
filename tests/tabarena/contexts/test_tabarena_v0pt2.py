@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +11,7 @@ from tabarena.certify import CheckResult, new_certificate, write_certificate
 from tabarena.certify.certificate import gate_names
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import N_CONFIGS, POLICY, STUDY_PLANS, CertificateError, Subset
-from tabarena.contexts.tabarena_v0pt2.studies import SMOKE_CELLS, SMOKE_ROWS
+from tabarena.contexts.tabarena_v0pt2.studies import SMOKE_CELLS, SMOKE_MIN_ROWS, SMOKE_ROWS
 from tabarena.method import MethodEntry, register_method, settings_of
 from tabarena.pipeline import DefaultValidation, StratifiedSubsample
 from tabarena.run import BudgetPolicy, RunEnv, WorkBatch, run_item
@@ -156,10 +157,20 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     assert {(item.repeat, item.fold, item.config, item.study_name) for item in batch.items} == {(0, 0, 0, "smoke")}
     assert smoke.budget.system_multiple == 1.0, "a system gets the limit of a fit"
     assert {item.budget.fit_s for item in batch.items} == {1_800.0}
-    assert {item.budget.predict_s for item in batch.items} == {1_800.0}, "the test side is the task's own"
+    on_board = context.plan(["ToySystem"], subset="pilot", uncertified="a test")
+    board = {item.task.name: item.budget.predict_s for item in on_board.items}
+    assert {item.task.name: item.budget.predict_s for item in batch.items} == board, (
+        "the test side is the task's own, so a prediction gets the limit of the board"
+    )
+    assert set(board.values()) == {3_600.0}
+    assert smoke.budget.large_above_cells == context.policy.large_above_cells, "and runs on the tier of the board"
+    wide = SimpleNamespace(split_facts=[SimpleNamespace(n_train=200_000)], info=SimpleNamespace(features=range(400)))
+    on_board, in_smoke = context.policy.budget(wide), smoke.budget.budget(wide)
+    assert (on_board.predict_s, context.policy.machine(wide)) == (36_000.0, "large"), "80 million train cells"
+    assert (in_smoke.fit_s, in_smoke.predict_s, smoke.budget.machine(wide)) == (1_800.0, 36_000.0, "large")
     pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
     assert pipeline.validation == DefaultValidation(folds=3)
-    small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS)
+    small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS)
     assert pipeline.sampler == small, "every method fits the same small sample"
 
     counts = {"ToySystem": 9, "Generated": 2}

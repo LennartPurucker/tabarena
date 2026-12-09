@@ -286,7 +286,7 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
     sampler of the item draws. The data seed of a split is the same for every method and config, so methods
     that share a sampler and the steps share the entries, and so does every later run of the same study. An
     entry that exists is left as it is. An entry stores the seconds its step took here, which a run that reads
-    it counts on its clocks: build on the kind of machine the items run on.
+    it counts on its clocks: build on the kind of machine the items run on (``tabflow features --backend``).
 
     Args:
         batch: The planned items.

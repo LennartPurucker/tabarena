@@ -45,20 +45,28 @@ class StratifiedSubsample:
     """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole.
 
     With ``max_cells``, also at most that many cells: the rows times the feature columns of the task, as it
-    ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too.
+    ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too. The
+    cells bound leaves ``min_rows`` rows, however wide the task is.
+
+    The sampling unit is kept whole while the sample then holds two units or more. Rows of a single unit cannot
+    be split by unit for validation, so the rows are then drawn across the units and no unit is whole. The rule
+    counts units and not classes: a sample of two whole units can hold a class in one of them only.
     """
 
     max_rows: int
     max_cells: int | None = None
+    min_rows: int = 1
     seeded: ClassVar[bool] = True
 
     def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
         n = min(self.max_rows, budget.train if budget else len(rows), len(rows))
         if self.max_cells is not None:
-            n = max(1, min(n, self.max_cells // max(1, len(rows.info.features))))
-        return stratified_positions(
-            rows.y, n=n, keep_whole=rows.sampling_unit, seed=seed, stratify=rows.info.problem_type != "regression"
-        )
+            n = min(n, max(self.max_cells // max(1, len(rows.info.features)), self.min_rows, 1))
+        unit, stratify = rows.sampling_unit, rows.info.problem_type != "regression"
+        picked = stratified_positions(rows.y, n=n, keep_whole=unit, seed=seed, stratify=stratify)
+        if unit is not None and unit.iloc[picked].nunique(dropna=False) < 2 <= unit.nunique(dropna=False):
+            picked = stratified_positions(rows.y, n=n, keep_whole=None, seed=seed, stratify=stratify)
+        return picked
 
 
 def stratified_positions(

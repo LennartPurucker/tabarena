@@ -14,6 +14,7 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -61,7 +62,7 @@ def runs_again(state: ItemState, max_attempts: int = MAX_ATTEMPTS) -> bool:
 
 
 class EnvironmentMismatchError(RuntimeError):
-    """This environment is not the one the batch was planned for."""
+    """This environment is not the one the batch was planned for, or cannot compute on this machine."""
 
 
 def check_environment(batch: WorkBatch) -> None:
@@ -76,6 +77,55 @@ def check_environment(batch: WorkBatch) -> None:
         raise EnvironmentMismatchError(
             f"The batch was planned for {planned} and this environment is {here} (code: {code_shas()}). "
             "Install the planned environment, or plan again."
+        )
+
+
+GPU_PROBE = """\
+import sys
+
+try:
+    import torch
+except ImportError:
+    sys.exit(0)
+if not torch.cuda.is_available():
+    sys.exit(f"torch {torch.__version__} sees no GPU on this machine.")
+for k in range(torch.cuda.device_count()):
+    try:
+        ones = torch.ones(64, 64, device=f"cuda:{k}")
+        right = float((ones @ ones).sum()) == 64.0**3
+        problem = "" if right else "a matrix product gave a wrong result"
+    except Exception as error:
+        problem = str(error).strip().splitlines()[0]
+    if problem:
+        built = " ".join(torch.cuda.get_arch_list())
+        sys.exit(f"torch {torch.__version__} (kernels for {built}) on {torch.cuda.get_device_name(k)}: {problem}")
+"""
+"""What :func:`check_gpus` runs: a matrix product on every card torch sees. No torch is no problem."""
+
+
+def check_gpus(*, run: Callable[..., Any] = subprocess.run, timeout_s: float = 600.0) -> None:
+    """Refuse to work when the torch of this environment cannot compute on a GPU of this machine.
+
+    A build of torch holds kernels for a list of GPU architectures. On a card outside of it the first
+    operation of every item fails, and each failure reads like one of its method. The probe computes on every
+    card in a process of its own, so the worker holds no CUDA state, and an environment without torch passes.
+
+    Args:
+        run: Runs the probe; ``subprocess.run`` by default.
+        timeout_s: Seconds the probe may take.
+
+    Raises:
+        EnvironmentMismatchError: torch sees no GPU, a product failed, or the probe did not end.
+    """
+    try:
+        done = run([sys.executable, "-P", "-c", GPU_PROBE], capture_output=True, text=True, timeout=timeout_s)
+        said = (done.stderr.strip().splitlines() or [f"the probe ended with {done.returncode}"])[-1]
+    except subprocess.TimeoutExpired:
+        done, said = None, f"the probe did not end within {timeout_s:,.0f} seconds"
+    if done is None or done.returncode:
+        raise EnvironmentMismatchError(
+            f"This environment cannot compute on the GPU of this machine: {said} Install the build of torch for "
+            "this card (its CUDA tag, such as +cu129, names the wheel index), then plan and launch again."
         )
 
 
@@ -341,8 +391,9 @@ def work(
         mirror: The run mirror that ``prepare`` filled; ``None`` when every task is read by its path.
         store: The run store; the queue's when ``None``.
         local: The worker's folder on local disk.
-        verify_environment: Compare this environment with the batch before the first item. Off only in
-            development: records of an environment that was not planned cannot be told apart later.
+        verify_environment: Compare this environment with the batch before the first item, and compute on the
+            GPUs of the machine (:func:`check_gpus`). Off only in development: records of an environment that
+            was not planned cannot be told apart later.
         benchmark_s: Seconds of the machine's micro-benchmark.
         handle_signals: End the running item as preempted when the worker gets SIGTERM or SIGINT.
         **launching: Options of :func:`tabflow.launcher.launch`. A ``stop`` event ends the worker when it is
@@ -357,6 +408,8 @@ def work(
         check_environment(queue.batch)
     profile = machine_profile(benchmark_s)
     store.write_json(f"{MACHINES}/{profile['id']}.json", profile, once=True)
+    if verify_environment and profile["gpus"]:
+        check_gpus()
     stop = launching.pop("stop", None) or threading.Event()
     if handle_signals:
         for number in (signal.SIGTERM, signal.SIGINT):

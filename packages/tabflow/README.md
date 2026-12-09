@@ -18,7 +18,10 @@ tabflow triage   --store gs://bucket/runs/lightgbm --worklists triage/
 ```
 
 `plan` writes `batch.json` with the lock hash and the code sha of the environment it ran in. A worker in
-another environment refuses to run. `launch` can be repeated: it adds workers, and they pick up whatever is
+another environment refuses to run, and so does one on a machine whose GPU the installed torch cannot compute
+on: a build of torch holds kernels for a list of cards (the CUDA 12.6 build of torch 2.13 for none that runs on
+an RTX PRO 6000, the 12.9 build for the L4 and that card), and `launch --ship --gpus` asks the same of the card
+it names before it starts a machine. `launch` can be repeated: it adds workers, and they pick up whatever is
 left.
 
 `estimate` prints the machine hours of the planned items by method and kind of machine. Without a finished run
@@ -29,8 +32,8 @@ are not counted.
 
 `--study NAME` plans a study the arena names in place of the board: the study carries its change to the
 pipeline, the tasks it runs on and, when it has them, a budget policy, a subset and a config count of its own.
-`smoke` is the study for a check of the whole path (the first split of every task under a 15 minute budget
-with three inner folds); `scripts/run_v0pt2_smoke.py` in the repository root plans a roster under it and
+`smoke` is the study for a check of the whole path (the first split of every task, a small sample of its
+train rows, 30 minutes per fit and three inner folds); `scripts/run_v0pt2_smoke.py` in the repository root plans a roster under it and
 evaluates the result to a leaderboard.
 
 ## The run store
