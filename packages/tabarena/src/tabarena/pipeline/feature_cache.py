@@ -7,8 +7,9 @@ Every path is derived from fingerprints, so an entry never changes once written.
   <step>@.../<dataset>/<data_fp>/values-<column>.parquet         scope value: one row per distinct value
   <step>@.../<dataset>/<data_fp>/rows.parquet                    scope row: one row per dataset row
   <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>.parquet   scope split: the train and the test rows
-  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>-<pipeline>.unused    scope split: a note that the
-                                                                 pipeline left no column of the step there
+  <step>@.../<dataset>/<fit_key>/r<r>_f<f>-<rows hash>-<context>.unused     scope split: a note that the
+                                                                 sampler, the steps and the data seed the
+                                                                 context names left no column of the step
 """
 
 from __future__ import annotations
