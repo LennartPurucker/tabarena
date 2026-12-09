@@ -560,6 +560,12 @@ def test_a_split_step_whose_columns_are_all_taken_away_gets_a_note_from_the_buil
     other_rows = toy_item(task, method="DeadToy", study=sampled)
     fewer = WorkBatch(items=(other_rows,), release="none", lock_hash="", code_sha="")
     assert features_lacking(fewer, mirror) == ["test_split_c@1 for toy (1 split)"]
+    # and of this data seed: a sampler draws other rows for another one
+    reseeded = WorkBatch(
+        items=(dataclasses.replace(batch.items[0], seed_replicate=1),), release="none", lock_hash="", code_sha=""
+    )
+    assert features_lacking(reseeded, mirror) == ["test_split_c@1 for toy (1 split)"]
+    assert len(build_features(reseeded, mirror)) == 1 and features_lacking(reseeded, mirror) == []
     # a step that names a column the task never had is no step whose columns were taken away: no note
     _value_toy("NamesNothing", FeatureSteps((("split", _SplitNoSuch()),)))
     broken = WorkBatch(items=(toy_item(task, method="NamesNothing"),), release="none", lock_hash="", code_sha="")

@@ -187,7 +187,7 @@ def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_th
     def build(planned, into, say=None):
         seen.update(items=planned.items, mirror=into)
         say("toy r0_f0: split steps")
-        return ["slow@1-abc/toy/k/r0_f0-ff.parquet"]
+        return ["slow@1-abc/toy/k/r0_f0-ff.parquet", "slow@1-abc/toy/k/r0_f1-ee-0123456789ab.unused"]
 
     def publish(cache):
         seen.update(hub=cache.hub, local=cache.local)
@@ -197,7 +197,9 @@ def test_features_computes_the_entries_of_a_batch_in_its_mirror_and_publishes_th
     monkeypatch.setattr("tabarena.pipeline.FeatureCache.publish", publish)
     assert main(["features", "--store", str(store), "--mirror", str(mirror)]) == 0
     assert seen == {"items": batch.items, "mirror": str(mirror)}  # nothing is published unless a cache is named
-    assert "1 feature cache entries computed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "2 feature cache entries computed into" in out
+    assert ", 1 of them notes of a step that has no column left on a split." in out
     assert main(["features", "--store", str(store), "--mirror", str(mirror), "--publish", "org/name@cache"]) == 0
     assert (seen["hub"], seen["local"]) == ("org/name@cache", mirror / "features")
     assert "2 feature cache files published to org/name@cache" in capsys.readouterr().out

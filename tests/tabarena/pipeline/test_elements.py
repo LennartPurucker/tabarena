@@ -38,7 +38,7 @@ def test_a_reference_rebuilds_its_element():
         ValueError, match="No element 'holdout' at version 99 .* has version 3 of it.* plan the batch again"
     ):
         from_ref({"id": "holdout", "version": 99, "params": {}})
-    with pytest.raises(ValueError, match="No element 'no_such_element' .* has no element of that id"):
+    with pytest.raises(ValueError, match="No element 'no_such_element' is registered at any version"):
         from_ref({"id": "no_such_element", "version": 1, "params": {}})
 
 
