@@ -186,9 +186,14 @@ def test_a_change_before_the_first_release_is_written_into_the_one_entry(tmp_pat
     assert again.fingerprint != first.fingerprint and read_history("VersionedToy", tmp_path) == [again]
     assert stale("VersionedToy", tmp_path) is None
     assert freeze("VersionedToy", folder=tmp_path, before_release=True) is None  # nothing changed
-    for refused in ({"version": "2"}, {"code_change": True, "note": "the pin"}):
-        with pytest.raises(ValueError, match="keeps its version"):
-            freeze("VersionedToy", folder=tmp_path, before_release=True, **refused)
+    with pytest.raises(ValueError, match="keeps its version"):
+        freeze("VersionedToy", folder=tmp_path, before_release=True, version="2")
+    # a change in the code, which no setting shows, is the note of the one entry
+    assert freeze("VersionedToy", folder=tmp_path, before_release=True, note="the pin") is None
+    assert read_history("VersionedToy", tmp_path) == [again], "a note alone writes nothing"
+    pinned = freeze("VersionedToy", folder=tmp_path, before_release=True, code_change=True, note="the pin")
+    assert (pinned.version, pinned.note, pinned.fingerprint) == ("1", "the pin", again.fingerprint)
+    assert read_history("VersionedToy", tmp_path) == [pinned]
     with pytest.raises(SystemExit):  # the command ends with the reason
         main(["freeze", "VersionedToy", "--before-release", "--version", "2", "--folder", str(tmp_path)])
     assert "keeps its version" in capsys.readouterr().err
@@ -207,6 +212,11 @@ def test_a_change_before_the_first_release_is_written_into_the_one_entry(tmp_pat
     assert capsys.readouterr().out.count("VersionedToy: version 1 frozen") == 2
     assert [v.version for v in read_history("VersionedToy", other)] == ["1"]
     assert main(["check", "VersionedToy", "--folder", str(other)]) == 0
+
+    # only a refusal ends the command with its reason: a history that cannot be read is no refusal
+    history_file("VersionedToy", other).write_text("<<<<<<< ours")
+    with pytest.raises(json.JSONDecodeError):
+        main(["freeze", "VersionedToy", "--before-release", "--folder", str(other)])
 
 
 def test_settings_that_only_say_how_a_run_is_carried_out_are_no_new_version(tmp_path):

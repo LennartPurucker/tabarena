@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, post_effect, seed_spread
+from tabarena.contexts.tabarena_v0pt2 import TabArenaV0pt2Context, against_board, evaluation, post_effect, seed_spread
 from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
 from tabarena.store import RecordSource, ResultStore, pack, upload, write_references
 from tabarena.store.folder import folder_bucket
@@ -118,9 +118,18 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
     store = ResultStore(tmp_path / "bucket", ARENA).of_study("small")
 
     assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "NoUpload"]) == []
-    apart = ["toy_multi r0_f0: ToyCalibrated and ToySystem and ToyTuned scored other test rows."]
+    apart = ["toy_multi r0_f0: ToyTuned scored other test rows than ToyCalibrated, ToySystem."]
     assert scored_other_rows(store, ["ToyCalibrated", "ToySystem", "ToyTuned"]) == apart
     assert scored_other_rows(store, ["ToySystem", "ToyTuned"], datasets=["toy_binary"]) == []
+    with monkeypatch.context() as patch:  # the sentence names the records that differ, and how many agree
+        key = {"dataset": "x", "fit_key": "k", "repeat": 0, "fold": 1}
+        hashes = {f"M{n}": ["a"] for n in range(7)} | {"Odd": ["b"], "Own": ["a", "b"]}
+        held = {m: pd.DataFrame([key | {HASH: h} for h in found]) for m, found in hashes.items()}
+        patch.setattr(evaluation, "_test_label_hashes", lambda _, method: held[method])
+        assert scored_other_rows(store, [*sorted(held)[:7], "Odd"]) == [
+            "x r0_f1: Odd scored other test rows than M0, M1, M2, M3, M4 and 2 more."
+        ]
+        assert scored_other_rows(store, ["Own"]) == ["x r0_f1: Own, in records of its own, scored other test rows."]
 
     # an upload packed before the records table had the column states the hash in its records
     tables = store._tables

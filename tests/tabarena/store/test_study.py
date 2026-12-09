@@ -185,7 +185,7 @@ def test_the_stored_predictions_of_a_sample_are_scored_again_and_ensembled_on_it
     assert rescore(record, held, split, split.train()) == record.scores, "the split of the container scores the same"
     # only a record that states its sample is scored on fewer rows than the test side has
     whole = record.model_copy(update={"data": record.data.model_copy(update={"test_sample": None})})
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="the scorer is bound to"):
         rescore(whole, held, reference, train)
     assert set(sampled.rows(record, "test").index) == set(held.pred_test.index)
 
@@ -201,7 +201,7 @@ def test_the_stored_predictions_of_a_sample_are_scored_again_and_ensembled_on_it
     assert np.isfinite(both["metric_error"])
     # a side that does not state a sample is scored as the whole test side, which 60 rows are not
     whole = {key: dataclasses.replace(side, sampled=False) for key, side in sides.items()}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="the scorer is bound to"):
         TaskScoredEnsembleScorer(repo, whole).evaluate_task("toy_multi", 0, ["ToyCalibrated_c0"])
 
 

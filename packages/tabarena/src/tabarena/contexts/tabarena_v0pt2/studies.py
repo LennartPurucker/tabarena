@@ -161,7 +161,8 @@ def study_entries(
     """
     from tabarena.contexts.tabarena_v0pt2.evaluation import scored_other_rows
 
-    apart = scored_other_rows(store.of_study(name), methods, board=store.of_study(""))
+    datasets = set(context.cells(subset).dataset)
+    apart = scored_other_rows(store.of_study(name), methods, datasets=datasets, board=store.of_study(""))
     if apart:
         raise ValueError(
             f"The study {name} is not read next to the board, the two scored other test rows:\n  "
