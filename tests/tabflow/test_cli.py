@@ -300,7 +300,16 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
     budget = ["--budget-a", "1", "--budget-b", "0.5", "--uncertified", "a reason that nothing would read"]
     assert main([*plan, *budget, "--store", str(tmp_path / "generic")]) == 2
     assert "a plan without --arena asks for none" in capsys.readouterr().err
+    assert (
+        main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--subset", "pilot", "--store", str(tmp_path / "generic")])
+        == 2
+    )
+    assert "--subset names a subset of an arena" in capsys.readouterr().err
     assert not (tmp_path / "generic").exists()
+    for own in (["--splits", "first"], ["--budget-a", "0", "--budget-b", "0.5"], ["--fit-max-s", "60"]):
+        assert main([*arena, *own, "--store", str(tmp_path / "refused"), "--uncertified", "a smoke run"]) == 2
+        said = capsys.readouterr().err
+        assert own[0] in said and "takes its budgets from the arena" in said
     assert main([*arena, "--store", str(tmp_path / "refused")]) == 2
     assert "ToySystem: it has no certificate" in capsys.readouterr().err
     assert not (tmp_path / "refused").exists()
