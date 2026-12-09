@@ -156,7 +156,12 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     assert {(item.repeat, item.fold, item.config, item.study_name) for item in batch.items} == {(0, 0, 0, "smoke")}
     assert smoke.budget.system_multiple == 1.0, "a system gets the limit of a fit"
     assert {item.budget.fit_s for item in batch.items} == {1_800.0}
-    assert {item.budget.predict_s for item in batch.items} == {1_800.0}, "the test side is the task's own"
+    on_board = context.plan(["ToySystem"], subset="pilot", uncertified="a test")
+    board = {item.task.name: item.budget.predict_s for item in on_board.items}
+    assert {item.task.name: item.budget.predict_s for item in batch.items} == board, (
+        "the test side is the task's own, so a prediction gets the limit of the board"
+    )
+    assert set(board.values()) == {3_600.0}
     pipeline = settings_of(ToySystem, {}, batch.items[0].study).pipeline
     assert pipeline.validation == DefaultValidation(folds=3)
     small = StratifiedSubsample(max_rows=SMOKE_ROWS, max_cells=SMOKE_CELLS, min_rows=SMOKE_MIN_ROWS)

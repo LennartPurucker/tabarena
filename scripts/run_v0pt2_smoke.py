@@ -2,7 +2,8 @@
 
 The arena names a study ``smoke`` (:data:`tabarena.contexts.tabarena_v0pt2.STUDY_PLANS`): the first split of every
 task of a release, at most 10,000 train rows and a million train cells drawn with the seed all methods share,
-three inner folds, and 30 minutes each for a fit, for the fit of a system and for a prediction. This script plans a roster under it and turns
+three inner folds, and 30 minutes for a fit and for the fit of a system. The test side is the task's own, so a
+prediction gets the limit the board gives the task. This script plans a roster under it and turns
 the finished run stores into a leaderboard. The stages between the two are those of a real run, and the plan
 prints their commands.
 

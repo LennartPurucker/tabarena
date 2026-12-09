@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
+from tabarena.contexts.tabarena_v0pt2.budget import POLICY
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS
 from tabarena.pipeline import DefaultValidation, StratifiedSubsample
 from tabarena.run import BudgetPolicy
@@ -107,7 +108,7 @@ STUDY_PLANS: dict[str, StudyPlan] = {
             },
             _every_task,
             budget=BudgetPolicy(
-                a=0.0, b=1.0, fit_min_s=1_800.0, fit_max_s=1_800.0, predict=1_800.0, system_multiple=1.0
+                a=0.0, b=1.0, fit_min_s=1_800.0, fit_max_s=1_800.0, predict=POLICY, system_multiple=1.0
             ),
             subset="pilot",
             configs=1,
@@ -117,14 +118,16 @@ STUDY_PLANS: dict[str, StudyPlan] = {
 """The three ablations of the default validation on temporal tasks, each read against the board with
 :func:`against_board`, and ``smoke``, the check of the run path: the first split of every task, the default
 config, at most :data:`SMOKE_ROWS` train rows and :data:`SMOKE_CELLS` train cells (and :data:`SMOKE_MIN_ROWS`
-rows of a task that wide), three inner folds, and 30 minutes each for a fit, for the fit of a system and for a
-prediction. The sample is drawn with the seed every method shares on a split, so every method of a smoke run
-fits the same rows, and a method's own sampler is replaced. The cells bound is there for the wide tasks: a
-method that cannot stop early pays for every column of its rows, and a text step multiplies the columns. The
-30 minutes cover the two slow cases of a small sample: the test side is the task's own, up to half a million
-rows that a model predicting from its train rows in context needs minutes for, and a small train side gets 25
-inner fits (5 folds, 5 repeats). The limits are set so that no item of a registry method fails; a smoke run
-with a failed item has found something to fix, in the method, the run path or the study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
+rows of a task that wide), three inner folds, and 30 minutes for a fit and for the fit of a system. The sample
+is drawn with the seed every method shares on a split, so every method of a smoke run fits the same rows, and a
+method's own sampler is replaced. The cells bound is there for the wide tasks: a method that cannot stop early
+pays for every column of its rows, and a text step multiplies the columns. The 30 minutes cover the slow case
+of a small sample, the 25 inner fits (5 folds, 5 repeats) of a small train side. The test side is the task's
+own, so a prediction gets the limit the board gives the task (:data:`~tabarena.contexts.tabarena_v0pt2.budget.POLICY`):
+a model that predicts from its train rows in context pays for every test row and column whatever the sample
+is, and one that misses this limit would miss it on the board. The limits are set so that no item of a registry
+method fails; a smoke run with a failed item has found something to fix, in the method, the run path or the
+study. :meth:`TabArenaV0pt2Context.of_study` gives the context that reads the results of a
 study as a leaderboard of its own."""
 
 

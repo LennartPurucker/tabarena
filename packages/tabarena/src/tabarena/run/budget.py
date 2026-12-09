@@ -52,8 +52,10 @@ class BudgetPolicy:
     b: float
     fit_min_s: float = 3_600.0
     fit_max_s: float = 36_000.0
-    predict: float | Literal["fit"] | None = "fit"
-    """Seconds, the fit budget, or no limit."""
+    predict: float | Literal["fit"] | BudgetPolicy | None = "fit"
+    """Seconds, the fit budget, the predict limit another policy gives the task, or no limit. A study that samples
+    the train side and keeps the test side names the policy of the board here: its fits are short, and a
+    prediction costs what it costs on the board."""
     setup_s: float = 900.0
     system_multiple: float = 4.0
     """A system's fit budget, in per-config budgets."""
@@ -77,6 +79,8 @@ class BudgetPolicy:
         cells = self.cells(spec)
         fit_s = min(max(self.a * cells**self.b, self.fit_min_s), self.fit_max_s)
         predict_s = fit_s if self.predict == "fit" else self.predict
+        if isinstance(predict_s, BudgetPolicy):
+            predict_s = predict_s.budget(spec).predict_s
         if system:
             fit_s *= self.system_multiple
         return Budget(fit_s=float(fit_s), predict_s=predict_s, setup_s=self.setup_s, part_caps=self.part_caps)
