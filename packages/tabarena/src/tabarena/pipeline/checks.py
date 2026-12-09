@@ -43,8 +43,8 @@ def check_row_sampler(
 ) -> None:
     """Unique positions inside the train side, within the row budget, seeded, with the sampling unit whole.
 
-    One whole unit cannot be split by unit for validation. A sample smaller than two of the largest units may
-    therefore hold rows of two units or more in place of whole ones.
+    One whole unit cannot be split by unit for validation. A sample that no two whole units fit may therefore
+    hold rows of two units or more in place of whole ones.
     """
     for rows, budget in cases:
 
@@ -69,7 +69,7 @@ def check_row_sampler(
         if unit is not None and len(picked) >= unit.value_counts().min():
             sizes, taken = unit.value_counts(), unit.iloc[picked].value_counts()
             whole = bool((taken == sizes.loc[taken.index]).all())
-            across = len(picked) < 2 * sizes.max() and len(taken) >= 2
+            across = len(taken) >= 2 and sizes.nsmallest(2).sum() > len(picked)
             assert whole or across, "the sampling unit is taken whole"
         assert np.array_equal(picked, draw(1, rows=_relabelled(rows))), "other class or unit names give the same rows"
 

@@ -87,8 +87,10 @@ try:
     import torch
 except ImportError:
     sys.exit(0)
+if torch.version.cuda is None:
+    sys.exit(0)
 if not torch.cuda.is_available():
-    sys.exit(f"torch {torch.__version__} sees no GPU on this machine.")
+    sys.exit(f"torch {torch.__version__} sees no GPU on this machine, and nvidia-smi lists one.")
 for k in range(torch.cuda.device_count()):
     try:
         ones = torch.ones(64, 64, device=f"cuda:{k}")
@@ -100,7 +102,10 @@ for k in range(torch.cuda.device_count()):
         built = " ".join(torch.cuda.get_arch_list())
         sys.exit(f"torch {torch.__version__} (kernels for {built}) on {torch.cuda.get_device_name(k)}: {problem}")
 """
-"""What :func:`check_gpus` runs: a matrix product on every card torch sees. No torch is no problem."""
+"""What :func:`check_gpus` runs: a matrix product on every card torch sees.
+
+No torch, or a build of it without CUDA, is no problem: nothing of the environment computes on a card through it.
+"""
 
 
 def check_gpus(*, run: Callable[..., Any] = subprocess.run, timeout_s: float = 600.0) -> None:
@@ -108,7 +113,9 @@ def check_gpus(*, run: Callable[..., Any] = subprocess.run, timeout_s: float = 6
 
     A build of torch holds kernels for a list of GPU architectures. On a card outside of it the first
     operation of every item fails, and each failure reads like one of its method. The probe computes on every
-    card in a process of its own, so the worker holds no CUDA state, and an environment without torch passes.
+    card in a process of its own, so the worker holds no CUDA state. An environment without torch passes, and
+    so does one whose torch is built without CUDA. A worker that shall leave the cards of its machine alone
+    states that it has none (``TABARENA_GPUS=0``) and is not checked.
 
     Args:
         run: Runs the probe; ``subprocess.run`` by default.
@@ -125,7 +132,8 @@ def check_gpus(*, run: Callable[..., Any] = subprocess.run, timeout_s: float = 6
     if done is None or done.returncode:
         raise EnvironmentMismatchError(
             f"This environment cannot compute on the GPU of this machine: {said} Install the build of torch for "
-            "this card (its CUDA tag, such as +cu129, names the wheel index), then plan and launch again."
+            "this card (its CUDA tag, such as +cu129, names the wheel index), then plan and launch again. A "
+            "worker that shall not use the cards of its machine runs with TABARENA_GPUS=0."
         )
 
 

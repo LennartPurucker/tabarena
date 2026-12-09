@@ -389,6 +389,8 @@ def _certify(args: argparse.Namespace) -> int:
 
     name = time.strftime("certify-%Y%m%d-%H%M%S")
     folder, mirror = args.folder or f"tabflow_launches/{name}", args.mirror
+    if _refused_card(args):
+        return 2
     probed = _mirrored_datasets(args)
     if probed:
         # The machine reads the datasets of a release from a mirror, as an item does: it needs no access to the
@@ -408,8 +410,6 @@ def _certify(args: argparse.Namespace) -> int:
             out += ["--mirror", mirror]
         return [*out, *_certify_arguments(args)]
 
-    if _refused_card(args):
-        return 2
     _on_a_machine(args, store, name, folder, mirror, command, methods=tuple(args.method))
     print(f"when the job is done: tabflow certify --store {args.store} --collect")
     return 0
@@ -537,8 +537,11 @@ def _rerun_failed(args: argparse.Namespace) -> int:
 def _triage(args: argparse.Namespace) -> int:
     from tabflow.triage import triage, untriaged
 
-    if (args.replan or args.earlier_rerun) and not args.rerun_store:
-        print("--replan and --earlier-rerun state how --rerun-store plans: name the store to plan.", file=sys.stderr)
+    if (args.replan or args.earlier_rerun or args.uncertified is not None) and not args.rerun_store:
+        print(
+            "--replan, --earlier-rerun and --uncertified state how --rerun-store plans: name the store to plan.",
+            file=sys.stderr,
+        )
         return 2
     store = RunStore.open(args.store)
     for (method, version), entries in triage(store, args.worklists).items():
@@ -774,7 +777,9 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--local", help="the worker's folder on local disk")
     sub.add_argument("--stage-to")
     sub.add_argument(
-        "--no-verify-environment", action="store_true", help="development only: skip the lock and code check"
+        "--no-verify-environment",
+        action="store_true",
+        help="development only: skip the lock and code check and the check of the machine's GPUs",
     )
 
     command("status", _status, "Count the planned items by status.")

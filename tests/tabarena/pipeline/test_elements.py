@@ -150,6 +150,15 @@ def test_samplers():
         assert len(picked) <= bound and len(set(unit[picked])) >= 2, bound
         kept_whole = all((unit[picked] == key).sum() == (unit == key).sum() for key in set(unit[picked]))
         assert kept_whole == whole, bound
+    # one large unit next to small ones: whichever unit the seed draws first, two whole units fit and are taken
+    rows.sampling_unit = pd.Series(np.maximum(np.arange(1000) - 400, -1) // 100, index=train.y.index)
+    unit = rows.sampling_unit.to_numpy()
+    assert sorted(np.bincount(unit + 1)) == [100] * 6 + [400]
+    for seed in range(30):
+        picked = StratifiedSubsample(max_rows=450)(rows, budget=None, seed=seed, ctx=None)
+        taken = set(unit[picked])
+        assert len(taken) >= 2 and len(picked) <= 450, seed
+        assert all((unit[picked] == key).sum() == (unit == key).sum() for key in taken), seed
     rows.sampling_unit = None
     assert len(StratifiedSubsample(max_rows=200)(rows, budget=None, seed=1, ctx=None)) == 200
     assert len(StratifiedSubsample(max_rows=5000)(rows, budget=None, seed=1, ctx=None)) == 1000

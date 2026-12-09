@@ -31,11 +31,10 @@ def torch_kernels() -> tuple[str, tuple[int, ...]] | None:
     """
     try:
         import torch
-
-        flags = torch._C._cuda_getArchFlags()  # readable on a machine without a GPU, unlike `get_arch_list`
-    except (ImportError, AttributeError):
+    except ImportError:
         return None
-    built = tuple(int(flag[3:]) for flag in (flags or "").split() if flag.startswith("sm_") and flag[3:].isdigit())
+    flags = torch.cuda.get_arch_list()  # of the build: a machine without a GPU answers too
+    built = tuple(int(flag[3:]) for flag in flags if flag.startswith("sm_") and flag[3:].isdigit())
     return (torch.__version__, built) if built else None
 
 

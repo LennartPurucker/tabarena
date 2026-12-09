@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import os
-import shutil
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -14,6 +13,7 @@ import pytest
 from data_foundry.task import TaskRef
 from tabflow.progress import progress
 from tabflow.worker import (
+    GPU_PROBE,
     check_gpus,
     fork_certified,
     has_scheduler_id,
@@ -24,7 +24,7 @@ from tabflow.worker import (
     worker_id,
 )
 
-from tabarena.run import code_sha, lock_hash, record_failure
+from tabarena.run import Machine, code_sha, lock_hash, record_failure
 from tabarena.run.recorder import STALE_S
 from tabflow import (
     EnvironmentMismatchError,
@@ -333,11 +333,13 @@ def test_a_worker_refuses_a_gpu_its_torch_cannot_compute_on(flow, monkeypatch):
         check_gpus(run=ends(1, said))
     with pytest.raises(EnvironmentMismatchError, match="did not end within 1 seconds"):
         check_gpus(run=hangs, timeout_s=1.0)
-    if shutil.which("nvidia-smi") is None:  # the probe itself: no torch is no problem, a torch without a card is one
-        if importlib.util.find_spec("torch") is None:
+    compile(GPU_PROBE, "the probe", "exec")
+    if Machine.detect().gpus == 0:  # the probe itself, on a machine without a card
+        torch = importlib.util.find_spec("torch") and importlib.import_module("torch")
+        if not torch or torch.version.cuda is None:  # no torch, or a build without CUDA: nothing to check
             check_gpus()
         else:
-            with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine"):
+            with pytest.raises(EnvironmentMismatchError, match="sees no GPU on this machine.*TABARENA_GPUS=0"):
                 check_gpus()
 
     # a worker on a machine with a GPU asks before it takes an item

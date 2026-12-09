@@ -89,9 +89,9 @@ def _trains():
 def test_default_samplers_pass_the_suite():
     check_row_sampler(ContainerSample(), _sampler_cases())
     check_row_sampler(StratifiedSubsample(max_rows=250), _sampler_cases())
-    # a sample that holds one whole unit and not two: the rows are drawn across the units
+    # bounds around the size of two units: whole units when two fit, rows across the units when none do
     grouped = [(_index(toy_train(1_000, groups=50), unit=True), None)]
-    for bound in (19, 20, 30):
+    for bound in (19, 20, 30, 45):
         check_row_sampler(StratifiedSubsample(max_rows=bound), grouped)
 
 

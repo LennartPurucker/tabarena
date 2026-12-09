@@ -284,6 +284,8 @@ def test_a_rerun_of_certified_items_needs_a_certificate_of_the_fixed_version(flo
     assert not (flow.tmp / "unfit").exists()
     assert main([*triage, "--replan", str(flow.tmp / "plan")]) == 2
     assert "name the store to plan" in capsys.readouterr().err
+    assert main([*triage, "--uncertified", "a reason that nothing would read"]) == 2
+    assert "name the store to plan" in capsys.readouterr().err
 
 
 def _here() -> dict[str, str]:
