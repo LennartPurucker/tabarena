@@ -130,10 +130,12 @@ def check_validation_splitter(splitter: ValidationSplitter, cases: Iterable[Trai
 
 
 def check_feature_step(step: FeatureStep, cases: Iterable[TrainData]) -> None:
-    """The declared scope holds, the index is kept, odd values do not raise and the state grows as declared."""
+    """Named columns exist, the scope holds, the index is kept, odd values do not raise, the state grows as declared."""
     ran = False
     for train in cases:
-        columns = [c for c in step.consumes(train.info) if c in train.X.columns]
+        named = step.consumes(train.info)
+        assert set(named) <= set(train.X.columns), "a step names only columns its task has"
+        columns = [c for c in named if c in train.X.columns]
         if not columns or step.scope == "fold":
             continue
         ran = True

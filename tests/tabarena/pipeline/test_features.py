@@ -500,7 +500,8 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     local = tmp_path / "local"
     cache = FeatureCache("org/features", local).bound(dataset="toy", data_fp="d1", fit_key="k1", repeat=0, fold=2)
     patterns = cache.patterns(TfidfText())
-    assert patterns == ["text_tfidf@2-*/step.json", "text_tfidf@2-*/toy/k1/r0_f2-*.parquet"]
+    entry = "text_tfidf@2-*/toy/k1/r0_f2-*"
+    assert patterns == ["text_tfidf@2-*/step.json", f"{entry}.parquet", f"{entry}.unused"]
     assert cache.prefetch(patterns) == ["text_tfidf@2-abc/toy/k1/r0_f2-xyz.parquet"]
     options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
     assert calls == [("org/features", options)]

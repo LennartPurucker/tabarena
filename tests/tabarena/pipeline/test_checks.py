@@ -341,7 +341,7 @@ class _BadStep(FeatureStep):
     scope: ClassVar = "split"
 
     def consumes(self, info):
-        return info.columns("numeric")
+        return [*info.columns("numeric"), *(["no_such_column"] if self.fault == "names" else [])]
 
     def fit(self, X, info, y=None):
         return X.copy() if self.fault == "state" else X.mean()
@@ -380,6 +380,7 @@ class _BadRowStep(FeatureStep):
         ("missing", "missing value"),
         ("random", "global random state"),
         ("state", "state grows"),
+        ("names", "only columns its task has"),
     ],
 )
 def test_feature_suite_catches(fault, rule):

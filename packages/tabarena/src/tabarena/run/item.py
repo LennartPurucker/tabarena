@@ -255,10 +255,10 @@ def features_lacking(
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
     reads them before it: the type step reads the columns of the group context and leaves them in place.
     What the steps before it leave of those columns on a split shows only when they run. Where they leave
-    none, the step does not run and no build writes an entry for it, and this still reports it as lacking: for
-    a step behind one that always takes its columns away, until the dead step is taken out of the pipeline,
-    and for a split on whose train rows the type step drops every one of its columns as constant, until the
-    batch is launched without requiring its cached steps.
+    none, the step does not run and has no entry, and the builder of the entries leaves a note in its place
+    (:meth:`~tabarena.pipeline.feature_cache.FeatureCache.note_unused`), which counts here. A step that names
+    a column its task does not have is reported for good; the step suite refuses such a step
+    (:func:`~tabarena.pipeline.checks.check_feature_step`).
 
     Args:
         batch: The planned items.
@@ -306,9 +306,7 @@ def features_lacking(
                 continue
             looked.add(key)
             if step.scope == "split":
-                held = any(
-                    p.suffix == ".parquet" for pattern in bound.patterns(step) for p in cache.local.glob(pattern)
-                )
+                held = bound.split_built(step)
             else:
                 paths = bound.paths(step, list(columns), upstream=[], rows_hash="")
                 held = all((cache.local / path).exists() for path in paths.values())
