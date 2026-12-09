@@ -179,7 +179,7 @@ DecisionRule = Calibrator
 """A decision rule has the shape of a calibrator; it turns probabilities into labels."""
 
 
-@element("temperature", version=2)
+@element("temperature", version=1)
 @dataclass(frozen=True)
 class Temperature:
     """One temperature for all classes, fitted with the task scorer, for metrics that take probabilities.

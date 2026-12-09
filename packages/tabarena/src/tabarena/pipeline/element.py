@@ -23,7 +23,9 @@ def element(id: str, *, version: int):
 
     The dataclass fields are the recorded parameters of the element, so they hold plain data
     (numbers, strings, tuples, dicts, ``None``) or other elements. Change the version whenever the
-    same parameters would give another result.
+    same parameters would give another result. Versions count from the first release of an arena's
+    results: until then an element stays at version 1 while it changes, since no result that names it
+    is published.
     """
 
     def register(cls: type) -> type:

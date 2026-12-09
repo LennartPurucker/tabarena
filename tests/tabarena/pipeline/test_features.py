@@ -466,7 +466,7 @@ def test_feature_cache_round_trip(tmp_path):
     alone = FeatureCache(None, tmp_path / "mirror", mode="require").bound(**key)
     assert set(steps.fit(fit_rows, cache=alone).cache_use.values()) == {"off", "hit"}
     # a run that requires its cached steps fails on a missing entry and says how to get it
-    with pytest.raises(LookupError, match=r"No feature cache entry for TfidfText at .*text_tfidf@2-.*tabflow features"):
+    with pytest.raises(LookupError, match=r"No feature cache entry for TfidfText at .*text_tfidf@1-.*tabflow features"):
         steps.swap("text", TfidfText(n_components=8)).fit(fit_rows, cache=alone)
     # a step that has no entry where it stands (an earlier step wrote its column) is computed there too
     after = FeatureSteps((("first", SmilesDescriptors(blocks=("maccs",))), *steps.steps))
@@ -489,7 +489,7 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
 
     def download(repo, **options):
         calls.append((repo, options))
-        file = Path(options["local_dir"]) / "text_tfidf@2-abc/toy/k1/r0_f2-xyz.parquet"
+        file = Path(options["local_dir"]) / "text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"
         file.parent.mkdir(parents=True)
         file.write_bytes(b"entry")
         state = Path(options["local_dir"]) / ".cache/huggingface/download/r0_f2-xyz.parquet.lock"
@@ -500,13 +500,13 @@ def test_prefetch_names_its_patterns_to_a_hub_repository(tmp_path, monkeypatch):
     local = tmp_path / "local"
     cache = FeatureCache("org/features", local).bound(dataset="toy", data_fp="d1", fit_key="k1", repeat=0, fold=2)
     patterns = cache.patterns(TfidfText())
-    entry = "text_tfidf@2-*/toy/k1/r0_f2-*"
-    assert patterns == ["text_tfidf@2-*/step.json", f"{entry}.parquet", f"{entry}.unused"]
-    assert cache.prefetch(patterns) == ["text_tfidf@2-abc/toy/k1/r0_f2-xyz.parquet"]
+    entry = "text_tfidf@1-*/toy/k1/r0_f2-*"
+    assert patterns == ["text_tfidf@1-*/step.json", f"{entry}.parquet", f"{entry}.unused"]
+    assert cache.prefetch(patterns) == ["text_tfidf@1-abc/toy/k1/r0_f2-xyz.parquet"]
     options = {"repo_type": "dataset", "revision": None, "local_dir": local, "allow_patterns": patterns}
     assert calls == [("org/features", options)]
     # the bookkeeping of the download stays, so a second prefetch downloads nothing again; a ship leaves it home
-    assert sorted(path.name for path in local.iterdir()) == [".cache", "text_tfidf@2-abc"]
+    assert sorted(path.name for path in local.iterdir()) == [".cache", "text_tfidf@1-abc"]
 
     def missing(repo, **options):
         raise RepositoryNotFoundError.__new__(RepositoryNotFoundError)

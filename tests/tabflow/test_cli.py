@@ -108,7 +108,7 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
 
     def lacking(batch, mirror, *, methods, datasets):
         asked.append((str(mirror), tuple(methods), tuple(datasets)))
-        return [] if datasets else [f"text_tfidf@2 for task_{i} (3 splits)" for i in range(7)]
+        return [] if datasets else [f"text_tfidf@1 for task_{i} (3 splits)" for i in range(7)]
 
     monkeypatch.setattr("tabarena.run.features_lacking", lacking)
     launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--mirror", str(mirror), "--dry-run"]
@@ -117,7 +117,7 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     capsys.readouterr()
     assert main([*launched, "--require-features", "--method", "ForkToy", "--folder", str(tmp_path / "refused")]) == 2
     said = capsys.readouterr().err
-    assert "lacks feature cache entries that the items of this launch require: text_tfidf@2 for task_0" in said
+    assert "lacks feature cache entries that the items of this launch require: text_tfidf@1 for task_0" in said
     assert "task_4 (3 splits); and 2 more." in said and "task_5" not in said
     assert f"tabflow features --store {folder} --mirror {mirror}" in said
     assert f"tabflow prepare --store {folder} --mirror {mirror} --features CACHE" in said

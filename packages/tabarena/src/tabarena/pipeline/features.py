@@ -347,7 +347,7 @@ def _null(svd: Any) -> np.ndarray:
     return svd.singular_values_ <= NULL_SINGULAR * svd.singular_values_.max()
 
 
-@element("text_tfidf", version=2)
+@element("text_tfidf", version=1)
 @dataclass(frozen=True)
 class TfidfText(FeatureStep):
     """TF-IDF on character n-grams inside word boundaries, then SVD. One vocabulary and one SVD per text column.
