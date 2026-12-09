@@ -584,8 +584,8 @@ def scored_other_rows(
 
 
 def first_apart(apart: Sequence[str], limit: int = 10) -> str:
-    """The first sentences of :func:`scored_other_rows` as the lines of a refusal, and how many splits follow."""
-    more = [f"and {len(apart) - limit:,} more splits"] if len(apart) > limit else []
+    """The first sentences of :func:`scored_other_rows` as the lines of a refusal, and how many follow them."""
+    more = [f"and {len(apart) - limit:,} more."] if len(apart) > limit else []
     return "\n  ".join([*apart[:limit], *more])
 
 

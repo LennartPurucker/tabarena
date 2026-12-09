@@ -80,6 +80,8 @@ def test_a_plan_has_the_budgets_and_the_config_count_of_the_arena(context):
 def test_a_method_without_a_certificate_is_planned_only_with_a_reason_that_the_batch_keeps(context, tmp_path):
     with pytest.raises(CertificateError, match="ToySystem: it has no certificate"):
         context.plan(["ToySystem"])
+    with pytest.raises(CertificateError, match="ToySystem: it has no certificate"):
+        context.plan(["ToySystem"], uncertified=" ")  # an empty reason is none
 
     batch = context.plan(["ToySystem"], datasets=["toy_reg"], uncertified="a smoke run")
     assert batch.uncertified == {"ToySystem": "a smoke run (it has no certificate)"}

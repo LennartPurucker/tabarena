@@ -305,7 +305,28 @@ def test_a_plan_of_an_arena_needs_a_certificate_or_a_reason(tmp_path, monkeypatc
     assert "--subset names a subset of an arena" in capsys.readouterr().err
     assert main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--study", "smoke", "--store", generic]) == 2
     assert "smoke is a study of an arena" in capsys.readouterr().err
+    assert main([*plan, "--study", "smoke", "--store", generic]) == 2
+    assert "smoke is a study of an arena" in capsys.readouterr().err, "the arena is what the command lacks"
+    for empty in (["--subset", ""], ["--uncertified", " "]):  # an empty text is given, and states nothing
+        for kind in ([*plan, "--budget-a", "1", "--budget-b", "0.5"], arena):
+            with pytest.raises(SystemExit):
+                main([*kind, *empty, "--store", generic])
+            assert f"{empty[0]}: takes a text" in capsys.readouterr().err
+    assert main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--fit-max-s", "5", "--store", generic]) == 2
+    assert "0 <= fit_min_s <= fit_max_s, not 3600 and 5" in capsys.readouterr().err
+    assert main([*plan, "--budget-a", "1", "--budget-b", "0.5", "--seed-replicate", "1", "--store", generic]) == 2
+    assert "is a study" in capsys.readouterr().err
     assert not (tmp_path / "generic").exists()
+    least = ["--budget-a", "0.5", "--budget-b", "0", "--fit-min-s", "0", "--study", "mine"]
+    assert main([*plan, *least, "--store", str(tmp_path / "least")]) == 0
+    capsys.readouterr()
+    named = RunStore.open(tmp_path / "least").batch().items
+    assert {item.budget.fit_s for item in named} == {0.5 * 4}, "a least budget of 0 is given, not absent"
+    assert {item.study_name for item in named} == {"mine"}, "a name no arena has is the name of the plan"
+    most = ["--budget-a", "1", "--budget-b", "0.5", "--fit-min-s", "0", "--fit-max-s", "5"]
+    assert main([*plan, *most, "--store", str(tmp_path / "most")]) == 0
+    capsys.readouterr()
+    assert {item.budget.fit_s for item in RunStore.open(tmp_path / "most").batch().items} == {5.0 * 4}
     limits = ["--budget-a", "0", "--budget-b", "1", "--fit-min-s", "7", "--fit-max-s", "9", "--splits", "first"]
     assert main([*plan, *limits, "--store", str(tmp_path / "limits")]) == 0
     capsys.readouterr()

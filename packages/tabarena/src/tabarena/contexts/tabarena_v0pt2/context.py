@@ -569,7 +569,7 @@ class TabArenaV0pt2Context:
                 without[method] = why_no_certificate(
                     method, self.certificates, tiers=self.certify_tiers, release=self.release
                 )
-        if without and uncertified is None:
+        if without and not (uncertified or "").strip():  # an empty reason is none
             lines = "\n".join(f"  {method}: {why}." for method, why in without.items())
             raise CertificateError(
                 f"{len(without)} of {len(methods)} methods cannot be planned:\n{lines}\n"

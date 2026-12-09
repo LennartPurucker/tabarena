@@ -50,6 +50,9 @@ def test_a_budget_follows_the_cells_of_the_task(tmp_path):
     policy = BudgetPolicy(a=10.0, b=1.0, fit_min_s=100.0, fit_max_s=100_000.0)
     assert policy.budget(spec) == Budget(fit_s=10.0 * cells, predict_s=10.0 * cells)
     assert BudgetPolicy(a=1e-9, b=1.0).budget(spec).fit_s == 3_600.0
+    for crossed in ({"fit_min_s": 9.0, "fit_max_s": 7.0}, {"fit_max_s": 5.0}, {"fit_min_s": -1.0}):
+        with pytest.raises(ValueError, match="0 <= fit_min_s <= fit_max_s"):
+            BudgetPolicy(a=1.0, b=1.0, **crossed)
     assert BudgetPolicy(a=1e9, b=1.0).budget(spec).fit_s == 36_000.0
     system = policy.budget(spec, system=True)
     assert (system.fit_s, system.predict_s) == (4 * 10.0 * cells, 10.0 * cells)

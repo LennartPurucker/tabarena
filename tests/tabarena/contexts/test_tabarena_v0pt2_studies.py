@@ -159,7 +159,7 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
             "x r0_f1: Apart scored other test rows than M0, M1; Apart, in records of its own, scored other test rows."
         ], "two samples in one upload are named also when neither is the common one"
     assert evaluation.first_apart(["s1.", "s2."]) == "s1.\n  s2."
-    assert evaluation.first_apart([f"s{n}." for n in range(12)]).endswith("s9.\n  and 2 more splits")
+    assert evaluation.first_apart([f"s{n}." for n in range(12)]).endswith("s9.\n  and 2 more.")
 
     # an upload packed before the records table had the column states the hash in its records
     tables = store._tables
@@ -186,6 +186,13 @@ def test_methods_that_scored_other_test_rows_of_a_split_are_not_evaluated_togeth
         scored_other_rows(store, ["ToySystem"], datasets=set(context.cells(binary).dataset), board=store.of_study(""))
         == []
     )
+    with monkeypatch.context() as patch:  # both refusals name the first ten and count the rest
+        patch.setattr(evaluation, "scored_other_rows", lambda *_, **__: [f"s{n}." for n in range(12)])
+        patch.setattr(TabArenaV0pt2Context, "state", lambda *_, **__: complete)
+        with pytest.raises(ValueError, match="s9\\.\n  and 2 more\\.$"):
+            context.evaluate(store, ["ToySystem", "ToyTuned"])
+        with pytest.raises(ValueError, match="s9\\.\n  and 2 more\\.$"):
+            study_entries(context, store.of_study(""), "small", ["ToySystem"], subset=binary)
     held = []
     with monkeypatch.context() as patch:
         patch.setattr(evaluation, "scored_other_rows", lambda *_, **given: held.append(given) or [])
