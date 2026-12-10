@@ -23,6 +23,12 @@ ENV_CPUS, ENV_MEMORY, ENV_GPUS, ENV_GPU_MEMORY = (
 )
 ENV_MACHINE = "TABARENA_MACHINE"
 GB = 1024**3
+METHOD_MEMORY = 0.9
+"""The share of an item's memory a method is told it has.
+
+The rest is for what runs next to the fit (the worker, the processes of the scheduler) and for the distance to
+the memory guards: the launcher ends an item at 98 percent and the Ray of a SkyPilot node at 95 percent.
+"""
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,11 @@ class Machine:
     disk_gb: float
     name: str = ""
     """A reference to the machine profile that is written once per VM or job."""
+
+    @property
+    def method_memory_gb(self) -> float:
+        """The memory a method is told it has: :data:`METHOD_MEMORY` of the item's."""
+        return self.memory_gb * METHOD_MEMORY
 
     @classmethod
     def detect(cls, scratch: Path | None = None) -> Machine:

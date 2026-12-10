@@ -14,6 +14,7 @@ from tabarena.benchmark.exec_models import ExternalSystemModel
 from tabarena.method import FitContext, MethodEntry, method_entry, register_method
 from tabarena.pipeline import DEFAULT_PIPELINE, SYSTEM_PIPELINE
 from tabarena.run import Seeds, read_arrays, run_item
+from tabarena.run.machine import ENV_MEMORY, METHOD_MEMORY
 from tabarena.systems import get_system_registry
 from tabarena.systems._method import DEFAULT_FIT_METRIC, RegisteredSystem, fit_scorer, handed_roles, system_method
 from tests.tabarena.run.helpers import toy_env, toy_frame, toy_item, toy_task
@@ -154,6 +155,17 @@ def test_the_system_is_cleaned_up_when_the_run_lets_go_of_it(tmp_path, registere
     del fitted
     gc.collect()
     assert RecordedSystem.seen["cleaned"]
+
+
+def test_a_system_is_told_the_share_of_the_memory_that_stays_below_the_guards(tmp_path, registered, monkeypatch):
+    """AutoGluon takes the limit it is given as free: told the whole machine, it filled a 128 GB host."""
+    monkeypatch.setenv(ENV_MEMORY, "128")
+    task = toy_task(tmp_path)
+    record = run_item(toy_item(task, method="RecordedSystem"), env=toy_env(tmp_path), on_error="raise")
+    assert record.resources.memory_gb == 128.0
+    assert RecordedSystem.seen["memory_limit"] == pytest.approx(128 * METHOD_MEMORY)
+    assert METHOD_MEMORY < 0.95  # the Ray of a SkyPilot node ends a job from 95 percent of the host's memory
+    assert FitContext.local(Seeds.derive(task.seed, 0, 0, 0)).memory_gb == pytest.approx(128 * METHOD_MEMORY)
 
 
 def test_no_time_limit_outside_a_timed_run(tmp_path, registered):

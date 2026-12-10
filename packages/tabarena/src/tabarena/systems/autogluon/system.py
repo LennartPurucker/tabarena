@@ -80,7 +80,7 @@ class AutoGluonSystemModel(ExternalSystemModel):
             problem_type=problem_type,
             eval_metric=eval_metric,
             path=self._predictor_path,
-            verbosity=0,
+            verbosity=2,  # the log of the fit is what a failed run is read from
         ).fit(
             X,
             presets=self.preset,
