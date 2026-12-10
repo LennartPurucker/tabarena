@@ -178,7 +178,8 @@ def rerun_batch(
     and ``none`` nothing. Only entries with a ``fixed_in_version_N`` status count. Every item is planned as the
     attempt after its latest one in ``store`` and in the ``earlier`` reruns of that run, so the item folders of
     the run and of its reruns pack into one upload (``tabarena.store pack --items <run> --items <rerun>``), in
-    which the last attempt governs.
+    which the last attempt governs. An item of an ``affected`` entry that an earlier rerun finished is not
+    planned again: its failure is fixed and its record is there.
 
     Args:
         store: The run whose failures were triaged.
@@ -186,6 +187,7 @@ def rerun_batch(
         batch: The batch of the run; read from the store when ``None``.
         earlier: The run stores of the reruns that were planned from ``store`` before. An attempt one of them
             planned is taken, whether it ran or not: two stores with the same attempt of an item do not pack.
+            An item whose latest attempt there is done reruns only under an entry with ``rerun: all``.
         certificates: Per method, the key of the certificate of its fixed version. Given, every item states the
             key of its method, or none. ``None`` keeps the keys the items were planned with.
         uncertified: Per method that reruns without a certificate that holds, the reason; kept in the batch.
@@ -217,14 +219,20 @@ def rerun_batch(
         elif entry.get("rerun") == "affected":
             keys.add((failure.item.method, base_key(failure.item)))
     taken: dict[tuple[str, str], int] = {}
+    finished: set[tuple[str, str]] = set()
     for other in earlier:
         for state in other.scan(other.batch().items):
             at = (state.item.method, base_key(state.item))
+            if state.item.attempt >= taken.get(at, -1):  # the latest attempt of the item says whether it is done
+                if state.status == "done":
+                    finished.add(at)
+                else:
+                    finished.discard(at)
             taken[at] = max(taken.get(at, -1), state.item.attempt)
     items = []
     for state in store.scan(batch.items):
         at = (state.item.method, base_key(state.item))
-        if at[0] not in methods and at not in keys:
+        if at[0] not in methods and (at not in keys or at in finished):
             continue
         item = state.item.retry() if state.status != "missing" else state.item
         if today is not None:
