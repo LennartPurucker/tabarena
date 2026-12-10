@@ -246,6 +246,36 @@ def test_the_memory_guard_kills_an_item_as_out_of_memory(flow):
 
     failure = flow.store.record(item).failure
     assert failure.exit_cause == "oom_host"
+    # the record ends with what held the memory: the reading, the item's processes by what they run, the shared memory
+    said = failure.exception["message"].splitlines()[-1]
+    assert said.startswith("When the host was last nearly out of memory, 63.9 of 64.0 GB were in use. The item's ")
+    assert "processes (1) held " in said and " GB of their own (1 x " in said
+    assert said.endswith(" GB.") and "shared memory of the host was " in said
+
+
+def test_what_holds_the_memory_is_noted_while_the_host_is_nearly_out_of_it():
+    gigabyte, now, asked = 1024**3, [0.0], []
+    readings = iter([(40.0, 64.0), (60.0, 64.0), (61.0, 64.0), (62.0, 64.0), (50.0, 64.0)])
+
+    def describe() -> str:
+        asked.append(now[0])
+        return f"note {len(asked)}"
+
+    seen = launcher_module.MemoryWatch(
+        lambda: tuple(gb * gigabyte for gb in next(readings)), wall=lambda: now[0], describe=describe
+    )
+    for at in (0.0, 1.0, 2.0, 12.0, 13.0):
+        now[0] = at
+        seen()
+
+    assert asked == [1.0, 12.0], "asked at a high reading, and not at every look"
+    assert seen.note == "62.0 of 64.0 GB were in use. note 2", "the last note is kept after the memory is free again"
+
+    def gone() -> str:
+        raise psutil.NoSuchProcess(1)
+
+    failing = launcher_module.MemoryWatch(lambda: (63.0 * gigabyte, 64.0 * gigabyte), describe=gone)
+    assert failing() == (63.0 * gigabyte, 64.0 * gigabyte) and failing.note == ""
 
 
 def test_a_worker_told_to_end_while_the_host_is_nearly_out_of_memory_records_out_of_memory(flow):
@@ -261,7 +291,10 @@ def test_a_worker_told_to_end_while_the_host_is_nearly_out_of_memory_records_out
     failure = flow.store.record(full).failure
     assert (failure.exit_cause, failure.exception["raised_by"]) == ("oom_host", "launcher")
     assert "nearly out of memory" in failure.exception["message"]
-    assert flow.store.record(roomy).failure.exit_cause == "preempted", "a stop with memory to spare is a preemption"
+    assert "61.0 of 64.0 GB were in use. The " in failure.exception["message"]
+    roomy_failure = flow.store.record(roomy).failure
+    assert roomy_failure.exit_cause == "preempted", "a stop with memory to spare is a preemption"
+    assert "were in use" not in roomy_failure.exception["message"]
 
 
 def test_an_item_that_raises_writes_its_own_record_and_its_log_is_kept(flow):
