@@ -964,6 +964,16 @@ def test_an_item_is_explained_in_words_before_it_runs(tmp_path):
     assert "  budget: fit 60 s, predict no limit, setup 900 s" in unlimited.splitlines()
 
 
+@element("test_sampler_that_fails", version=1)
+@dataclass(frozen=True)
+class FailingSampler:
+    seeded: ClassVar[bool] = True
+
+    def __call__(self, rows, *, budget, seed, ctx):
+        time.sleep(0.05)
+        raise RuntimeError("no rows today")
+
+
 def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
     task = toy_task(tmp_path, n=600)
     study = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=100)))}
@@ -988,6 +998,11 @@ def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
     assert alone.pipeline["sampler"].params["above_classes"] == 10 and alone.method.size_rules_fired == []
     assert alone.data.fit_rows_hash == default.data.fit_rows_hash
     assert alone.timing.fit_s == pytest.approx(alone.timing.parts["fit"])
+    # a sampler of the method that fails spent the method's time
+    failing = {"sampler": dataclasses.asdict(ref_of(FailingSampler()))}
+    failed = run_item(toy_item(task, fold=1, study=failing), env=toy_env(tmp_path / "failing"))
+    assert failed.status == "failed" and failed.failure.stage == "sampler"
+    assert failed.timing.fit_s == pytest.approx(failed.timing.parts["sampler"]) and failed.timing.fit_s >= 0.05
     assert settings_of(ToySystem, {}, {"validation": Holdout(0.2)}).pipeline.validation == Holdout(0.2)
     with pytest.raises(ValueError, match="none"):
         settings_of(ToySystem, {}, {"sampling": None})

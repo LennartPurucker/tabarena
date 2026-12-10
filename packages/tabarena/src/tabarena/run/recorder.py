@@ -133,8 +133,9 @@ class Recorder:
         self.cache = self._feature_cache()
         self.size_rules: list[str] = []
         """The size rules that acted before the method's fit, such as the bound of its sampler."""
-        self.own_draw = False
-        """Whether the sampler of the method gave other rows than Data Foundry drew; its seconds then count as fit."""
+        self.own_draw = type(settings.pipeline.sampler).__name__ != "ContainerSample"
+        """Whether the seconds of the sampler count as fit. They do for a sampler the method names, until the item
+        sees that it gave the rows Data Foundry drew."""
         self._beat()
         self._thread = threading.Thread(target=self._heartbeat, name="tabarena-heartbeat", daemon=True)
         self._thread.start()
