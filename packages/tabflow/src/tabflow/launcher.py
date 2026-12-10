@@ -27,7 +27,7 @@ from tabarena.run import deadline, read_heartbeat, record_failure
 from tabarena.run.budget import GRACE_S
 from tabarena.run.environment import THREAD_ENV
 from tabarena.run.item import RECORD_FILE
-from tabarena.run.machine import ENV_MACHINE
+from tabarena.run.machine import ENV_MACHINE, GB
 from tabarena.run.recorder import CLOCKS, ENV_LOCK_HASH, HEARTBEAT_S
 from tabflow.item import EXIT_STAGE
 from tabflow.memory import memory_use, oom_kills
@@ -43,6 +43,8 @@ HIGH_MEMORY = 0.9
 """The share of its memory limit from which a host counts as nearly out of memory."""
 HIGH_MEMORY_RECENT_S = 30.0
 """A worker that is told to end within this many seconds of such a reading was ended for memory."""
+HIGH_MEMORY_NOTE_S = 10.0
+"""Seconds between two notes of what holds the memory, while the host is nearly out of it."""
 POLL_S = 1.0
 """Seconds between two looks at an item's process and heartbeat."""
 TERM_GRACE_S = 10.0
@@ -270,22 +272,60 @@ def overdue(beat: dict[str, Any] | None, now: float, *, grace_s: float = GRACE_S
     return None
 
 
+def held_memory(tree: Tree, groups: int = 4) -> str:
+    """Which of an item's processes hold its memory, as a sentence for the record of an item that ran out of it.
+
+    Processes are grouped by what they run (the folds of a bag are one group). A page that several processes map
+    is counted once where the system tells its share per process (PSS): the pages of forked workers and of an
+    object store would count once per process otherwise. The shared memory of the host, where an object store
+    lives, is named next to it, and is part of the sum as far as the item maps it.
+    """
+    held: dict[str, list[int]] = {}
+    for process in tree.alive():
+        with contextlib.suppress(psutil.Error):
+            command = process.cmdline() or [process.name()]
+            name = command[command.index("-m") + 1] if "-m" in command[:-1] else Path(command[0]).name
+            info = process.memory_full_info() if hasattr(process, "memory_full_info") else process.memory_info()
+            held.setdefault(name[:40], []).append(getattr(info, "pss", info.rss))
+    largest = sorted(held.items(), key=lambda group: -sum(group[1]))[:groups]
+    named = ", ".join(f"{len(sizes)} x {name} {sum(sizes) / GB:.1f} GB" for name, sizes in largest)
+    total, count = sum(sum(sizes) for sizes in held.values()), sum(len(sizes) for sizes in held.values())
+    shared = getattr(psutil.virtual_memory(), "shared", 0)
+    return (
+        f"The item's processes ({count}) held {total / GB:.1f} GB, shared pages counted once ({named}). The "
+        f"shared memory of the host, a part of that where the item maps it, was {shared / GB:.1f} GB."
+    )
+
+
 class MemoryWatch:
-    """A memory reader that remembers when the host was last nearly out of memory.
+    """A memory reader that remembers when the host was last nearly out of memory, and what held the memory then.
 
     A scheduler with a memory monitor of its own ends a job before the launcher's guard acts: the Ray of a
     SkyPilot node kills the job's process above 95 percent of the host's memory and starts it again. The worker
     is then told to end as for a preemption, and a recent reading near the limit tells the two apart.
+
+    ``describe`` says what holds the memory. It is asked while the host is nearly out of memory, and its last
+    answer is the ``note`` that the record of an item that ran out of memory ends with.
     """
 
-    def __init__(self, read: Callable[[], tuple[float, float]], wall: Callable[[], float] = time.time):
-        self.read, self.wall = read, wall
+    def __init__(
+        self,
+        read: Callable[[], tuple[float, float]],
+        wall: Callable[[], float] = time.time,
+        describe: Callable[[], str] | None = None,
+    ):
+        self.read, self.wall, self.describe = read, wall, describe
         self.high_at: float | None = None
+        self.note, self._noted_at = "", float("-inf")
 
     def __call__(self) -> tuple[float, float]:
         used, limit = self.read()
         if used >= HIGH_MEMORY * limit:
             self.high_at = self.wall()
+            if self.describe is not None and self.high_at - self._noted_at >= HIGH_MEMORY_NOTE_S:
+                self._noted_at = self.high_at
+                with contextlib.suppress(Exception):  # a process that is gone must not end the item
+                    self.note = f"{used / GB:.1f} of {limit / GB:.1f} GB were in use. {self.describe()}"
         return used, limit
 
     def recently_high(self) -> bool:
@@ -504,11 +544,12 @@ def launch(
     }
     work.spec.write_text(json.dumps(spec))
     kills_before = oom_kills()
-    read_memory = watching.get("memory", memory_use)
-    seen = None if read_memory is None else MemoryWatch(read_memory, watching.get("wall", time.time))
-    if seen is not None:
-        watching = {**watching, "memory": seen}
     tree = Tree()
+    read_memory = watching.get("memory", memory_use)
+    seen = None
+    if read_memory is not None:
+        seen = MemoryWatch(read_memory, watching.get("wall", time.time), describe=lambda: held_memory(tree))
+        watching = {**watching, "memory": seen}
     proc = start(work, child_env(work, lock_hash=lock_hash, machine=machine))
     try:
         cause = watch(
@@ -545,7 +586,10 @@ def launch(
                 by_kernel = kills is not None and kills_before is not None and kills > kills_before
                 cause = cause_of_exit(proc.returncode or 0, killed_for_memory=by_kernel)
             code = proc.returncode if proc.returncode is not None else -1
-            record_failure(item, cause, code, tail(work.log) + said[:1_000], store=work.out)
+            said = said[:1_000]
+            if cause == "oom_host" and seen is not None and seen.note:
+                said += f"\nWhen the host was last nearly out of memory, {seen.note}"[:600]
+            record_failure(item, cause, code, tail(work.log) + said, store=work.out)
         return _commit(store, item, work, owner)
     finally:
         clean_up(work, proc, tree, gpu=gpu)

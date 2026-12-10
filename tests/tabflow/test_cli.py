@@ -502,6 +502,24 @@ def test_a_launch_can_name_the_datasets_and_the_gpu_of_its_workers(flow, tmp_pat
     assert "--machine default" in task["run"] and "--dataset toy --rank" in task["run"]
 
 
+def test_an_on_demand_launch_can_take_the_items_planned_for_preemptible_machines(flow, tmp_path, capsys):
+    folder = flow.tmp / "run"
+    RunStore.open(folder).save_batch(flow.batch(flow.item()))
+    launched = ["launch", "--store", str(folder), "--backend", "skypilot", "--dry-run", "--all-items"]
+
+    assert main([*launched, "--folder", str(tmp_path / "spot")]) == 2
+    assert "--all-items is for machines that are not preempted" in capsys.readouterr().err
+    assert not (tmp_path / "spot").exists()
+
+    assert main([*launched, "--on-demand", "--folder", str(tmp_path / "kept")]) == 0
+    (path,) = (tmp_path / "kept").glob("*.yaml")
+    task = yaml.safe_load(path.read_text())
+    assert task["resources"]["use_spot"] is False and "--preemptible" not in task["run"]
+    assert main([*launched[:-1], "--on-demand", "--folder", str(tmp_path / "planned")]) == 0
+    (path,) = (tmp_path / "planned").glob("*.yaml")
+    assert " --preemptible 0 " in yaml.safe_load(path.read_text())["run"]
+
+
 def test_a_launch_that_ships_refuses_a_card_the_installed_torch_has_no_kernels_for(flow, tmp_path, capsys, monkeypatch):
     folder = flow.tmp / "run"
     RunStore.open(folder).save_batch(dataclasses.replace(flow.batch(flow.item()), **_here()))

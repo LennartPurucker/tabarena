@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
+import os
+import shlex
+import signal
 import subprocess
 import sys
+import threading
 
+import pytest
 import yaml
-from tabflow.backends import card_problem, commands, render_skypilot, render_slurm
+from tabflow.backends import card_problem, commands, render_skypilot, render_slurm, run_local_workers
 
 from tabflow import (
     Launch,
@@ -42,6 +48,20 @@ def test_every_backend_starts_the_same_worker_command():
         "--require-features" not in command
         and " --require-features " in _launch(require_features=True).worker_command()
     )
+
+
+def test_machines_that_are_not_preempted_can_take_every_item():
+    """An item that lost its preemptible machine in every attempt finishes on one that is not preempted."""
+    planned, every = _launch(preemptible=False), _launch(preemptible=False, all_items=True)
+
+    assert " --preemptible 0 " in planned.worker_command()
+    assert "--preemptible" not in every.worker_command(), "a worker that is told no kind takes both"
+    assert (
+        yaml.safe_load(render_skypilot(dataclasses.replace(every, backend="skypilot")))["resources"]["use_spot"]
+        is False
+    )
+    with pytest.raises(ValueError, match="must not run on one"):
+        _launch(all_items=True)  # the items planned to avoid preemptible machines stay off them
 
 
 def test_a_slurm_launch_is_an_array_that_passes_the_end_signal_to_the_worker(tmp_path):
@@ -120,6 +140,43 @@ def test_commands_and_what_a_launch_leaves_in_the_store(flow, tmp_path):
     assert ran == [["sbatch", str(tmp_path / "tabflow-test.sbatch")]]
     assert (record["backend"], record["workers"], record["commands"]) == ("slurm", 3, ran)
     assert record["lock_hash"] and "tabarena" in record["code_shas"]
+
+
+def test_a_local_launch_that_is_told_to_end_tells_its_workers(tmp_path):
+    """Workers that were not told would run on after their launch, with their items."""
+    worker = (
+        "import signal, sys, time, pathlib\n"
+        "def end(*_):\n"
+        "    pathlib.Path(sys.argv[1]).write_text('told')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, end)\n"
+        "pathlib.Path(sys.argv[1] + '.up').write_text('')\n"
+        "time.sleep(120)\n"
+    )
+    notes = [tmp_path / "worker-0", tmp_path / "worker-1"]
+    # a local launch starts each worker through a shell, as `commands` writes it
+    todo = [["bash", "-c", shlex.join([sys.executable, "-c", worker, str(note)])] for note in notes]
+
+    def end_the_launch() -> None:
+        while not all(note.with_name(note.name + ".up").is_file() for note in notes):
+            threading.Event().wait(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    ended_as = []  # what the launch does once its workers have ended: here the handler of the test gets the signal
+
+    def before(number: int, _: object) -> None:
+        ended_as.append((number, [note.is_file() for note in notes]))
+
+    default = signal.signal(signal.SIGTERM, before)
+    try:
+        threading.Thread(target=end_the_launch, daemon=True).start()
+        run_local_workers(todo)
+
+        assert [note.read_text() for note in notes] == ["told", "told"]
+        assert ended_as == [(signal.SIGTERM, [True, True])], "the launch ends as the signal ends it, after its workers"
+        assert signal.getsignal(signal.SIGTERM) is before
+    finally:
+        signal.signal(signal.SIGTERM, default)
 
 
 def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypatch):
