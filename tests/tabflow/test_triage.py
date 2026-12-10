@@ -6,9 +6,12 @@ import dataclasses
 
 import pytest
 import yaml
+from tabflow.store import base_key
 from tabflow.triage import failures, is_decided, read_worklist, rerun_batch, triage, untriaged
 
 from tabarena.run import code_sha, lock_hash, record_failure, run_item
+from tabarena.run.arrays import TEST_FILE
+from tabarena.run.item import RECORD_FILE
 from tabflow import RunStore
 from tests.tabarena.run.helpers import toy_env
 
@@ -92,6 +95,24 @@ def test_decisions_are_kept_and_decide_what_is_open_and_what_runs_again(flow):
     first.save_batch(rerun)
     second = rerun_batch(flow.store, worklists, batch, earlier=[first])
     assert {item.attempt for item in second.items} == {2} and len(second.items) == len(rerun.items)
+    # an item the first rerun finished is not planned again; a later rerun of it that is open counts in its place
+    fixed, other = rerun.items
+    for name in (RECORD_FILE, TEST_FILE):
+        first.storage.create(first.key(fixed, name), b"{}")
+    third = rerun_batch(flow.store, worklists, batch, earlier=[first])
+    assert [item.key for item in third.items] == [other.retry().key]
+    later = RunStore.open(flow.tmp / "rerun-2")
+    later.save_batch(dataclasses.replace(rerun, items=(fixed.retry(),)))
+    assert len(rerun_batch(flow.store, worklists, batch, earlier=[first, later]).items) == 2
+    assert len(rerun_batch(flow.store, worklists, batch, earlier=[later, first]).items) == 2
+    # an entry that reruns its whole method reruns what an earlier rerun finished too
+    entries[0]["rerun"] = "all"
+    path.write_text(yaml.safe_dump(entries, sort_keys=False))
+    whole = rerun_batch(flow.store, worklists, batch, earlier=[first])
+    assert fixed.method in {item.method for item in whole.items}
+    assert base_key(fixed) in {base_key(item) for item in whole.items}
+    entries[0]["rerun"] = "affected"
+    path.write_text(yaml.safe_dump(entries, sort_keys=False))
     # a fix in the plan itself: the reruns take their limits and their study from a plan of today
     looser = dataclasses.replace(batch.items[0].budget, predict_s=7_200.0)
     planned_today = tuple(
