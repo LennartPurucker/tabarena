@@ -687,7 +687,8 @@ def test_the_warmup_states_the_memory_of_a_limited_item_before_ray_starts(monkey
     method = AutoGluonMethod(SpyModel, settings=settings_of(SpyModel).replace(parallel_folds=True))
     monkeypatch.setattr(type(method), "_ray_resources", lambda self: (2, 0))
 
-    monkeypatch.delenv(autogluon.AG_MEMORY_LIMIT, raising=False)
+    monkeypatch.setenv(autogluon.AG_MEMORY_LIMIT, "")  # recorded, so the value the warm-up writes ends with the test
+    monkeypatch.delenv(autogluon.AG_MEMORY_LIMIT)
     monkeypatch.setenv(ENV_MEMORY, "64")
     method.warmup()
     assert seen["limit"] is None and autogluon.AG_MEMORY_LIMIT not in os.environ, "a whole machine states no limit"
