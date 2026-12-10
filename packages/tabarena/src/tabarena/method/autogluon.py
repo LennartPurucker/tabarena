@@ -16,6 +16,7 @@ import contextlib
 import dataclasses
 import hashlib
 import importlib
+import os
 import pickle
 import time
 import uuid
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
 LABEL, WEIGHT = "__label__", "__weight__"
 RUN_KEY = "tabarena_run"
 """The ``ag_args_fit`` entry that carries the weighting element into each fold's fit."""
+AG_MEMORY_LIMIT = "AG_MEMORY_LIMIT_IN_GB"
+"""The memory AutoGluon counts as its own, in GB, when the variable is set."""
 QUIET = dict(  # everything AutoGluon would add around one model, switched off
     feature_generator=None,
     fit_weighted_ensemble=False,
@@ -245,6 +248,20 @@ _RUN_CLASSES: dict[type, type] = {}
 _PREFIX = "Run_"
 
 
+def state_memory_limit() -> None:
+    """Tell AutoGluon the memory of the item where it is less than the host's, before Ray starts.
+
+    AutoGluon reads the free memory of the host unless ``AG_MEMORY_LIMIT_IN_GB`` is set. The fit sets it from its
+    ``memory_limit`` argument, but the fold workers of Ray take their environment when Ray starts, which the
+    warm-up does before the fit, so the variable is set here for them. A process runs one item, so it stays.
+    """
+    from tabarena.run.machine import Machine, memory_is_limited  # the run package imports this module
+
+    memory_gb = Machine.detect().method_memory_gb
+    if memory_is_limited(memory_gb):
+        os.environ[AG_MEMORY_LIMIT] = str(memory_gb)
+
+
 def run_class(model_cls: type) -> type:
     """The model class a run fits: ``model_cls`` with the scorer binding and the weighting around ``_fit``.
 
@@ -321,6 +338,7 @@ class AutoGluonMethod:
         for module in self.settings.warmup_modules:
             with contextlib.suppress(ImportError):
                 importlib.import_module(module)
+        state_memory_limit()
         resources = self._ray_resources()
         if resources is not None:
             from tabarena.utils.ray_utils import ensure_ray_initialized
@@ -545,6 +563,7 @@ class _Work:
 
         if memory_is_limited(self.ctx.memory_gb):
             # AutoGluon reads the free memory of the host, which is not the item's inside a SLURM job or a container.
+            # The warm-up states the same limit for the fold workers (state_memory_limit).
             args["memory_limit"] = self.ctx.memory_gb
         return args
 

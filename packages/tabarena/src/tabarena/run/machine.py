@@ -30,6 +30,8 @@ The rest is for what runs next to the fit (the worker, the processes of the sche
 the distance to the memory guards. A launcher counts an item as nearly out of memory from 90 percent, the Ray of
 a SkyPilot node ends a job at 95 percent, and the launcher ends an item at 98 percent.
 """
+LIMITED_BELOW = 0.95
+"""An item counts as limited when its memory is below this share of the host's (:func:`memory_is_limited`)."""
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
@@ -118,12 +120,14 @@ def _memory_limit() -> float:
 
 
 def memory_is_limited(method_memory_gb: float) -> bool:
-    """Whether a method's memory is less than its share of the whole host.
+    """Whether a method's memory is clearly less than its share of the whole host.
 
     That is an item inside a SLURM job or a container with a memory limit, or one whose launcher states less
-    memory than the host has. A library that reads the free memory of the host by itself is wrong there.
+    memory than the host has. A library that reads the free memory of the host by itself is wrong there. A job
+    that gets nearly the whole node (above :data:`LIMITED_BELOW` of it) counts as the whole machine, where the
+    free memory of the host is the better reading: it knows what every process holds.
     """
-    return method_memory_gb < 0.999 * METHOD_MEMORY * psutil.virtual_memory().total / GB
+    return method_memory_gb < LIMITED_BELOW * METHOD_MEMORY * psutil.virtual_memory().total / GB
 
 
 def _gpus() -> tuple[int, float | None]:

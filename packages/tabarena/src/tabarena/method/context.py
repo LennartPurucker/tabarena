@@ -31,8 +31,8 @@ class FitContext:
     memory_gb: float
     """The memory the method may use: :data:`~tabarena.run.machine.METHOD_MEMORY` of the item's, which keeps a
     method that stays inside it below the memory guards of the run. A system gets it as its memory limit. A model
-    fitted through AutoGluon gets it when the item has less memory than its host, and AutoGluon reads the free
-    memory of the host otherwise."""
+    fitted through AutoGluon gets it when the item has clearly less memory than its host
+    (:func:`~tabarena.run.machine.memory_is_limited`), and AutoGluon reads the free memory of the host otherwise."""
     gpu_memory_gb: float | None
     scratch_dir: Path
     metric: MetricSpec | None
