@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 MACCS_KEYS = 166
 """The MACCS keys in RDKit's fingerprint; its bit 0 is unused and left out."""
+RDKIT_2D = 217
+"""The 2D descriptors of RDKit's ``Descriptors.descList``, for the width of the step before RDKit is imported."""
 MS_HALF_WINDOW = 10
 """Savitzky-Golay smoothing of a raw mass spectrum: a 21-point window (MALDIquant's vignette)."""
 MS_POLYORDER = 3
@@ -40,6 +42,10 @@ class SmilesDescriptors(FeatureStep):
 
     def consumes(self, info: TaskInfo) -> list[str]:
         return info.columns("smiles")
+
+    def width(self, info: TaskInfo) -> int:
+        per_block = {"rdkit2d": RDKIT_2D, "maccs": MACCS_KEYS, "ecfp4": self.ecfp_size}
+        return sum(per_block.get(block, 0) for block in self.blocks) * len(self.consumes(info))
 
     def transform(self, X: pd.DataFrame, state: object = None) -> pd.DataFrame:
         return pd.concat([self._encode(X[col]).add_prefix(f"{col}.") for col in X], axis=1)

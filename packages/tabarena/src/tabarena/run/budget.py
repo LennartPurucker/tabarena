@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from data_foundry.task import TaskSpec
 
+    from tabarena.pipeline import FeatureSteps
+
 HARD_FACTOR = 1.1
 """A deadline is this multiple of its limit, plus the grace."""
 GRACE_S = 120.0
@@ -63,6 +65,10 @@ class BudgetPolicy:
     large_above_cells: float | None = None
     """A task with more cells is planned for the ``large`` machine tier; ``None`` plans every task for the
     default one."""
+    features: FeatureSteps | None = None
+    """The feature steps whose columns the size of a task counts (``FeatureSteps.width``): the default steps of
+    an arena, which hand a model more columns than the task ships wherever it has a text, a date, a SMILES or a
+    group context. ``None`` counts the columns as the task ships them."""
 
     def __post_init__(self) -> None:
         if not 0 <= self.fit_min_s <= self.fit_max_s:
@@ -71,10 +77,13 @@ class BudgetPolicy:
                 f"{self.fit_max_s:g}."
             )
 
-    @staticmethod
-    def cells(spec: TaskSpec) -> int:
-        """The size of a task: the train rows of its largest outer split, after the row budget, times the features."""
-        return max(facts.n_train for facts in spec.split_facts) * len(spec.info.features)
+    def cells(self, spec: TaskSpec) -> int:
+        """The size of a task: the train rows of its largest outer split, after the row budget, times its columns.
+
+        The columns are those :attr:`features` hand a model, or the feature columns of the task without them.
+        """
+        columns = len(spec.info.features) if self.features is None else self.features.width(spec.info)
+        return max(facts.n_train for facts in spec.split_facts) * columns
 
     def machine(self, spec: TaskSpec) -> str:
         """The machine tier of every item on the task of ``spec``: a rule of the task's size, for every method."""

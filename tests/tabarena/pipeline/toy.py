@@ -65,6 +65,10 @@ class Info:
     grouping_context: str = "none"
     feature_kinds: tuple = ()
 
+    @property
+    def features(self) -> list[str]:
+        return [name for name, _ in self.feature_kinds]
+
     def columns(self, kind: str) -> list[str]:
         return [name for name, kind_ in self.feature_kinds if kind_ == kind]
 

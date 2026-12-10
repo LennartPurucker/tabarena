@@ -235,6 +235,11 @@ def test_smiles_step_equals_data_foundrys_encoding_and_gives_missing_for_an_unpa
     out = FeatureSteps((("smiles", SmilesDescriptors()),)).fit_transform(toy_data(X, special=special))[1].X
     expected = chemistry.encode_smiles(smiles.astype(object)).add_prefix("mol.")
     assert list(out.columns) == ["x", *expected.columns] and out.shape[1] == 1 + 217 + 166 + 1024
+    info = toy_data(X, special=special).info
+    assert (
+        FeatureSteps((("smiles", SmilesDescriptors()),)).width(info) == out.shape[1]
+    )  # RDKit's count is the stated one
+    assert SmilesDescriptors(blocks=("maccs",)).width(info) == 166
     assert np.allclose(out[expected.columns], expected.astype("float64"), equal_nan=True, rtol=1e-6, atol=1e-6)
     broken = X.assign(mol=pd.Series(["CCO", "not a molecule", None, "CCO", "C1CC1N", "CC"], dtype="string"))
     out = (
@@ -342,6 +347,27 @@ class _Clash(FeatureStep):
     def transform(self, X, state=None):
         out = X.rename(columns={"num": "when"})
         return out.iloc[::-1] if self.shift else out
+
+
+def test_the_width_of_the_steps_bounds_the_columns_a_model_gets_and_needs_no_data():
+    """The size of a task in a budget counts these columns, and a plan knows no row of the task."""
+    train = toy_data(_frame())  # two numbers, a category, a text, a time and a copy of a number
+    out = DEFAULT_FEATURES.fit_transform(train)[1].X
+    assert len(train.info.features) == 6 and DEFAULT_FEATURES.width(train.info) == 4 + 32 + 10
+    assert out.shape[1] == 3 + 32 + 10, "the copy is dropped: the width is a bound"
+    assert DEFAULT_FEATURES.swap("text", TfidfText(n_components=4)).width(train.info) == 4 + 4 + 10
+    assert DEFAULT_FEATURES.without("text").width(train.info) == 6 + 9 and NO_FEATURES.width(train.info) == 6
+    with_fold = FeatureSteps((*DEFAULT_FEATURES.steps, ("encode", _FoldStep())))
+    assert with_fold.width(train.info) == DEFAULT_FEATURES.width(train.info), "a fold step is the method's own"
+    declared = SimpleNamespace(features=train.info.features, columns=train.info.columns, grouping_context="none")
+    assert DEFAULT_FEATURES.width(declared) == 46, "read from what the task declares, with no row"
+
+    grouped = _grouped()[0]  # two numbers, a category and a text, in groups whose rows are context
+    out = DEFAULT_FEATURES.fit_transform(grouped)[1].X
+    assert DEFAULT_FEATURES.width(grouped.info) == 3 + 32 + 5 * 3 and out.shape[1] <= 3 + 32 + 5 * 3
+    assert DEFAULT_FEATURES.swap("group_context", GroupContext(n_top=2)).width(grouped.info) == 3 + 32 + 2
+    alone = toy_data(grouped.X, groups=grouped.groups, context="none", roles={"time": None})
+    assert DEFAULT_FEATURES.width(alone.info) == 3 + 32, "no context, no aggregate"
 
 
 def test_steps_run_in_order_and_can_be_swapped_or_removed():

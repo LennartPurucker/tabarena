@@ -194,7 +194,10 @@ class Shipped:
         """The shell that builds the venv, and the mirror when one was shipped, below :data:`REMOTE_ROOT`.
 
         A machine that has built this manifest before keeps its venv, which a job that starts again after a
-        preemption relies on. The mirror is copied again each time: copying skips nothing it would need. A read
+        preemption relies on. Two setups at once on one machine run one after the other: a scheduler that
+        submits a job a second time to a machine that is up starts the second while the first builds, and the
+        second waits for the lock and finds the venv built. The mirror is copied again each time: copying skips
+        nothing it would need, and a link in it is swapped in one step, so a reader finds it at any moment. A read
         from the store and a call of the package manager are tried again when they fail: a new machine runs its
         own package updates for its first minutes and holds the lock meanwhile, and an object that a later
         launch writes again cannot be read for a moment.
@@ -222,6 +225,8 @@ class Shipped:
             f'again() {{ local n=0; until "$@"; do n=$((n + 1)); [ $n -lt {SETUP_TRIES} ] || return 1; '
             "echo \"try $n of '$*' failed, waiting\"; sleep $((10 * n)); done; }",
             'mkdir -p "$ROOT"',
+            'exec 9>"$ROOT/setup.lock"',
+            "if command -v flock >/dev/null 2>&1; then flock 9; fi",
             f'again fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
             'if [ -f "$ROOT/env.done" ] && cmp -s "$ROOT/env.json" "$ROOT/env.done"; then',
             '    echo "the environment of $ROOT/env.json is built"',
@@ -286,11 +291,12 @@ class Shipped:
                 "for name, target in json.load(open(sys.argv[2])).items():",
                 "    path = os.path.join(sys.argv[1], name)",
                 "    os.makedirs(os.path.dirname(path), exist_ok=True)",
-                "    if os.path.lexists(path):",
-                "        os.remove(path)",
-                "    os.symlink(target, path)",
+                '    fresh = f"{path}.{os.getpid()}.new"',
+                "    os.symlink(target, fresh)",
+                "    os.replace(fresh, path)",
                 "PY",
             ]
+        lines.append("exec 9>&-")  # the lock ends with the setup, not with the shell that runs the worker after it
         return "\n".join(lines) + "\n"
 
 

@@ -342,3 +342,40 @@ def test_the_setup_of_a_machine_tries_again_what_fails_for_a_moment(tmp_path):
     )
     assert failed.returncode != 0  # a lock that never frees ends the setup, after eight tries
     assert calls.read_text().splitlines().count("sleep 70") == 1
+
+
+def test_two_setups_at_once_on_one_machine_build_the_venv_once(tmp_path):
+    """A scheduler that submits a job twice to a machine that is up runs two setups in one folder at the same time."""
+    if shutil.which("flock") is None:
+        pytest.skip("the lock of the setup is flock")
+    checkout = _checkout(tmp_path / "repo")
+    storage = FolderStorage(tmp_path / "store")
+    (tmp_path / "mirror" / "tasks").mkdir(parents=True)
+    (tmp_path / "mirror" / "tasks" / "a.parquet").write_bytes(b"rows")
+    (tmp_path / "mirror" / "tasks" / "b.parquet").symlink_to("a.parquet")
+    sent = ship(storage, frozen=_frozen(checkout), python_version="3.12", libraries={}, mirror=tmp_path / "mirror")
+    home, tools, calls = tmp_path / "home", tmp_path / "tools", tmp_path / "uv_calls"
+    home.mkdir()
+    tools.mkdir()
+    # a build that takes a moment: without the lock the second setup removes the venv the first one fills
+    slow = UV + 'if [ "$1" = venv ]; then sleep 1; fi\n'
+    for name, body in (("uv", slow), ("sudo", SUDO)):
+        (tools / name).write_text(body)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "UV_CALLS": str(calls), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    script = sent.setup(str(tmp_path / "store"))
+
+    both = [
+        subprocess.Popen(["bash", "-c", script], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)  # noqa: S603, S607
+        for _ in range(2)
+    ]
+    ended = [process.communicate(timeout=120) for process in both]
+
+    assert [process.returncode for process in both] == [0, 0], [err[-1500:] for _, err in ended]
+    assert sum(line.startswith("venv ") for line in calls.read_text().splitlines()) == 1
+    assert sum("is built" in out for out, _ in ended) == 1  # the second one found what the first one built
+    root = home / "tabflow_run"
+    assert (root / "mirror" / "tasks" / "b.parquet").is_symlink()
+    assert (root / "mirror" / "tasks" / "b.parquet").read_bytes() == b"rows"
+    assert sorted(path.name for path in (root / "mirror" / "tasks").iterdir()) == ["a.parquet", "b.parquet"]
+    assert script.rstrip().endswith("exec 9>&-")  # the worker that runs after the setup holds no lock
