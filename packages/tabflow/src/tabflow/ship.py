@@ -44,8 +44,11 @@ REMOTE_MIRROR = "mirror"
 SETUP_TRIES = 8
 """How often the setup of a machine tries a read from the store or a call of the package manager, with a longer
 wait after each failure: 10 seconds, then 20, up to 70."""
-SETUP_LOCK_S = 1800
-"""Seconds the setup of a machine waits for another setup in the same folder before it goes on without the lock."""
+SETUP_LOCK_S = 7200
+"""Seconds the setup of a machine waits for another setup in the same folder: longer than a setup takes with every
+retry of the package manager, after which the waiting setup ends."""
+SETUP_LOCK_HELD = 75
+"""The exit code ``flock`` is asked to give when the wait ran out, which tells it from a file system without locks."""
 MIRROR_LINKS = "mirror.links.json"
 """Below the shipped files: the links of the mirror, by name with their target."""
 MIRROR_FILES = "mirror.files.json"
@@ -228,9 +231,16 @@ class Shipped:
             "echo \"try $n of '$*' failed, waiting\"; sleep $((10 * n)); done; }",
             'mkdir -p "$ROOT"',
             'exec 9>"$ROOT/setup.lock"',
-            # Without flock, or on a file system that has no locks, the setup goes on without the lock.
-            f"if command -v flock >/dev/null 2>&1; then flock -w {SETUP_LOCK_S} 9 || "
-            'echo "no lock on $ROOT/setup.lock, the setup goes on without it"; fi',
+            # Without flock, or on a file system that has no locks, the setup goes on without the lock. Behind
+            # a setup that holds the lock for longer than a setup can take, it ends: going on would remove the
+            # environment the other one is building.
+            "if command -v flock >/dev/null 2>&1; then",
+            f"    locked=0; flock -w {SETUP_LOCK_S} -E {SETUP_LOCK_HELD} 9 || locked=$?",
+            f'    if [ "$locked" = {SETUP_LOCK_HELD} ]; then',
+            f'        echo "another setup has held $ROOT/setup.lock for {SETUP_LOCK_S} seconds"; exit 1',
+            "    fi",
+            '    [ "$locked" = 0 ] || echo "no lock on $ROOT/setup.lock (flock: $locked), the setup goes on without it"',
+            "fi",
             f'again fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
             'if [ -f "$ROOT/env.done" ] && cmp -s "$ROOT/env.json" "$ROOT/env.done"; then',
             '    echo "the environment of $ROOT/env.json is built"',

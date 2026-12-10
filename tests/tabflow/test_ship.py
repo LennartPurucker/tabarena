@@ -14,7 +14,18 @@ from pathlib import Path
 import pytest
 import yaml
 from tabflow.cli import main
-from tabflow.ship import MIRROR_FILES, MIRROR_LINKS, SHIPPED, ShipError, Shipped, pack, parse_freeze, ship
+from tabflow.ship import (
+    MIRROR_FILES,
+    MIRROR_LINKS,
+    SETUP_LOCK_HELD,
+    SETUP_LOCK_S,
+    SHIPPED,
+    ShipError,
+    Shipped,
+    pack,
+    parse_freeze,
+    ship,
+)
 from tabflow.storage import FolderStorage
 from tabflow.worker import EnvironmentMismatchError
 
@@ -379,3 +390,36 @@ def test_two_setups_at_once_on_one_machine_build_the_venv_once(tmp_path):
     assert (root / "mirror" / "tasks" / "b.parquet").read_bytes() == b"rows"
     assert sorted(path.name for path in (root / "mirror" / "tasks").iterdir()) == ["a.parquet", "b.parquet"]
     assert script.rstrip().endswith("exec 9>&-")  # the worker that runs after the setup holds no lock
+
+
+@pytest.mark.parametrize(("flock_exit", "ends", "says"), [(1, 0, "goes on without it"), (75, 1, "has held")])
+def test_a_setup_goes_on_without_locks_and_ends_behind_a_lock_that_stays_held(tmp_path, flock_exit, ends, says):
+    """A file system without locks must not end every setup, and a waiting setup must not remove a venv in the making."""
+    checkout = _checkout(tmp_path / "repo")
+    storage = FolderStorage(tmp_path / "store")
+    (tmp_path / "mirror" / "tasks").mkdir(parents=True)
+    (tmp_path / "mirror" / "tasks" / "a.parquet").write_bytes(b"rows")
+    sent = ship(storage, frozen=_frozen(checkout), python_version="3.12", libraries={}, mirror=tmp_path / "mirror")
+    home, tools, calls = tmp_path / "home", tmp_path / "tools", tmp_path / "uv_calls"
+    home.mkdir()
+    tools.mkdir()
+    flock = f'#!/bin/bash\necho "flock $*" >> "$UV_CALLS"\nexit {flock_exit}\n'
+    for name, body in (("uv", UV), ("sudo", SUDO), ("flock", flock)):
+        (tools / name).write_text(body)
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "HOME": str(home), "UV_CALLS": str(calls), "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+
+    done = subprocess.run(  # noqa: S603
+        ["bash", "-c", sent.setup(str(tmp_path / "store"))],  # noqa: S607
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+    seen = calls.read_text().splitlines()
+    assert done.returncode == ends, done.stderr[-1500:]
+    assert says in done.stdout
+    assert seen[0] == f"flock -w {SETUP_LOCK_S} -E {SETUP_LOCK_HELD} 9"
+    assert any(line.startswith("venv ") for line in seen) == (ends == 0), "behind a held lock nothing is built"

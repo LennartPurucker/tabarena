@@ -668,4 +668,29 @@ def test_a_model_fit_is_told_its_memory_when_the_item_has_less_than_its_host(mon
         return _Work.fit_args(SimpleNamespace(ctx=ctx, settings=SimpleNamespace(gpus=0)))
 
     assert "memory_limit" not in args(64 * METHOD_MEMORY), "the whole host: AutoGluon reads its free memory"
+    assert "memory_limit" not in args(63 * METHOD_MEMORY), "a job with nearly the whole node is the whole machine"
+    assert args(60 * METHOD_MEMORY)["memory_limit"] == 60 * METHOD_MEMORY
     assert args(8 * METHOD_MEMORY)["memory_limit"] == 8 * METHOD_MEMORY
+
+
+def test_the_warmup_states_the_memory_of_a_limited_item_before_ray_starts(monkeypatch):
+    """The fold workers of Ray take their environment when Ray starts, which is in the warm-up and not in the fit."""
+    import psutil
+
+    from tabarena.method import autogluon
+    from tabarena.run.machine import ENV_MEMORY, GB, METHOD_MEMORY
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 * GB, available=60 * GB))
+    seen = {}
+    started = lambda **resources: seen.update(limit=os.environ.get(autogluon.AG_MEMORY_LIMIT), **resources)
+    monkeypatch.setattr("tabarena.utils.ray_utils.ensure_ray_initialized", started)
+    method = AutoGluonMethod(SpyModel, settings=settings_of(SpyModel).replace(parallel_folds=True))
+    monkeypatch.setattr(type(method), "_ray_resources", lambda self: (2, 0))
+
+    monkeypatch.delenv(autogluon.AG_MEMORY_LIMIT, raising=False)
+    monkeypatch.setenv(ENV_MEMORY, "64")
+    method.warmup()
+    assert seen["limit"] is None and autogluon.AG_MEMORY_LIMIT not in os.environ, "a whole machine states no limit"
+    monkeypatch.setenv(ENV_MEMORY, "8")
+    method.warmup()
+    assert float(seen["limit"]) == 8 * METHOD_MEMORY, "set when Ray starts, so its workers have it"
