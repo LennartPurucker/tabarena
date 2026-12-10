@@ -45,7 +45,12 @@ class ContainerSample:
 @element("stratified_subsample", version=1)
 @dataclass(frozen=True)
 class StratifiedSubsample:
-    """At most ``max_rows`` rows, stratified by class, with the task's sampling unit kept whole.
+    """At most ``max_rows`` rows: stratified by class, or whole sampling units where the task names a unit.
+
+    Where single rows may be drawn, each class keeps its share of the sample. Where the task names a sampling
+    unit (a group, a time value), whole units are taken in an order the seed draws while they fit, and the
+    classes are not looked at: the sample has the class shares of its units, and a class that only the other
+    units hold is missing from it.
 
     With ``max_cells``, also at most that many cells: the rows times the feature columns of the task, as it
     ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too. The

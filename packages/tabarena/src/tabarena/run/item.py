@@ -29,6 +29,7 @@ from tabarena.method.history import method_version
 from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
 from tabarena.pipeline import (
     SAMPLE_BOUND,
+    ContainerSample,
     FeatureCache,
     build_dataset_entries,
     build_split_entries,
@@ -285,11 +286,15 @@ def features_lacking(
 
     A run that requires its cached steps (``RunEnv.feature_cache_mode``) fails an item on an entry its mirror
     lacks, on the machine and after its setup. A launch of such a run reads this before it starts a machine. It
-    looks at the files of the mirror and computes no step, so it finds a step without any entry for a task and
-    split: a cache that was not built or fetched for the batch, the entries of another version of the step, or
-    entries of the whole test side for a study that samples it (the sample is drawn here, from the role keys
-    of the test side). An entry for other train rows or other parameters than the item asks for shows on the
-    machine only. A value or
+    looks at the files of the mirror and computes no step, so it finds a step without an entry for the rows of
+    an item: a cache that was not built or fetched for the batch, the entries of another version of the step,
+    entries of the whole test side for a study that samples it, or entries of other train rows than the
+    sampler of the item's method draws (the rows the container gives, for a method with a size rule on a task
+    its rule samples). Both samples are drawn here as the run draws them, from the labels and the role keys of
+    the split, without a feature, in the context of this machine: a sampler that reads the cores, the memory
+    or the card of its context is not known here as its worker knows it. A sampler that raises on a split is
+    reported and refuses the launch like an entry that lacks. An entry for other parameters or other steps
+    before it than the item asks for shows on the machine only. A value or
     row step has an entry only where it is the first to read every one of its columns
     (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
@@ -308,27 +313,33 @@ def features_lacking(
         datasets: Look at the items of these datasets only.
 
     Returns:
-        One line per step and task without an entry; empty when every step has one for every split.
+        One line per step, task and sampler without an entry, which names a sampler other than the container's,
+        and one line per sampler that raised on a task; empty when every step has an entry for every split.
     """
     mirror, methods, datasets = Path(mirror), set(methods), set(datasets)
     cache = FeatureCache(None, mirror / "features")
-    steps_of: dict[tuple, tuple[FeatureSteps, str]] = {}
+    steps_of: dict[tuple, tuple[FeatureSteps, str, Callable, str]] = {}
     reads_of: dict[tuple, tuple[dict, set[str]]] = {}
     tasks: dict[str, Task] = {}
     looked: set[tuple] = set()
     drawn: dict[tuple, FeatureCache] = {}
-    splits: dict[tuple[str, str], set[tuple[int, int]]] = {}
+    fit_rows: dict[tuple, str | None] = {}
+    machine = Machine.detect()
+    splits: dict[tuple[str, str, str], set[tuple[int, int]]] = {}
+    raised: dict[tuple[str, str], str] = {}
     for item in batch.items:
         if (methods and item.method not in methods) or (datasets and item.task.name not in datasets):
             continue
         method = (item.method, item.config, json.dumps(item.study, sort_keys=True))
         if method not in steps_of:
             pipe = build(item.method, item.config, item.study).settings.pipeline
-            steps_of[method] = (pipe.features, _steps_elements(pipe))
+            drawn_by = pipe.refs()["sampler"]
+            whose = "" if isinstance(pipe.sampler, ContainerSample) else f", rows of {drawn_by.id}@{drawn_by.version}"
+            steps_of[method] = (pipe.features, _steps_elements(pipe), pipe.sampler, whose)
         if item.task.name not in tasks:
             store = None if item.task.path is not None else mirror / DATA_FOLDER
             tasks[item.task.name] = Task.open(item.task, store=store)
-        task, (features, elements) = tasks[item.task.name], steps_of[method]
+        task, (features, elements, sampler, whose) = tasks[item.task.name], steps_of[method]
         seeds = Seeds.derive(task.seed, item.repeat, item.fold, item.config, item.seed_replicate)
         context = _steps_context(elements, seeds.data)
         bound = _split_cache(cache, task, item, seeds.data, drawn)
@@ -340,7 +351,7 @@ def features_lacking(
             ref = ref_of(step)
             # where a step stands differs by pipeline, so one that is not looked at here leaves no mark
             expected = step.cached and (step.scope == "split" or name in by_dataset)
-            noted = context if step.scope == "split" else ""  # a note is of one sampler, its steps and a seed
+            noted = context if step.scope == "split" else ""  # an entry or a note is of one sampler and a seed
             tested = bound.split.get("test_rows", "") if step.scope == "split" else ""
             key = (json.dumps(dataclasses.asdict(ref), sort_keys=True), task.name, item.repeat, item.fold, noted)
             key = (*key, tested)
@@ -348,16 +359,51 @@ def features_lacking(
                 continue
             looked.add(key)
             if step.scope == "split":
-                held = bound.split_built(step, context=context)
+                at = (context, task.name, item.repeat, item.fold)
+                if at not in fit_rows:
+                    ctx = _sampler_context(seeds, machine, mirror, task)
+                    try:
+                        fit_rows[at] = _fit_rows_hash(sampler, task.split(item.repeat, item.fold), task, seeds, ctx)
+                    except Exception as err:  # the item would fail at its sampler: say whose
+                        fit_rows[at] = None
+                        said = f"the sampler of {item.method} raised on {task.name}: {type(err).__name__}: {err}"
+                        raised.setdefault((item.method, task.name), said)
+                if fit_rows[at] is None:
+                    continue
+                held = bound.split_built(step, context=context, rows_hash=fit_rows[at])
             else:
                 paths = bound.paths(step, list(columns), upstream=[], rows_hash="")
                 held = all((cache.local / path).exists() for path in paths.values())
             if not held:
-                splits.setdefault((f"{ref.id}@{ref.version}", task.name), set()).add((item.repeat, item.fold))
+                rows = whose if step.scope == "split" else ""
+                splits.setdefault((f"{ref.id}@{ref.version}", task.name, rows), set()).add((item.repeat, item.fold))
     return [
-        f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'})"
-        for (step, name), found in sorted(splits.items())
-    ]
+        f"{step} for {name} ({len(found):,} {'split' if len(found) == 1 else 'splits'}{rows})"
+        for (step, name, rows), found in sorted(splits.items())
+    ] + [said for _, said in sorted(raised.items())]
+
+
+def _sampler_context(seeds: Seeds, machine: Machine, scratch: Path, task: Task) -> FitContext:
+    """The context of a sampler that draws outside the run of an item: for the entries of a cache, or to name them."""
+    return FitContext(
+        seeds=seeds,
+        cpus=machine.cpus,
+        gpus=machine.gpus,
+        memory_gb=machine.method_memory_gb,
+        gpu_memory_gb=machine.gpu_memory_gb,
+        scratch_dir=scratch,
+        metric=task.info.metric,
+    )
+
+
+def _fit_rows_hash(sampler: Callable, split: Split, task: Task, seeds: Seeds, ctx: FitContext) -> str:
+    """The hash that names the train rows a sampler draws on a split in the feature cache, without reading them.
+
+    A split hands a fit its rows in ascending row position, whatever the order a sampler gives them in.
+    """
+    index = split.train_index()
+    rows = sampler(index, budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+    return rows_hash(index.y.index[np.sort(np.asarray(rows))])
 
 
 def _split_cache(cache: FeatureCache, task: Task, item: WorkItem, data_seed: int, drawn: dict) -> FeatureCache:
@@ -488,15 +534,7 @@ def build_features(batch: WorkBatch, mirror: str | Path, *, say: Callable[[str],
             written += build_dataset_entries(pipe.features, bound, task.frame(), task.info)
         if "split" in scopes:
             split = task.split(item.repeat, item.fold)
-            ctx = FitContext(
-                seeds=seeds,
-                cpus=machine.cpus,
-                gpus=machine.gpus,
-                memory_gb=machine.method_memory_gb,
-                gpu_memory_gb=machine.gpu_memory_gb,
-                scratch_dir=mirror,
-                metric=task.info.metric,
-            )
+            ctx = _sampler_context(seeds, machine, mirror, task)
             rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
             context = _steps_context(elements, seeds.data)
             test_rows, bound = _test_sample(item, split, seeds.data, bound)
