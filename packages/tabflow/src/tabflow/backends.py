@@ -8,8 +8,10 @@ SkyPilot machine shares no disk with the launcher, so its launch is shipped firs
 from __future__ import annotations
 
 import shlex
+import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -229,6 +231,29 @@ def commands(launch: Launch, folder: str | Path) -> list[list[str]]:
     return [["bash", "-c", launch.run_command(str(rank))] for rank in range(launch.workers)]
 
 
+def run_local_workers(todo: list[list[str]]) -> None:
+    """Start the workers of a local launch and wait for them.
+
+    A launch that is told to end (SIGTERM) tells its workers, which end their items as preempted and return.
+    Workers that were not told would run on without their launch.
+    """
+    running = [subprocess.Popen(command) for command in todo]  # noqa: S603
+
+    def tell_workers(*_: object) -> None:
+        for process in running:
+            if process.poll() is None:
+                process.terminate()
+
+    handles = threading.current_thread() is threading.main_thread()  # a signal handler is set in the main thread only
+    previous = signal.signal(signal.SIGTERM, tell_workers) if handles else None
+    try:
+        for process in running:
+            process.wait()
+    finally:
+        if handles:
+            signal.signal(signal.SIGTERM, previous)
+
+
 def submit(
     launch: Launch,
     store: RunStore,
@@ -262,9 +287,7 @@ def submit(
     }
     store.write_json(f"{LAUNCHES}/{launch.name}.json", record)
     if launch.backend == "local":
-        running = [subprocess.Popen(command) for command in todo]  # noqa: S603
-        for process in running:
-            process.wait()
+        run_local_workers(todo)
     else:
         for command in todo:
             if run is None:

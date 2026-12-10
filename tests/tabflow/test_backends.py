@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
+import threading
 
 import yaml
-from tabflow.backends import card_problem, commands, render_skypilot, render_slurm
+from tabflow.backends import card_problem, commands, render_skypilot, render_slurm, run_local_workers
 
 from tabflow import (
     Launch,
@@ -120,6 +123,33 @@ def test_commands_and_what_a_launch_leaves_in_the_store(flow, tmp_path):
     assert ran == [["sbatch", str(tmp_path / "tabflow-test.sbatch")]]
     assert (record["backend"], record["workers"], record["commands"]) == ("slurm", 3, ran)
     assert record["lock_hash"] and "tabarena" in record["code_shas"]
+
+
+def test_a_local_launch_that_is_told_to_end_tells_its_workers(tmp_path):
+    """Workers that were not told would run on after their launch, with their items."""
+    worker = (
+        "import signal, sys, time, pathlib\n"
+        "def end(*_):\n"
+        "    pathlib.Path(sys.argv[1]).write_text('told')\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, end)\n"
+        "pathlib.Path(sys.argv[1] + '.up').write_text('')\n"
+        "time.sleep(120)\n"
+    )
+    notes = [tmp_path / "worker-0", tmp_path / "worker-1"]
+    todo = [[sys.executable, "-c", worker, str(note)] for note in notes]
+
+    def end_the_launch() -> None:
+        while not all(note.with_name(note.name + ".up").is_file() for note in notes):
+            threading.Event().wait(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    before = signal.getsignal(signal.SIGTERM)
+    threading.Thread(target=end_the_launch, daemon=True).start()
+    run_local_workers(todo)  # returns once its workers have ended; without the fix the signal ends the test run
+
+    assert [note.read_text() for note in notes] == ["told", "told"]
+    assert signal.getsignal(signal.SIGTERM) is before
 
 
 def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypatch):
