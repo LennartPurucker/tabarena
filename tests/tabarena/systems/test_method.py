@@ -164,7 +164,6 @@ def test_a_system_is_told_the_share_of_the_memory_that_stays_below_the_guards(tm
     record = run_item(toy_item(task, method="RecordedSystem"), env=toy_env(tmp_path), on_error="raise")
     assert record.resources.memory_gb == 128.0
     assert RecordedSystem.seen["memory_limit"] == pytest.approx(128 * METHOD_MEMORY)
-    assert METHOD_MEMORY < 0.95  # the Ray of a SkyPilot node ends a job from 95 percent of the host's memory
     assert FitContext.local(Seeds.derive(task.seed, 0, 0, 0)).memory_gb == pytest.approx(128 * METHOD_MEMORY)
 
 

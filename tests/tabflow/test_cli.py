@@ -718,3 +718,24 @@ def test_certify_sends_the_tasks_the_contamination_tier_probes_to_the_machine(tm
     (commands,) = [action for action in parser()._actions if action.choices and "certify" in action.choices]
     (tier,) = [action for action in commands.choices["certify"]._actions if action.dest == "tier"]
     assert set(tier.choices) == set(TIERS), "the command offers every tier of certify"
+
+
+def test_a_plan_without_an_arena_sizes_a_task_by_the_columns_a_model_gets(tmp_path, monkeypatch, capsys):
+    """The time column of the task reaches a model as its parts, and the budget counts them."""
+    from data_foundry.release import get_release
+
+    from tabarena.pipeline import DEFAULT_FEATURES
+    from tabarena.run.budget import BudgetPolicy
+
+    register_toys()
+    release(tmp_path, monkeypatch, temporal=True)
+    size = ["--budget-a", "1", "--budget-b", "1", "--fit-min-s", "0", "--fit-max-s", "1000000"]
+    plan = ["plan", "--release", RELEASE, "--method", "ToySystem", "--configs", "1", "--splits", "first"]
+    assert main([*plan, *size, "--store", str(tmp_path / "sized")]) == 0
+    capsys.readouterr()
+    planned = {item.task.name: item.budget.fit_s for item in RunStore.open(tmp_path / "sized").batch().items}
+    spec = {spec.name: spec for spec in get_release(RELEASE).tasks()}["toy_time"]
+    limits = {"a": 1.0, "b": 1.0, "fit_min_s": 0.0, "fit_max_s": 1_000_000.0}
+    shipped = BudgetPolicy(**limits).budget(spec, system=True).fit_s
+    handed = BudgetPolicy(**limits, features=DEFAULT_FEATURES).budget(spec, system=True).fit_s
+    assert handed > shipped and planned["toy_time"] == handed

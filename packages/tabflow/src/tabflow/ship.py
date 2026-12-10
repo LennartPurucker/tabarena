@@ -44,6 +44,8 @@ REMOTE_MIRROR = "mirror"
 SETUP_TRIES = 8
 """How often the setup of a machine tries a read from the store or a call of the package manager, with a longer
 wait after each failure: 10 seconds, then 20, up to 70."""
+SETUP_LOCK_S = 1800
+"""Seconds the setup of a machine waits for another setup in the same folder before it goes on without the lock."""
 MIRROR_LINKS = "mirror.links.json"
 """Below the shipped files: the links of the mirror, by name with their target."""
 MIRROR_FILES = "mirror.files.json"
@@ -226,7 +228,9 @@ class Shipped:
             "echo \"try $n of '$*' failed, waiting\"; sleep $((10 * n)); done; }",
             'mkdir -p "$ROOT"',
             'exec 9>"$ROOT/setup.lock"',
-            "if command -v flock >/dev/null 2>&1; then flock 9; fi",
+            # Without flock, or on a file system that has no locks, the setup goes on without the lock.
+            f"if command -v flock >/dev/null 2>&1; then flock -w {SETUP_LOCK_S} 9 || "
+            'echo "no lock on $ROOT/setup.lock, the setup goes on without it"; fi',
             f'again fetch {shlex.quote(self.manifest)} "$ROOT/env.json"',
             'if [ -f "$ROOT/env.done" ] && cmp -s "$ROOT/env.json" "$ROOT/env.done"; then',
             '    echo "the environment of $ROOT/env.json is built"',
