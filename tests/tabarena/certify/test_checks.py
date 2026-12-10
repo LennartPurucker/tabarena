@@ -238,6 +238,12 @@ def test_a_named_element_runs_through_the_suite_of_its_interface(tmp_path):
     assert overlap.status == "fail"
     assert overlap.detail["validation"].startswith("fail: ")
 
+    assert check(tmp_path / "d", "element_suites", method="SampledToy").detail == {"sampler": "pass"}
+    # a sampler whose rule leaves every case alone passes, and the detail says that its draw was not seen
+    rule = check(tmp_path / "e", "element_suites", method="ClassRuleToy")
+    assert rule.status == "pass"
+    assert rule.detail == {"sampler": "pass: every case got the rows of the container, no draw of the sampler was seen"}
+
 
 def test_a_fit_without_validation_has_to_train_the_count_its_config_states(tmp_path):
     name = "fit_without_validation"

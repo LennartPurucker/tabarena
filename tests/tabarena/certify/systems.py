@@ -31,7 +31,7 @@ from tabarena.method import (
     Validation,
     register_method,
 )
-from tabarena.pipeline import SYSTEM_PIPELINE, KFold, NoValidation
+from tabarena.pipeline import SYSTEM_PIPELINE, KFold, NoValidation, StratifiedSubsample
 from tabarena.pipeline.element import element
 from tabarena.pipeline.validation import Fold, InnerSplits
 
@@ -328,6 +328,26 @@ class FourFoldToy(CertifyToy):
     )
 
 
+class SampledToy(CertifyToy):
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="SampledToy",
+        pipeline=SYSTEM_PIPELINE.replace(sampler=StratifiedSubsample(max_rows=300)),
+        seed_param=None,
+        fit_metric=None,
+    )
+
+
+class ClassRuleToy(CertifyToy):
+    """Its sampler has a bound for tasks above ten classes, which no case of the element suites is."""
+
+    settings: ClassVar[MethodSettings] = MethodSettings(
+        name="ClassRuleToy",
+        pipeline=SYSTEM_PIPELINE.replace(sampler=StratifiedSubsample(max_rows=300, above_classes=10)),
+        seed_param=None,
+        fit_metric=None,
+    )
+
+
 class OverlapToy(CertifyToy):
     settings: ClassVar[MethodSettings] = MethodSettings(
         name="OverlapToy", pipeline=SYSTEM_PIPELINE.replace(validation=Overlap()), seed_param=None, fit_metric=None
@@ -365,6 +385,8 @@ TOYS = (
     RemoteToy,
     LimitedToy,
     FourFoldToy,
+    SampledToy,
+    ClassRuleToy,
     OverlapToy,
     NoValidationToy,
 )

@@ -61,7 +61,8 @@ class StratifiedSubsample:
     other task: every other task gets the rows Data Foundry drew, as under :class:`ContainerSample`, and so does
     a task above it whose draw is within the bounds already. It is the size rule of a method whose cost grows
     with the classes of a task. The classes are those the task states, so the rule is the same on every split
-    of it.
+    of it. Without ``above_classes`` the sampler draws its own rows on every task, also where the bounds are
+    above the rows Data Foundry drew.
     """
 
     max_rows: int
