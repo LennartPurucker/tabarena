@@ -541,6 +541,11 @@ class _Work:
         args = dict(QUIET, num_cpus=self.ctx.cpus, num_gpus=min(settings.gpus, self.ctx.gpus))
         if np.isfinite(left):
             args["time_limit"] = left
+        from tabarena.run.machine import memory_is_limited  # the run package imports this module
+
+        if memory_is_limited(self.ctx.memory_gb):
+            # AutoGluon reads the free memory of the host, which is not the item's inside a SLURM job or a container.
+            args["memory_limit"] = self.ctx.memory_gb
         return args
 
     def single_args(self) -> dict:

@@ -10,6 +10,8 @@ import json
 import signal
 import threading
 import time
+from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -355,3 +357,52 @@ def test_the_upload_of_a_finished_item_is_tried_again_and_a_store_that_stays_awa
         _launch(flow, lost)
     assert flow.store.status(lost) == "running", "the lease runs out, and another worker takes the item"
     assert not list((flow.tmp / "local").iterdir())
+
+
+def test_the_memory_a_method_is_told_lies_below_every_line_of_the_launcher():
+    """A method at its share, with a worker next to it, is neither ended nor read as out of memory at a preemption."""
+    from tabflow.launcher import HIGH_MEMORY, MEMORY_HEADROOM
+
+    from tabarena.run.machine import METHOD_MEMORY
+
+    sky_node = 0.95  # the Ray of a SkyPilot node ends a job from this share of the host's memory
+    assert METHOD_MEMORY + 0.04 < HIGH_MEMORY < sky_node < 1 - MEMORY_HEADROOM
+
+
+def test_the_memory_limit_of_an_item_is_the_one_of_its_cgroup(tmp_path, monkeypatch):
+    """A SLURM job states its limit some folders above the cgroup of the process, not in the root of the tree."""
+    import psutil
+    from tabflow.memory import memory_use
+
+    from tabarena.run import machine
+
+    GB = 1024**3
+    root = tmp_path / "cgroup"
+    job = root / "system.slice" / "slurmstepd.scope" / "job_7"
+    own = job / "step_0" / "user" / "task_0"
+    own.mkdir(parents=True)
+    (own / "memory.max").write_text("max\n")
+    (job / "memory.max").write_text(f"{8 * GB}\n")
+    (job / "memory.current").write_text(f"{3 * GB}\n")
+    (job / "memory.stat").write_text(f"anon 5\ninactive_file {GB}\n")
+    real = Path.read_text
+
+    def read_text(path, *args, **kwargs):
+        if str(path) == "/proc/self/cgroup":
+            return "0::/system.slice/slurmstepd.scope/job_7/step_0/user/task_0\n"
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(machine, "CGROUP_ROOT", root)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 * GB, available=60 * GB))
+    monkeypatch.delenv(machine.ENV_MEMORY, raising=False)
+    found = machine.Machine.detect(tmp_path)
+    assert found.memory_gb == 8.0 and found.method_memory_gb == 8.0 * machine.METHOD_MEMORY
+    assert machine.memory_is_limited(found.method_memory_gb)
+    assert memory_use() == (2.0 * GB, 8.0 * GB), "the use of the job without the file cache, against its limit"
+    (job / "memory.max").write_text("max\n")  # no limit anywhere: the machine
+    found = machine.Machine.detect(tmp_path)
+    assert found.memory_gb == 64.0 and not machine.memory_is_limited(found.method_memory_gb)
+    assert memory_use() == (4.0 * GB, 64.0 * GB)
+    (root / "memory.max").write_text(f"{16 * GB}\n")  # a container: the limit is in the root of the tree it sees
+    assert machine.Machine.detect(tmp_path).memory_gb == 16.0

@@ -8,6 +8,7 @@ import pickle
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from typing import ClassVar
 
 import numpy as np
@@ -651,3 +652,20 @@ def test_a_wild_validation_prediction_is_scored_inside_the_fit_as_the_run_stores
     check_validation(held.validation, train)
     assert held.bounds_report["validation"] > 0
     assert all(np.isfinite(error) for error in held.report().child_val_errors)
+
+
+def test_a_model_fit_is_told_its_memory_when_the_item_has_less_than_its_host(monkeypatch):
+    """AutoGluon reads the free memory of the host by itself, which is not the item's inside a SLURM job."""
+    import psutil
+
+    from tabarena.method.autogluon import _Work
+    from tabarena.run.machine import GB, METHOD_MEMORY
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 * GB, available=60 * GB))
+
+    def args(memory_gb: float) -> dict:
+        ctx = SimpleNamespace(budget_s=float("inf"), cpus=2, gpus=0, memory_gb=memory_gb)
+        return _Work.fit_args(SimpleNamespace(ctx=ctx, settings=SimpleNamespace(gpus=0)))
+
+    assert "memory_limit" not in args(64 * METHOD_MEMORY), "the whole host: AutoGluon reads its free memory"
+    assert args(8 * METHOD_MEMORY)["memory_limit"] == 8 * METHOD_MEMORY

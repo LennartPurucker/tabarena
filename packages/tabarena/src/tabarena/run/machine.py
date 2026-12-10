@@ -23,12 +23,14 @@ ENV_CPUS, ENV_MEMORY, ENV_GPUS, ENV_GPU_MEMORY = (
 )
 ENV_MACHINE = "TABARENA_MACHINE"
 GB = 1024**3
-METHOD_MEMORY = 0.9
+METHOD_MEMORY = 0.85
 """The share of an item's memory a method is told it has.
 
-The rest is for what runs next to the fit (the worker, the processes of the scheduler) and for the distance to
-the memory guards: the launcher ends an item at 98 percent and the Ray of a SkyPilot node at 95 percent.
+The rest is for what runs next to the fit (the worker, the processes of the scheduler, a few gigabytes) and for
+the distance to the memory guards. A launcher counts an item as nearly out of memory from 90 percent, the Ray of
+a SkyPilot node ends a job at 95 percent, and the launcher ends an item at 98 percent.
 """
+CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 
 @dataclass(frozen=True)
@@ -68,17 +70,60 @@ class Machine:
         )
 
 
+def cgroup_number(path: Path, name: str | None = None) -> int | None:
+    """A number in a cgroup file: its whole content, or the value after ``name`` in a file of ``name value`` lines."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    if name is None:
+        return int(text) if text.strip().isdigit() else None
+    for line in text.splitlines():
+        key, _, value = line.partition(" ")
+        if key == name and value.strip().isdigit():
+            return int(value)
+    return None
+
+
+def limited_cgroups(total: int) -> list[tuple[Path, int]]:
+    """The cgroups of this process with a memory limit below ``total`` bytes, the innermost first.
+
+    A SLURM job states its limit in the cgroup of the job, some folders above the one of the process, and a
+    container in the root of the tree it sees. Each is given with its limit.
+    """
+    try:
+        lines = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        return []
+    own = next((CGROUP_ROOT / line[3:].lstrip("/") for line in lines if line.startswith("0::")), None)
+    found = []
+    while own is not None and CGROUP_ROOT in (own, *own.parents):
+        limit = cgroup_number(own / "memory.max")
+        if limit is not None and limit < total:
+            found.append((own, limit))
+        if own == CGROUP_ROOT:
+            break
+        own = own.parent
+    return found
+
+
 def _memory_limit() -> float:
-    """The memory this process may use, in bytes: the cgroup limit when there is one, else the machine's."""
+    """The memory this process may use, in bytes: the limit of its cgroup when there is one, else the machine's."""
     total = psutil.virtual_memory().total
-    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
-        try:
-            text = Path(path).read_text().strip()
-        except OSError:
-            continue
-        if text.isdigit():
-            return min(total, int(text))
-    return total
+    limited = limited_cgroups(total)
+    if limited:
+        return min(limit for _, limit in limited)
+    first = cgroup_number(CGROUP_ROOT / "memory" / "memory.limit_in_bytes")  # cgroup v1
+    return total if first is None else min(total, first)
+
+
+def memory_is_limited(method_memory_gb: float) -> bool:
+    """Whether a method's memory is less than its share of the whole host.
+
+    That is an item inside a SLURM job or a container with a memory limit, or one whose launcher states less
+    memory than the host has. A library that reads the free memory of the host by itself is wrong there.
+    """
+    return method_memory_gb < 0.999 * METHOD_MEMORY * psutil.virtual_memory().total / GB
 
 
 def _gpus() -> tuple[int, float | None]:
