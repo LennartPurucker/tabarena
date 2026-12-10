@@ -29,6 +29,8 @@ class FitContext:
     cpus: int
     gpus: int
     memory_gb: float
+    """The memory the method may use: :data:`~tabarena.run.machine.METHOD_MEMORY` of the item's, which keeps a
+    method that stays inside it below the memory guards of the run."""
     gpu_memory_gb: float | None
     scratch_dir: Path
     metric: MetricSpec | None
@@ -55,7 +57,7 @@ class FitContext:
             seeds=seeds,
             cpus=machine.cpus,
             gpus=machine.gpus,
-            memory_gb=machine.memory_gb,
+            memory_gb=machine.method_memory_gb,
             gpu_memory_gb=machine.gpu_memory_gb,
             scratch_dir=recorder.scratch,
             metric=metric if metric is not None else (None if recorder.task is None else recorder.task.info.metric),
@@ -77,7 +79,7 @@ class FitContext:
             seeds=seeds,
             cpus=machine.cpus,
             gpus=machine.gpus,
-            memory_gb=machine.memory_gb,
+            memory_gb=machine.method_memory_gb,
             gpu_memory_gb=machine.gpu_memory_gb,
             scratch_dir=scratch,
             metric=metric,
