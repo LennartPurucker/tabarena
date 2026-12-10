@@ -545,7 +545,11 @@ def outbound_calls(s: Session) -> Verdict:
 
 
 def element_suites(s: Session) -> Verdict:
-    """Every element the method names that is no default passes the suite of its interface."""
+    """Every element the method names that is no default passes the suite of its interface.
+
+    The cases are small tasks. A sampler whose rule leaves all of them alone passes on the rows of the container,
+    and the detail says that its own draw was not seen.
+    """
     pipeline = s.settings.pipeline
     known = {repr(ref) for pipe in (DEFAULT_PIPELINE, SYSTEM_PIPELINE) for ref in pipe.refs().values()}
     default_steps = {repr(step) for _, step in DEFAULT_PIPELINE.features.steps}
@@ -564,7 +568,15 @@ def element_suites(s: Session) -> Verdict:
     for slot, element in named:
         try:
             if slot == "sampler":
-                suites.check_row_sampler(element, cases.sampler_cases(tasks))
+                sampled = cases.sampler_cases(tasks)
+                suites.check_row_sampler(element, sampled)
+                draws = (element(rows, budget=budget, seed=1, ctx=None) for rows, budget in sampled)
+                if all(
+                    np.array_equal(draw, rows.default_rows) for draw, (rows, _) in zip(draws, sampled, strict=False)
+                ):
+                    # a rule that leaves every case alone: its own draw is covered where the element is tested
+                    detail[slot] = "pass: every case got the rows of the container, no draw of the sampler was seen"
+                    continue
             elif slot == "validation":
                 suites.check_validation_splitter(element, cases.train_cases(tasks))
             elif slot.startswith("features."):

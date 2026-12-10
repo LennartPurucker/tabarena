@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
     from tabarena.method import FitContext
 
+SAMPLE_BOUND = "sample_bound"
+"""The size rule a record states when the sampler of its method gave fewer rows than Data Foundry drew."""
+
 
 class RowSampler(Protocol):
     """Picks the rows of a train side that a method is fitted on, within the row budget."""
@@ -53,17 +56,29 @@ class StratifiedSubsample:
     split by unit for validation, so when no two units fit, the rows are drawn across the units and no unit is
     whole. The rule counts units and not classes: a sample of two whole units can hold a class in one of them
     only.
+
+    With ``above_classes``, the bounds hold for a classification task with more classes than that and for no
+    other task: every other task gets the rows Data Foundry drew, as under :class:`ContainerSample`, and so does
+    a task above it whose draw is within the bounds already. It is the size rule of a method whose cost grows
+    with the classes of a task. The classes are those the task states, so the rule is the same on every split
+    of it.
     """
 
     max_rows: int
     max_cells: int | None = None
     min_rows: int = 1
+    above_classes: int | None = None
     seeded: ClassVar[bool] = True
 
     def __call__(self, rows: TrainIndex, *, budget: RowBudget | None, seed: int, ctx: FitContext) -> np.ndarray:
+        default = np.asarray(rows.default_rows)
+        if self.above_classes is not None and _class_count(rows) <= self.above_classes:
+            return default
         n = min(self.max_rows, budget.train if budget else len(rows), len(rows))
         if self.max_cells is not None:
             n = min(n, max(self.max_cells // max(1, len(rows.info.features)), self.min_rows, 1))
+        if self.above_classes is not None and n >= len(default):
+            return default
         unit, stratify = rows.sampling_unit, rows.info.problem_type != "regression"
         picked = stratified_positions(rows.y, n=n, keep_whole=unit, seed=seed, stratify=stratify)
         if unit is None or unit.iloc[picked].nunique(dropna=False) >= 2 or unit.nunique(dropna=False) < 2:
@@ -76,6 +91,11 @@ class StratifiedSubsample:
         # Two fit, and the draw took one that left no room: draw among the units that leave room for the smallest.
         among = np.flatnonzero(sizes[codes] <= n - smallest[0])
         return among[stratified_positions(rows.y.iloc[among], n=n, keep_whole=unit.iloc[among], seed=seed)]
+
+
+def _class_count(rows: TrainIndex) -> int:
+    """The classes the task of ``rows`` states, 0 for a regression."""
+    return 0 if rows.info.problem_type == "regression" else len(rows.info.classes)
 
 
 def stratified_positions(

@@ -362,11 +362,12 @@ class RecordSource:
             ``exit_cause``, ``val_error``, ``test_error``, ``val_rows_hash``, ``charged_s``
             (:func:`charged_seconds`), ``predict_s`` (the predict clock of a run that finished) and ``tags``:
             the elements of the run that are not the ones of ``default``
-            (:func:`tabarena.pipeline.departures`), ``refit`` when one refit predicted the test rows, and
+            (:func:`tabarena.pipeline.departures`), ``refit`` when one refit predicted the test rows,
             ``gap dropped`` when the inner folds were cut without the gap of the task
-            (:data:`tabarena.pipeline.GAP_DROPPED`).
+            (:data:`tabarena.pipeline.GAP_DROPPED`), and ``sample bound`` when the sampler of the method gave
+            fewer rows than Data Foundry drew (:data:`tabarena.pipeline.SAMPLE_BOUND`).
         """
-        from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, departures
+        from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, SAMPLE_BOUND, departures
 
         default = DEFAULT_PIPELINE if default is None else default
         rows = []
@@ -392,6 +393,7 @@ class RecordSource:
                         *departures(record.pipeline, default),
                         *(("refit",) if record.method.refit else ()),
                         *(("gap dropped",) if GAP_DROPPED in record.method.size_rules_fired else ()),
+                        *(("sample bound",) if SAMPLE_BOUND in record.method.size_rules_fired else ()),
                     ),
                 }
             )

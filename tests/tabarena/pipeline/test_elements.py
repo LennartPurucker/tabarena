@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -186,3 +187,42 @@ def test_samplers():
     assert len(StratifiedSubsample(max_rows=200)(rows, budget=None, seed=1, ctx=None)) == 200
     assert len(StratifiedSubsample(max_rows=5000)(rows, budget=None, seed=1, ctx=None)) == 1000
     assert not ContainerSample.seeded and StratifiedSubsample.seeded
+
+
+def test_a_sampler_bound_for_tasks_above_a_number_of_classes():
+    class Index(SimpleNamespace):
+        def __len__(self) -> int:
+            return len(self.y)
+
+    def index(train):
+        return Index(y=train.y, sampling_unit=None, info=train.info, default_rows=np.arange(0, len(train.y), 2))
+
+    rule = StratifiedSubsample(max_rows=120, above_classes=10)
+    assert ref_of(rule).params["above_classes"] == 10 and from_ref(ref_of(rule)) == rule
+    twelve = index(toy_train(1200, problem="multiclass", classes=12))
+    assert len(twelve.info.classes) == 12
+    picked = rule(twelve, budget=None, seed=1, ctx=None)
+    # above the number: the bound holds, each class has its share, and the rows follow the seed
+    assert len(picked) == 120 and twelve.y.iloc[picked].nunique() == 12
+    assert not np.array_equal(picked, rule(twelve, budget=None, seed=2, ctx=None))
+    assert len(rule(twelve, budget=SimpleNamespace(train=90, test=None), seed=1, ctx=None)) == 90
+    # at the number or below, and on a regression: the rows of the container, whatever the seed
+    for train in (
+        toy_train(1200, problem="multiclass", classes=10),
+        toy_train(1200, problem="multiclass"),
+        toy_train(1200),
+        toy_train(1200, problem="regression"),
+    ):
+        rows = index(train)
+        for seed in (1, 2):
+            assert np.array_equal(rule(rows, budget=None, seed=seed, ctx=None), rows.default_rows)
+    assert len(dataclasses.replace(rule, above_classes=11)(twelve, budget=None, seed=1, ctx=None)) == 120
+    assert len(dataclasses.replace(rule, above_classes=12)(twelve, budget=None, seed=1, ctx=None)) == 600
+    # a bound that the draw of the container is within leaves that draw, for every seed
+    for max_rows in (600, 5000):
+        wide = dataclasses.replace(rule, max_rows=max_rows)
+        for seed in (1, 2):
+            assert np.array_equal(wide(twelve, budget=None, seed=seed, ctx=None), twelve.default_rows)
+    assert len(dataclasses.replace(rule, max_rows=599)(twelve, budget=None, seed=1, ctx=None)) == 599
+    # without the number the sampler draws its own rows up to the bound, as it does on every task
+    assert len(StratifiedSubsample(max_rows=5000)(twelve, budget=None, seed=1, ctx=None)) == 1200

@@ -121,6 +121,17 @@ def test_default_samplers_pass_the_suite():
                 check_row_sampler(StratifiedSubsample(max_rows=bound), [(few, None)])
 
 
+def test_a_sampler_with_a_class_bound_passes_the_suite_on_both_sides_of_it():
+    rule = StratifiedSubsample(max_rows=250, above_classes=10)
+    check_row_sampler(rule, _sampler_cases())  # no task above the bound: the draw of the container, for every seed
+    many = toy_train(1200, problem="multiclass", classes=12)
+    grouped = toy_train(1200, problem="multiclass", classes=12, groups=60)
+    check_row_sampler(
+        rule, [(_index(many), None), (_index(many), _budget(300)), (_index(grouped, unit=True), _budget(300))]
+    )
+    assert len(rule(_index(many), budget=None, seed=1, ctx=None)) == 250
+
+
 def test_the_draw_of_data_foundry_passes_the_suite_when_it_is_one_whole_group():
     from data_foundry.sampling import sample_train_positions
 

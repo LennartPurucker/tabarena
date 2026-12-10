@@ -3,11 +3,11 @@
  "versions": [
   {
    "environment": {
-    "autogluon.core": "1.6.4b20261204",
+    "autogluon.core": "1.6.4.dev0",
     "autogluon.tabular": "1.6.4.dev0",
     "numpy": "2.5.5"
    },
-   "fingerprint": "2a94145367e6fab7",
+   "fingerprint": "aa8f5925823aacc8",
    "frozen": {
     "configs": {
      "count": 2,
@@ -115,8 +115,13 @@
       "version": 1
      },
      "sampler": {
-      "id": "container_sample",
-      "params": {},
+      "id": "stratified_subsample",
+      "params": {
+       "above_classes": 10,
+       "max_cells": null,
+       "max_rows": 25000,
+       "min_rows": 1
+      },
       "version": 1
      },
      "validation": {
@@ -175,8 +180,8 @@
      ]
     }
    },
-   "frozen_on": "2026-12-09",
-   "note": "The settings as TabArena-v0.2 starts with them.",
+   "frozen_on": "2026-12-10",
+   "note": "size rule: a task above ten classes is fitted on a class-stratified sample of 25,000 rows",
    "version": "1"
   }
  ]
