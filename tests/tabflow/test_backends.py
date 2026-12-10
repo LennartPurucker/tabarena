@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import subprocess
 import sys
 import threading
 
+import pytest
 import yaml
 from tabflow.backends import card_problem, commands, render_skypilot, render_slurm, run_local_workers
 
@@ -45,6 +47,20 @@ def test_every_backend_starts_the_same_worker_command():
         "--require-features" not in command
         and " --require-features " in _launch(require_features=True).worker_command()
     )
+
+
+def test_machines_that_are_not_preempted_can_take_every_item():
+    """An item that lost its preemptible machine in every attempt finishes on one that is not preempted."""
+    planned, every = _launch(preemptible=False), _launch(preemptible=False, all_items=True)
+
+    assert " --preemptible 0 " in planned.worker_command()
+    assert "--preemptible" not in every.worker_command(), "a worker that is told no kind takes both"
+    assert (
+        yaml.safe_load(render_skypilot(dataclasses.replace(every, backend="skypilot")))["resources"]["use_spot"]
+        is False
+    )
+    with pytest.raises(ValueError, match="must not run on one"):
+        _launch(all_items=True)  # the items planned to avoid preemptible machines stay off them
 
 
 def test_a_slurm_launch_is_an_array_that_passes_the_end_signal_to_the_worker(tmp_path):

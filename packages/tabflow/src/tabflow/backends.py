@@ -99,6 +99,9 @@ class Launch:
     """The backend's limit on a worker's job; the deadlines of an item are the launcher's."""
     preemptible: bool = True
     """Whether the machines may be preempted. The workers then take the items planned for such machines."""
+    all_items: bool = False
+    """Whether the workers of machines that are not preempted also take the items planned for preemptible ones:
+    for an item that lost its machine in every attempt. Machines that may be preempted never take the others."""
     methods: tuple[str, ...] = ()
     """The methods to work on; every method of the batch when empty."""
     datasets: tuple[str, ...] = ()
@@ -130,21 +133,19 @@ class Launch:
         """What one machine of the launch runs: its ``command``, or a worker of the run store."""
         return self.command if self.command is not None else self.worker_command(rank)
 
+    def __post_init__(self):
+        if self.all_items and self.preemptible:
+            raise ValueError(
+                "all_items is for machines that are not preempted: an item planned to avoid preemptible machines "
+                "must not run on one."
+            )
+
     def worker_command(self, rank: str = "0") -> str:
         """The shell command of one worker; ``rank`` may be a shell expression."""
-        parts = [
-            self.python,
-            "-P",
-            "-m",
-            "tabflow",
-            "work",
-            "--store",
-            self.store,
-            "--preemptible",
-            str(int(self.preemptible)),
-            "--machine",
-            self.machine,
-        ]
+        parts = [self.python, "-P", "-m", "tabflow", "work", "--store", self.store]
+        if not self.all_items:
+            parts += ["--preemptible", str(int(self.preemptible))]
+        parts += ["--machine", self.machine]
         if self.gpus:  # a worker that was given none still checks a card its machine has
             parts += ["--gpus", str(self.gpus)]
         if self.mirror is not None:

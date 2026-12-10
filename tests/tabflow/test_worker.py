@@ -70,6 +70,7 @@ def test_a_queue_can_be_narrowed_to_methods_and_to_machines(flow):
     assert [item.method for item in Queue(flow.store, batch, owner="w", methods=["FlowToy"])] == ["FlowToy"]
     assert Queue(flow.store, batch, owner="w", preemptible=False).items == [long]
     assert Queue(flow.store, batch, owner="w", preemptible=True).items == [cheap]
+    assert Queue(flow.store, batch, owner="w", preemptible=None).items == [cheap, long]
     assert Queue(flow.store, batch, owner="w", datasets=[cheap.task.name]).items == [cheap, long]
     assert Queue(flow.store, batch, owner="w", datasets=["another_task"]).items == []
 

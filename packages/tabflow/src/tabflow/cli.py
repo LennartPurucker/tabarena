@@ -289,6 +289,13 @@ def _launch(args: argparse.Namespace) -> int:
     from tabflow.backends import Launch, submit
 
     store = RunStore.open(args.store)
+    if args.all_items and not args.on_demand:
+        print(
+            "--all-items is for machines that are not preempted (--on-demand): an item planned to avoid "
+            "preemptible machines must not run on one.",
+            file=sys.stderr,
+        )
+        return 2
     if _refused_card(args) or _refused_launch(args, store):
         return 2
     setup = Path(args.setup_file).read_text() if args.setup_file else ""
@@ -315,6 +322,7 @@ def _launch(args: argparse.Namespace) -> int:
         gpus=args.gpus,
         hours=args.hours,
         preemptible=not args.on_demand,
+        all_items=args.all_items,
         methods=tuple(args.method or ()),
         datasets=tuple(args.dataset or ()),
         machine=args.machine,
@@ -850,6 +858,12 @@ def parser() -> argparse.ArgumentParser:
     sub.add_argument("--hours", type=float, default=24.0, help="the backend's limit on a worker's job")
     sub.add_argument(
         "--on-demand", action="store_true", help="machines that are not preempted, for the items planned so"
+    )
+    sub.add_argument(
+        "--all-items",
+        action="store_true",
+        help="with --on-demand: also the items planned for preemptible machines, for one that lost its machine in "
+        "every attempt",
     )
     sub.add_argument("--method", action="append")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")
