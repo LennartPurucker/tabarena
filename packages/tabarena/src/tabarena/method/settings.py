@@ -191,11 +191,44 @@ def declared_weights(cls: type) -> tuple[HubWeights, ...]:
     return tuple(w if isinstance(w, HubWeights) else HubWeights(**w) for w in declared)
 
 
+def declared_pipeline(cls: type) -> Pipeline | None:
+    """The pipeline of a model class that states elements of its own as ``pipeline_elements``, else ``None``.
+
+    A class states them as plain data, like its weights: a pipeline element name to the reference of the
+    element (``{"id": ..., "version": ..., "params": {...}}``), or to ``None`` for a stage it switches off.
+    The elements it does not name are those of :data:`DEFAULT_PIPELINE`.
+
+    Raises:
+        ValueError: A name that is no element of a pipeline.
+    """
+    declared = _stated(cls, "pipeline_elements")
+    if not declared:
+        return None
+    unknown = sorted(set(declared) - {f.name for f in dataclasses.fields(Pipeline)})
+    if unknown:
+        raise ValueError(f"{cls.__name__}.pipeline_elements names {unknown}, which are no pipeline elements.")
+    return DEFAULT_PIPELINE.with_params(dict(declared))
+
+
+def _stated(cls: type, name: str) -> Any:
+    """What a class states under ``name``: its own attribute before an inherited one, ``None`` without either."""
+    return cls.__dict__.get(name, getattr(cls, name, None))
+
+
 def class_settings(method_cls: type) -> MethodSettings:
-    """The settings a class states, before any config: its own object, or AutoGluon's facts plus the table above."""
+    """The settings a class states, before any config: its own object, or AutoGluon's facts plus the table above.
+
+    Raises:
+        ValueError: A class that states settings of its own and ``pipeline_elements``.
+    """
     for name in ("settings", "ag_spec"):
-        stated = method_cls.__dict__.get(name, getattr(method_cls, name, None))
+        stated = _stated(method_cls, name)
         if isinstance(stated, MethodSettings):
+            if _stated(method_cls, "pipeline_elements"):
+                raise ValueError(
+                    f"{method_cls.__name__} states `{name}` and `pipeline_elements`. A class with settings of its "
+                    f"own names its elements there (`MethodSettings.pipeline`)."
+                )
             return stated
     facts = _autogluon_facts(method_cls)
     known = {f.name for f in dataclasses.fields(MethodSettings)}
@@ -203,6 +236,9 @@ def class_settings(method_cls: type) -> MethodSettings:
     weights = declared_weights(method_cls)
     if weights:
         extra["weights"] = weights
+    pipeline = declared_pipeline(method_cls)
+    if pipeline is not None:
+        extra["pipeline"] = pipeline
     return MethodSettings(**{k: v for k, v in {**facts, **extra}.items() if k in known})
 
 

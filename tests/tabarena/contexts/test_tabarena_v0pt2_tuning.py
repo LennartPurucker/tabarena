@@ -11,7 +11,7 @@ import pytest
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2.tuning import COLUMNS, Tuner, entry_name, entry_parts, split_tags, tried, tune
 from tabarena.method import MethodEntry, method_entry, register_method
-from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, SYSTEM_PIPELINE
+from tabarena.pipeline import DEFAULT_PIPELINE, GAP_DROPPED, SAMPLE_BOUND, SYSTEM_PIPELINE
 from tabarena.store import RecordSource
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 from tests.tabarena.store.helpers import RELEASE, TUNED_CONFIGS
@@ -196,6 +196,16 @@ def test_an_entry_names_its_kind_and_the_elements_that_are_not_the_default_ones(
     assert set(source.attempts(SYSTEM_PIPELINE).tags) == {("calibration: temperature", "gap dropped")}, (
         "folds that were cut without the gap of the task are named on the board"
     )
+
+    def bounded(row):
+        record = record_of(row)
+        method = record.method.model_copy(update={"size_rules_fired": [SAMPLE_BOUND, GAP_DROPPED]})
+        return record.model_copy(update={"method": method})
+
+    monkeypatch.setattr(source, "_record", bounded)
+    assert set(source.attempts(SYSTEM_PIPELINE).tags) == {
+        ("calibration: temperature", "gap dropped", "sample bound")
+    }, "a fit on fewer rows than the container drew is named on the board"
 
 
 def test_a_config_system_has_one_entry_the_ensemble_of_its_first_configs_as_a_system(hosted, context):

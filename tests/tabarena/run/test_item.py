@@ -20,6 +20,7 @@ import tabarena.run.item as item_module
 from tabarena.method import MethodEntry, explain_item, register_method, settings_of
 from tabarena.pipeline import (
     DEFAULT_FEATURES,
+    SAMPLE_BOUND,
     SYSTEM_PIPELINE,
     FeatureCache,
     FeatureStep,
@@ -662,7 +663,13 @@ def test_the_entries_built_for_a_batch_are_the_ones_its_items_and_a_later_run_re
         record = run_item(item, env=RunEnv(out=out, mirror=mirror, scratch=tmp_path / "scratch"))
         assert record.status == "ok", record.failure
         assert record.timing.feature_cache == {"slow": "hit"} and record.timing.cached_fit_s >= 0.4
-    assert {record.data.n_fit_rows for record in map(read_record, _item_dirs(out))} == {200, 400}
+    records = list(map(read_record, _item_dirs(out)))
+    assert {record.data.n_fit_rows for record in records} == {200, 400}
+    # a record says where the sampler of its method gave fewer rows than the container drew
+    assert {(r.data.n_fit_rows, tuple(r.method.size_rules_fired)) for r in records} == {
+        (200, (SAMPLE_BOUND,)),
+        (400, ()),
+    }
 
     # published, the entries reach the mirror of a later run of the same study
     shared = tmp_path / "shared"
@@ -964,11 +971,23 @@ def test_a_study_replaces_elements_and_the_record_names_them(tmp_path):
     record = run_item(item, env=env)
     assert record.status == "ok", record.failure
     assert record.pipeline["sampler"].id == "stratified_subsample"
-    assert record.pipeline["sampler"].params == {"max_rows": 100, "max_cells": None, "min_rows": 1}
-    assert record.data.n_fit_rows == 100
+    assert record.pipeline["sampler"].params == {
+        "max_rows": 100,
+        "max_cells": None,
+        "min_rows": 1,
+        "above_classes": None,
+    }
+    assert record.data.n_fit_rows == 100 and record.method.size_rules_fired == [SAMPLE_BOUND]
     assert record.timing.fit_s == pytest.approx(record.timing.parts["fit"] + record.timing.parts["sampler"])
     default = run_item(toy_item(task, fold=1), env=env)
     assert default.timing.fit_s == pytest.approx(default.timing.parts["fit"])  # the default sampler is on no clock
+    # a sampler with a rule that leaves the task alone gives the rows of the container, and is on no clock either
+    rule = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=100, above_classes=10)))}
+    alone = run_item(toy_item(task, fold=1, study=rule), env=env)
+    assert alone.status == "ok", alone.failure
+    assert alone.pipeline["sampler"].params["above_classes"] == 10 and alone.method.size_rules_fired == []
+    assert alone.data.fit_rows_hash == default.data.fit_rows_hash
+    assert alone.timing.fit_s == pytest.approx(alone.timing.parts["fit"])
     assert settings_of(ToySystem, {}, {"validation": Holdout(0.2)}).pipeline.validation == Holdout(0.2)
     with pytest.raises(ValueError, match="none"):
         settings_of(ToySystem, {}, {"sampling": None})

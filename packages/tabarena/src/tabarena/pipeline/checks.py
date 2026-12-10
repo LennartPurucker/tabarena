@@ -52,7 +52,9 @@ def check_row_sampler(
     A seeded sampler gives other rows under another seed where the sample shows that another one exists: rows
     were left out on a task without a unit, a unit is taken in part, a unit that was left out is no larger than
     one that was taken, or every unit is small against the sample. Where only larger units were left out, the
-    sample can be the only set of whole units that fits, and every seed then gives it.
+    sample can be the only set of whole units that fits, and every seed then gives it. The rows Data Foundry
+    drew are the same for every seed under any sampler: a sampler with a rule gives them on the tasks its rule
+    leaves alone (``StratifiedSubsample.above_classes``).
     """
     for rows, budget in cases:
 
@@ -72,7 +74,8 @@ def check_row_sampler(
             codes = pd.factorize(rows.sampling_unit.to_numpy(), use_na_sentinel=False)[0]
             sizes = np.bincount(codes)
             taken = np.bincount(codes[picked], minlength=len(sizes))
-        if sampler.seeded and len(picked) < n and _another_sample_exists(sizes, taken):
+        own_draw = not np.array_equal(picked, np.asarray(rows.default_rows))
+        if sampler.seeded and own_draw and len(picked) < n and _another_sample_exists(sizes, taken):
             assert any(not np.array_equal(picked, draw(seed)) for seed in range(2, 18)), (
                 "a seeded sampler follows its seed"
             )

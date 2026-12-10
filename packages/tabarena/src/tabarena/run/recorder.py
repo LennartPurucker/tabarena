@@ -131,7 +131,10 @@ class Recorder:
         self._stop = threading.Event()
         self._process = psutil.Process()
         self.cache = self._feature_cache()
-        self._own_sampler = type(settings.pipeline.sampler).__name__ != "ContainerSample"
+        self.size_rules: list[str] = []
+        """The size rules that acted before the method's fit, such as the bound of its sampler."""
+        self.own_draw = False
+        """Whether the sampler of the method gave other rows than Data Foundry drew; its seconds then count as fit."""
         self._beat()
         self._thread = threading.Thread(target=self._heartbeat, name="tabarena-heartbeat", daemon=True)
         self._thread.start()
@@ -211,7 +214,7 @@ class Recorder:
         """
         open_now = sum(time.perf_counter() - start for phase, start, _ in self._open if phase == clock)
         total = self._counted(clock, self.parts.get(clock, 0.0) + open_now)
-        if clock == "fit" and self._own_sampler:
+        if clock == "fit" and self.own_draw:
             total += self.parts.get("sampler", 0.0)
         return total
 
@@ -325,6 +328,7 @@ class Recorder:
         own = {f.name for f in dataclasses.fields(report)} if report is not None else set()
         values = {name: getattr(report, name) for name in MethodRef.model_fields if name in own}
         values.setdefault("model_type", self.item.method)
+        values["size_rules_fired"] = [*self.size_rules, *values.get("size_rules_fired", ())]
         return MethodRef(**{**values, "settings": self._settings_dict()})
 
     def _versions(self, report: Any = None) -> Versions:
@@ -365,7 +369,7 @@ class Recorder:
         fit_s = self.parts.get("fit", 0.0) - self.read("fit")
         return Timing(
             **values,
-            fit_s=fit_s + (self.parts.get("sampler", 0.0) if self._own_sampler else 0.0),
+            fit_s=fit_s + (self.parts.get("sampler", 0.0) if self.own_draw else 0.0),
             predict_s=self.parts.get("predict", 0.0) - self.read("predict"),
             cached_fit_s=self.cached("fit"),
             cached_predict_s=self.cached("predict"),

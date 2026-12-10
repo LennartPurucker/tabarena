@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+import numpy as np
 from data_foundry.task import (
     Split,
     Task,
@@ -27,6 +28,7 @@ from tabarena.method import FitContext, build, build_method
 from tabarena.method.history import method_version
 from tabarena.method.weights import HUB_FOLDER, fetch_weights, pinned
 from tabarena.pipeline import (
+    SAMPLE_BOUND,
     FeatureCache,
     build_dataset_entries,
     build_split_entries,
@@ -52,8 +54,6 @@ from tabarena.run.seeds import Seeds
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
-
-    import numpy as np
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
@@ -107,7 +107,11 @@ def run_item(
             with record.timed("warmup", limit=budget.setup_s):
                 method.warmup(task.info.problem_type)
             with record.timed("sampler", limit=budget.limit("sampler")):
-                rows = pipe.sampler(split.train_index(), budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+                index = split.train_index()
+                rows = pipe.sampler(index, budget=task.info.row_budget, seed=seeds.data, ctx=ctx)
+                record.own_draw = not np.array_equal(rows, index.default_rows)
+                if record.own_draw and len(rows) < len(index.default_rows):
+                    record.size_rules.append(SAMPLE_BOUND)
             with record.timed("read"):
                 train = split.train(rows)
             with record.timed("fit", limit=record.left("fit")):

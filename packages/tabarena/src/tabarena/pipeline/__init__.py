@@ -36,7 +36,13 @@ from tabarena.pipeline.post import (
     pooled_oof,
     validation_error,
 )
-from tabarena.pipeline.sampler import ContainerSample, RowSampler, StratifiedSubsample, stratified_positions
+from tabarena.pipeline.sampler import (
+    SAMPLE_BOUND,
+    ContainerSample,
+    RowSampler,
+    StratifiedSubsample,
+    stratified_positions,
+)
 from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
 from tabarena.pipeline.validation import (
     GAP_DROPPED,
@@ -68,6 +74,7 @@ __all__ = [
     "GAP_DROPPED",
     "GAP_MIN_FIT_SHARE",
     "NO_FEATURES",
+    "SAMPLE_BOUND",
     "SYSTEM_PIPELINE",
     "TINY",
     "Auto",
