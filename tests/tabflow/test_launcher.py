@@ -249,8 +249,40 @@ def test_the_memory_guard_kills_an_item_as_out_of_memory(flow):
     # the record ends with what held the memory: the reading, the item's processes by what they run, the shared memory
     said = failure.exception["message"].splitlines()[-1]
     assert said.startswith("When the host was last nearly out of memory, 63.9 of 64.0 GB were in use. The item's ")
-    assert "processes (1) held " in said and " GB of their own (1 x " in said
-    assert said.endswith(" GB.") and "shared memory of the host was " in said
+    assert "processes (1) held " in said and " GB, shared pages counted once (1 x " in said
+    assert (
+        said.endswith(" GB.") and "The shared memory of the host, a part of that where the item maps it, was " in said
+    )
+
+
+def test_the_note_of_what_holds_the_memory_groups_the_processes_by_what_they_run(monkeypatch):
+    gigabyte = 1024**3
+
+    def process(command: list[str], gb: float) -> SimpleNamespace:
+        info = SimpleNamespace(pss=int(gb * gigabyte), rss=int(3 * gb * gigabyte))
+        return SimpleNamespace(cmdline=lambda: command, name=lambda: "python", memory_full_info=lambda: info)
+
+    def gone() -> list[str]:
+        raise psutil.NoSuchProcess(1)
+
+    alive = [
+        *[process(["ray::_ray_fit"], 12.5) for _ in range(8)],
+        process(["/venv/bin/python", "-P", "-m", "tabflow.item", "/scratch/item.json"], 0.6),
+        process(["ray::_dystack"], 3.0),
+        process(["/venv/bin/python", "-c", "from multiprocessing.resource_tracker import main"], 0.1),
+        process(["/venv/lib/python3.12/site-packages/ray/core/src/ray/raylet/raylet", "--raylet_socket_name=x"], 0.2),
+        process([], 0.01),
+        SimpleNamespace(cmdline=gone),
+    ]
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(shared=2 * gigabyte))
+
+    said = launcher_module.held_memory(SimpleNamespace(alive=lambda: alive))
+
+    assert said == (
+        "The item's processes (13) held 103.9 GB, shared pages counted once (8 x ray::_ray_fit 100.0 GB, "
+        "1 x ray::_dystack 3.0 GB, 1 x tabflow.item 0.6 GB, 1 x raylet 0.2 GB). The shared memory of the host, a "
+        "part of that where the item maps it, was 2.0 GB."
+    )
 
 
 def test_what_holds_the_memory_is_noted_while_the_host_is_nearly_out_of_it():

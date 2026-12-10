@@ -275,9 +275,10 @@ def overdue(beat: dict[str, Any] | None, now: float, *, grace_s: float = GRACE_S
 def held_memory(tree: Tree, groups: int = 4) -> str:
     """Which of an item's processes hold its memory, as a sentence for the record of an item that ran out of it.
 
-    Processes are grouped by what they run (the folds of a bag are one group) and counted with the memory that
-    is theirs alone, where the system tells it: pages that several processes map would count once per process
-    otherwise. The shared memory of the host, where an object store lives, is named next to it.
+    Processes are grouped by what they run (the folds of a bag are one group). A page that several processes map
+    is counted once where the system tells its share per process (PSS): the pages of forked workers and of an
+    object store would count once per process otherwise. The shared memory of the host, where an object store
+    lives, is named next to it, and is part of the sum as far as the item maps it.
     """
     held: dict[str, list[int]] = {}
     for process in tree.alive():
@@ -285,14 +286,14 @@ def held_memory(tree: Tree, groups: int = 4) -> str:
             command = process.cmdline() or [process.name()]
             name = command[command.index("-m") + 1] if "-m" in command[:-1] else Path(command[0]).name
             info = process.memory_full_info() if hasattr(process, "memory_full_info") else process.memory_info()
-            held.setdefault(name[:40], []).append(getattr(info, "uss", info.rss))
+            held.setdefault(name[:40], []).append(getattr(info, "pss", info.rss))
     largest = sorted(held.items(), key=lambda group: -sum(group[1]))[:groups]
     named = ", ".join(f"{len(sizes)} x {name} {sum(sizes) / GB:.1f} GB" for name, sizes in largest)
     total, count = sum(sum(sizes) for sizes in held.values()), sum(len(sizes) for sizes in held.values())
     shared = getattr(psutil.virtual_memory(), "shared", 0)
     return (
-        f"The item's processes ({count}) held {total / GB:.1f} GB of their own ({named}), and the shared memory "
-        f"of the host was {shared / GB:.1f} GB."
+        f"The item's processes ({count}) held {total / GB:.1f} GB, shared pages counted once ({named}). The "
+        f"shared memory of the host, a part of that where the item maps it, was {shared / GB:.1f} GB."
     )
 
 
@@ -585,9 +586,10 @@ def launch(
                 by_kernel = kills is not None and kills_before is not None and kills > kills_before
                 cause = cause_of_exit(proc.returncode or 0, killed_for_memory=by_kernel)
             code = proc.returncode if proc.returncode is not None else -1
+            said = said[:1_000]
             if cause == "oom_host" and seen is not None and seen.note:
-                said = f"{said[:1_000]}\nWhen the host was last nearly out of memory, {seen.note}"
-            record_failure(item, cause, code, tail(work.log) + said[:1_600], store=work.out)
+                said += f"\nWhen the host was last nearly out of memory, {seen.note}"[:600]
+            record_failure(item, cause, code, tail(work.log) + said, store=work.out)
         return _commit(store, item, work, owner)
     finally:
         clean_up(work, proc, tree, gpu=gpu)

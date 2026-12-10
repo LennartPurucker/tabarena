@@ -863,7 +863,7 @@ def parser() -> argparse.ArgumentParser:
         "--all-items",
         action="store_true",
         help="with --on-demand: also the items planned for preemptible machines, for one that lost its machine in "
-        "every attempt",
+        "every attempt (the machine tier stays the one of --machine)",
     )
     sub.add_argument("--method", action="append")
     sub.add_argument("--dataset", action="append", help="only items of this dataset; repeat for more")

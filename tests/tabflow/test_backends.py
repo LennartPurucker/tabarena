@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -153,19 +154,29 @@ def test_a_local_launch_that_is_told_to_end_tells_its_workers(tmp_path):
         "time.sleep(120)\n"
     )
     notes = [tmp_path / "worker-0", tmp_path / "worker-1"]
-    todo = [[sys.executable, "-c", worker, str(note)] for note in notes]
+    # a local launch starts each worker through a shell, as `commands` writes it
+    todo = [["bash", "-c", shlex.join([sys.executable, "-c", worker, str(note)])] for note in notes]
 
     def end_the_launch() -> None:
         while not all(note.with_name(note.name + ".up").is_file() for note in notes):
             threading.Event().wait(0.05)
         os.kill(os.getpid(), signal.SIGTERM)
 
-    before = signal.getsignal(signal.SIGTERM)
-    threading.Thread(target=end_the_launch, daemon=True).start()
-    run_local_workers(todo)  # returns once its workers have ended; without the fix the signal ends the test run
+    ended_as = []  # what the launch does once its workers have ended: here the handler of the test gets the signal
 
-    assert [note.read_text() for note in notes] == ["told", "told"]
-    assert signal.getsignal(signal.SIGTERM) is before
+    def before(number: int, _: object) -> None:
+        ended_as.append((number, [note.is_file() for note in notes]))
+
+    default = signal.signal(signal.SIGTERM, before)
+    try:
+        threading.Thread(target=end_the_launch, daemon=True).start()
+        run_local_workers(todo)
+
+        assert [note.read_text() for note in notes] == ["told", "told"]
+        assert ended_as == [(signal.SIGTERM, [True, True])], "the launch ends as the signal ends it, after its workers"
+        assert signal.getsignal(signal.SIGTERM) is before
+    finally:
+        signal.signal(signal.SIGTERM, default)
 
 
 def test_a_card_needs_kernels_of_its_generation_in_the_installed_torch(monkeypatch):

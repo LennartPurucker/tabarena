@@ -7,6 +7,7 @@ SkyPilot machine shares no disk with the launcher, so its launch is shipped firs
 
 from __future__ import annotations
 
+import os
 import shlex
 import signal
 import subprocess
@@ -101,7 +102,8 @@ class Launch:
     """Whether the machines may be preempted. The workers then take the items planned for such machines."""
     all_items: bool = False
     """Whether the workers of machines that are not preempted also take the items planned for preemptible ones:
-    for an item that lost its machine in every attempt. Machines that may be preempted never take the others."""
+    for an item that lost its machine in every attempt. Machines that may be preempted never take the others,
+    and the workers still take the items of their machine tier only."""
     methods: tuple[str, ...] = ()
     """The methods to work on; every method of the batch when empty."""
     datasets: tuple[str, ...] = ()
@@ -235,24 +237,36 @@ def commands(launch: Launch, folder: str | Path) -> list[list[str]]:
 def run_local_workers(todo: list[list[str]]) -> None:
     """Start the workers of a local launch and wait for them.
 
-    A launch that is told to end (SIGTERM) tells its workers, which end their items as preempted and return.
-    Workers that were not told would run on without their launch.
+    A launch that is told to end (SIGTERM or SIGINT) tells its workers, which end their items as preempted and
+    return. Workers that were not told would run on without their launch. Once they have ended the launch ends
+    as the signal would have ended it, so a command after it does not run as if the queue were done.
     """
-    running = [subprocess.Popen(command) for command in todo]  # noqa: S603
+    running: list[subprocess.Popen] = []
+    told: list[int] = []
 
-    def tell_workers(*_: object) -> None:
+    def tell_workers(number: int, _: object) -> None:
+        told.append(number)
         for process in running:
             if process.poll() is None:
                 process.terminate()
 
-    handles = threading.current_thread() is threading.main_thread()  # a signal handler is set in the main thread only
-    previous = signal.signal(signal.SIGTERM, tell_workers) if handles else None
+    # A signal handler is set in the main thread only; a launch from another thread waits as before.
+    numbers = (signal.SIGTERM, signal.SIGINT) if threading.current_thread() is threading.main_thread() else ()
+    previous = {number: signal.signal(number, tell_workers) for number in numbers}
     try:
+        for command in todo:
+            if told:
+                break  # told to end while it started its workers: the ones that run are told, no more start
+            running.append(subprocess.Popen(command))  # noqa: S603
+        if told:
+            tell_workers(told[0], None)
         for process in running:
             process.wait()
     finally:
-        if handles:
-            signal.signal(signal.SIGTERM, previous)
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)  # None: set outside Python
+    if told:
+        os.kill(os.getpid(), told[0])
 
 
 def submit(
