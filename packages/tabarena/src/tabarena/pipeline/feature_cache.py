@@ -252,15 +252,21 @@ class FeatureCache:
                 return new
         raise RuntimeError(f"{self.hub} changed under {PUBLISH_TRIES} tries to publish to it; nothing was written.")
 
-    def split_built(self, step: FeatureStep, *, context: str) -> bool:
-        """Whether the local folder holds something of a split step for the bound split.
+    def split_built(self, step: FeatureStep, *, context: str, rows_hash: str) -> bool:
+        """Whether the local folder holds something of a split step for train rows of the bound split.
 
-        That is an entry under any parameters and any steps before it, or the note of ``context`` that the
-        step had no column left there (:meth:`note_unused`). It reads names only, so an entry for other train
-        rows than a run asks for counts as well; an entry for other test rows than the cache is bound to does
-        not (the whole side, or the sample of :meth:`on_test_rows`). A note is of its rows by its context.
+        That is an entry of these rows under any parameters and any steps before it, or the note of ``context``
+        that the step had no column left on them (:meth:`note_unused`). It reads names only. An entry for
+        other test rows than the cache is bound to does not count (the whole side, or the sample of
+        :meth:`on_test_rows`).
+
+        Args:
+            step: The step.
+            context: Names the sampler, the feature steps and the data seed of the fit that asks.
+            rows_hash: The hash of the train rows of that fit.
         """
-        found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern))
+        start = f"r{self.split['repeat']}_f{self.split['fold']}-{rows_hash}"
+        found = (p for pattern in self.patterns(step) for p in self.local.glob(pattern) if p.name.startswith(start))
         return any(p.suffix == ".parquet" or p.name.endswith(f"-{context}{UNUSED}") for p in found)
 
     def note_unused(self, step: FeatureStep, *, rows_hash: str, context: str) -> str | None:
