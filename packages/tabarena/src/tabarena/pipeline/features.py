@@ -51,6 +51,10 @@ class FeatureStep:
         """The feature columns the step reads and replaces."""
         raise NotImplementedError
 
+    def width(self, info: TaskInfo) -> int:
+        """The most columns that replace the consumed ones on a task, read from what the task declares."""
+        return len(self.consumes(info))
+
     def fit(self, X: pd.DataFrame, info: TaskInfo, y: pd.Series | None = None) -> object:
         """Fit on the consumed columns of the rows the scope allows; ``y`` only reaches a fold step."""
         return None
@@ -104,6 +108,18 @@ class FeatureSteps:
     def fold_steps(self) -> tuple[FeatureStep, ...]:
         """The steps a method fits on the fit side of each inner fold."""
         return tuple(step for _, step in self.steps if step.scope == "fold")
+
+    def width(self, info: TaskInfo) -> int:
+        """The most feature columns the value, row and split steps hand a model on a task.
+
+        It is read from what the task declares, so it is known before a step runs: each step replaces the
+        columns it reads by at most its :meth:`FeatureStep.width`. A step that drops a column it finds constant,
+        or keeps fewer parts of a date, hands on fewer, so the number is a bound. It is what the size of a task
+        counts in a budget (``BudgetPolicy.features``): a text column is 32 columns to a model and a SMILES
+        more than a thousand.
+        """
+        steps = [step for _, step in self.steps if step.scope != "fold"]
+        return len(info.features) + sum(step.width(info) - len(step.consumes(info)) for step in steps)
 
     def first_reads(self, info: TaskInfo) -> dict[str, tuple[list[str], list[str]]]:
         """Per value, row and split step with columns on a task: its columns, and those no earlier step reads.
@@ -374,6 +390,9 @@ class TfidfText(FeatureStep):
     def consumes(self, info: TaskInfo) -> list[str]:
         return info.columns("text")
 
+    def width(self, info: TaskInfo) -> int:
+        return self.n_components * len(self.consumes(info))
+
     def fit(self, X: pd.DataFrame, info: TaskInfo, y: pd.Series | None = None) -> dict:
         from sklearn.decomposition import TruncatedSVD
         from sklearn.feature_extraction.text import TfidfVectorizer
@@ -430,6 +449,9 @@ class DatetimeParts(FeatureStep):
 
     def consumes(self, info: TaskInfo) -> list[str]:
         return info.columns("datetime")
+
+    def width(self, info: TaskInfo) -> int:
+        return (2 + 2 * len(PERIODS)) * len(self.consumes(info))  # the year, the seconds and two per cyclic part
 
     def fit(self, X: pd.DataFrame, info: TaskInfo, y: pd.Series | None = None) -> dict:
         state = {}
@@ -488,6 +510,10 @@ class GroupContext(FeatureStep):
         if info.grouping_context == "none":
             return []
         return info.columns("numeric") + info.columns("categorical")
+
+    def width(self, info: TaskInfo) -> int:
+        read = len(self.consumes(info))
+        return read + min(self.n_top, len(NUMERIC_AGGREGATES) * read)
 
     def fit(self, X: pd.DataFrame, info: TaskInfo, y: pd.Series | None = None) -> dict:
         past = info.grouping_context == "past_rows"

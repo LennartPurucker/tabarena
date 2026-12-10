@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from data_foundry.task import TaskRef
 
+from tabarena.pipeline import DEFAULT_FEATURES
 from tabarena.run import Budget, BudgetPolicy, Seeds, WorkBatch, WorkItem, deadline
 
 from .helpers import toy_task
@@ -65,6 +67,21 @@ def test_a_budget_follows_the_cells_of_the_task(tmp_path):
     assert sampled.budget(spec, system=True) == Budget(fit_s=50.0, predict_s=10.0 * cells)
     assert deadline(1_000.0, grace_s=120.0) == pytest.approx(1_220.0)
     assert deadline(None) is None
+
+
+def test_the_size_of_a_task_counts_the_columns_the_feature_steps_of_the_policy_hand_a_model():
+    kinds = {"numeric": ["a", "b"], "text": ["note", "title"]}
+    info = SimpleNamespace(features=["a", "b", "note", "title"], columns=lambda kind: kinds.get(kind, []))
+    info.grouping_context = "none"
+    spec = SimpleNamespace(split_facts=[SimpleNamespace(n_train=100), SimpleNamespace(n_train=90)], info=info)
+    shipped = BudgetPolicy(a=1.0, b=1.0, fit_min_s=0.0, large_above_cells=1_000)
+    counted = dataclasses.replace(shipped, features=DEFAULT_FEATURES)
+
+    assert (shipped.cells(spec), counted.cells(spec)) == (100 * 4, 100 * (2 + 2 * 32))
+    assert (shipped.machine(spec), counted.machine(spec)) == ("default", "large")
+    assert (shipped.budget(spec).fit_s, counted.budget(spec).fit_s) == (400.0, 6_600.0)
+    no_text = dataclasses.replace(shipped, features=DEFAULT_FEATURES.without("text"))
+    assert no_text.cells(spec) == shipped.cells(spec), "the steps of the policy decide, whatever a method runs"
 
 
 def test_a_work_batch_round_trips_through_its_file(tmp_path):

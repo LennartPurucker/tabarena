@@ -165,9 +165,18 @@ def test_the_smoke_study_plans_the_first_split_of_every_task_under_its_own_short
     assert all(item.test_sample == sampled for item in batch.items), "the test side under the bounds of the train side"
     assert {item.budget.predict_s for item in batch.items} == {1_800.0}, "so a prediction gets the limit of a fit"
     assert {item.machine for item in batch.items} == {"default"}
-    wide = SimpleNamespace(split_facts=[SimpleNamespace(n_train=200_000)], info=SimpleNamespace(features=range(400)))
+    plain = SimpleNamespace(features=range(400), columns=lambda kind: [], grouping_context="none")
+    wide = SimpleNamespace(split_facts=[SimpleNamespace(n_train=200_000)], info=plain)
     on_board, in_smoke = context.policy.budget(wide), smoke.budget.budget(wide)
     assert (on_board.predict_s, context.policy.machine(wide)) == (36_000.0, "large"), "80 million train cells"
+    texts = SimpleNamespace(features=range(10), grouping_context="none")
+    texts.columns = lambda kind: ["note", "title"] if kind == "text" else []
+    worded = SimpleNamespace(split_facts=[SimpleNamespace(n_train=100_000)], info=texts)
+    as_shipped = dataclasses.replace(context.policy, features=None)
+    assert (as_shipped.cells(worded), as_shipped.machine(worded)) == (1_000_000, "default")
+    assert (context.policy.cells(worded), context.policy.machine(worded)) == (7_200_000, "large"), (
+        "the arena counts the columns a model gets: two text columns are 64"
+    )
     assert (in_smoke.fit_s, in_smoke.predict_s, smoke.budget.machine(wide)) == (1_800.0, 1_800.0, "default"), (
         "no task of the smoke study needs the large machine"
     )

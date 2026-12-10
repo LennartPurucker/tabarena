@@ -110,6 +110,7 @@ def _plan_refusal(args: argparse.Namespace) -> str | None:
 
 
 def _plan(args: argparse.Namespace) -> int:
+    from tabarena.pipeline import DEFAULT_FEATURES
     from tabarena.run import BudgetPolicy, plan
 
     refusal = _plan_refusal(args)
@@ -128,7 +129,7 @@ def _plan(args: argparse.Namespace) -> int:
             batch = plan(
                 args.release,
                 args.method,
-                policy=BudgetPolicy(a=args.budget_a, b=args.budget_b, **limits),
+                policy=BudgetPolicy(a=args.budget_a, b=args.budget_b, features=DEFAULT_FEATURES, **limits),
                 configs=args.configs,
                 datasets=args.dataset or None,
                 splits=None if args.splits == "all" else first,
@@ -773,7 +774,12 @@ def parser() -> argparse.ArgumentParser:
         type=_text,
         help="with --arena: the reason to plan methods without a certificate that holds",
     )
-    sub.add_argument("--budget-a", type=float, help="without --arena: fit budget = clamp(a * cells ** b, min, max)")
+    sub.add_argument(
+        "--budget-a",
+        type=float,
+        help="without --arena: fit budget = clamp(a * cells ** b, min, max), with the cells of a task as its train "
+        "rows times the columns the default feature steps hand a model",
+    )
     sub.add_argument("--budget-b", type=float)
     sub.add_argument("--fit-min-s", type=float, help="without --arena: the least fit budget; an hour when absent")
     sub.add_argument("--fit-max-s", type=float, help="without --arena: the largest fit budget; ten hours when absent")
