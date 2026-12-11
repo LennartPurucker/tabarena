@@ -382,7 +382,7 @@ def _mirror_problem(args: argparse.Namespace, store: RunStore) -> str | None:
                 "requires are not checked before it starts: an item fails on its machine where one is missing."
             )
         return None
-    from tabarena.run import features_lacking, mirror_lacks
+    from tabarena.run import SamplerDrawError, features_lacking, mirror_lacks
 
     only = {"methods": args.method or (), "datasets": args.dataset or ()}
     lacks = mirror_lacks(store.batch(), args.mirror, **only)
@@ -391,7 +391,11 @@ def _mirror_problem(args: argparse.Namespace, store: RunStore) -> str | None:
             f"The mirror {args.mirror} lacks what the items of this launch read: {'; '.join(lacks)}. "
             f"A mirror is filled for one batch: tabflow prepare --store {args.store} --mirror {args.mirror}"
         )
-    lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
+    try:
+        lacks = features_lacking(store.batch(), args.mirror, **only) if args.require_features else []
+    except SamplerDrawError as err:  # no entry is known to lack: the rows that name it could not be drawn
+        said = str(err).rstrip(". ")
+        return f"{said}. The launch draws the rows of each item to look for their feature cache entries."
     if lacks:
         more = f"; and {len(lacks) - 5:,} more" if len(lacks) > 5 else ""
         return (

@@ -575,14 +575,18 @@ def test_a_launch_asks_for_the_entry_of_the_rows_the_sampler_draws(tmp_path):
     assert len(build_features(batch, mirror)) == 1 and features_lacking(batch, mirror) == []
     record = run_item(backwards, env=RunEnv(out=tmp_path / "backwards", **required))
     assert record.status == "ok" and record.timing.feature_cache["group_context"] == "hit", record.failure
-    # a sampler that raises is named, and the other items are still looked at
+    # a size rule that leaves the task alone asks for the container's entry, and its line names no sampler
+    rule = {"sampler": dataclasses.asdict(ref_of(StratifiedSubsample(max_rows=60, above_classes=10)))}
+    alone = toy_item(task, method="DefaultStepsRows", study=rule)
+    batch = WorkBatch(items=(alone,), release="none", lock_hash="", code_sha="")
+    assert features_lacking(batch, mirror) == []
+    assert features_lacking(batch, tmp_path / "nobody_built") == ["group_context@1 for toy (1 split)"]
+    # a sampler that raises is named with its method and task
     failing = toy_item(task, method="DefaultStepsRows", study={"sampler": dataclasses.asdict(ref_of(FailingSampler()))})
-    again = dataclasses.replace(fewer, seed_replicate=1)
-    batch = WorkBatch(items=(failing, again), release="none", lock_hash="", code_sha="")
-    assert features_lacking(batch, mirror) == [
-        "group_context@1 for toy (1 split, rows of stratified_subsample@1)",
-        "the sampler of DefaultStepsRows raised on toy: RuntimeError: no rows today",
-    ]
+    batch = WorkBatch(items=(failing,), release="none", lock_hash="", code_sha="")
+    said = "The sampler test_sampler_that_fails@1 of DefaultStepsRows raised on toy .*RuntimeError: no rows today"
+    with pytest.raises(item_module.SamplerDrawError, match=said):
+        features_lacking(batch, mirror)
 
 
 def test_a_split_step_whose_columns_are_all_taken_away_gets_a_note_from_the_build(tmp_path):
