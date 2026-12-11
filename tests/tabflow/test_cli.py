@@ -132,6 +132,20 @@ def test_a_launch_that_requires_cached_steps_starts_no_machine_without_their_ent
     assert main(shipped) == 2 and "lacks feature cache entries" in capsys.readouterr().err
     assert asked[-1] == (str(mirror), (), ()) and not (tmp_path / "shipped").exists()
 
+    # a sampler that raises where the launch draws its rows refuses the launch with what it said
+    from tabarena.run import SamplerDrawError
+
+    def raising(batch, mirror, *, methods, datasets):
+        raise SamplerDrawError("The sampler some_sampler@1 of ForkToy raised on toy: RuntimeError: no rows today")
+
+    monkeypatch.setattr("tabarena.run.features_lacking", raising)
+    assert main([*launched, "--require-features", "--folder", str(tmp_path / "raised")]) == 2
+    said = capsys.readouterr().err
+    assert "some_sampler@1 of ForkToy raised on toy" in said and "lacks feature cache entries" not in said
+    assert "RuntimeError: no rows today. The launch draws the rows of each item" in said
+    assert not (tmp_path / "raised").exists()
+    monkeypatch.setattr("tabarena.run.features_lacking", lacking)
+
     # a mirror that is no folder here: a typo on this machine, the disk of the workers on a cluster
     gone = str(tmp_path / "no_such_mirror")
     far = ["launch", "--store", str(folder), "--mirror", gone, "--dry-run", "--require-features"]

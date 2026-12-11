@@ -48,9 +48,9 @@ class StratifiedSubsample:
     """At most ``max_rows`` rows: stratified by class, or whole sampling units where the task names a unit.
 
     Where single rows may be drawn, each class keeps its share of the sample. Where the task names a sampling
-    unit (a group, a time value), whole units are taken in an order the seed draws while they fit, and the
-    classes are not looked at: the sample has the class shares of its units, and a class that only the other
-    units hold is missing from it.
+    unit (a group, a time value), the units are gone through in an order the seed draws and each one that
+    still fits is taken whole. Such a draw does not look at the classes: the sample has the class shares of
+    its units, and a class that only the other units hold is missing from it.
 
     With ``max_cells``, also at most that many cells: the rows times the feature columns of the task, as it
     ships them. A wide task then gets fewer rows, so the cost of a fit on the sample is bounded for it too. The
@@ -58,9 +58,10 @@ class StratifiedSubsample:
 
     The sampling unit is kept whole whenever two whole units fit the sample, and the sample then holds two
     units or more: a unit that would leave no room for a second one is not drawn. Rows of a single unit cannot be
-    split by unit for validation, so when no two units fit, the rows are drawn across the units and no unit is
-    whole. The rule counts units and not classes: a sample of two whole units can hold a class in one of them
-    only.
+    split by unit for validation, so when no two units fit, the rows are drawn across the units, by class as on
+    a task without a unit, and no unit is whole. A task whose rows are all of one unit gets a part of that unit,
+    drawn without a look at the classes. The rule counts units and not classes: a sample of two whole units can
+    hold a class in one of them only.
 
     With ``above_classes``, the bounds hold for a classification task with more classes than that and for no
     other task: every other task gets the rows Data Foundry drew, as under :class:`ContainerSample`, and so does

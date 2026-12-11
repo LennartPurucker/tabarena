@@ -6,6 +6,7 @@ from tabarena.run.arrays import CoreArrays, ag_pooled, labels_hash, read_arrays,
 from tabarena.run.budget import DEFAULT_MACHINE, LARGE_MACHINE, MACHINES, Budget, BudgetPolicy, deadline
 from tabarena.run.environment import code_sha, code_shas, lock_hash
 from tabarena.run.item import (
+    SamplerDrawError,
     build_features,
     features_lacking,
     item_status,
@@ -54,6 +55,7 @@ __all__ = [
     "RunEnv",
     "RunRecord",
     "SampledTest",
+    "SamplerDrawError",
     "Seeds",
     "Timing",
     "Versions",
