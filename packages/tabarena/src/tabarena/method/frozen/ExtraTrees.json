@@ -3,7 +3,7 @@
  "versions": [
   {
    "environment": {
-    "autogluon.core": "1.6.4b20261204",
+    "autogluon.core": "1.6.4.dev0",
     "autogluon.tabular": "1.6.4.dev0",
     "numpy": "2.5.5"
    },
@@ -156,8 +156,8 @@
      "weights": []
     }
    },
-   "frozen_on": "2026-12-09",
-   "note": "The settings as TabArena-v0.2 starts with them.",
+   "frozen_on": "2026-12-12",
+   "note": "The settings as TabArena-v0.2 starts with them. Before the release: TabArena's forest class: the fit keeps to its time limit on every problem type; out-of-bag predictions from the forest's threads, without a copy of wide data per tree",
    "version": "1"
   }
  ]
