@@ -107,6 +107,8 @@ data-foundry = ["data-foundry>=0.0.3"]
 # part of the feature cache key through the library version).
 run = [
   "tabarena[data-foundry]",
+  # `data_foundry.task` and its releases are on Data Foundry main since 2026-12-12.
+  "data-foundry>=0.0.6.dev20261212025640",
   "pydantic>=2.6",
   "pyarrow>=14",
   "psutil",
