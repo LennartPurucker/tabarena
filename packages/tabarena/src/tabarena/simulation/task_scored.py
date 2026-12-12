@@ -8,6 +8,11 @@ prediction, and scores the test prediction as a run does.
 
 The repository holds predictions and labels without their rows, so the scorer takes the rows of every split next
 to it (``sides``, from :func:`tabarena.store.sides_of`).
+
+The ensembler calls the metric once per candidate and round. Where TabArena's kernels compute the task metric
+(:mod:`tabarena.metrics.task_scorer`), it is computed on the arrays the ensembler passes, without building a
+prediction of rows; for log loss and a linear ensembler the selection reads one column per model, the probability
+it gives the true class, as the simulation of the legacy arenas does. The test error stays the split's own score.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from autogluon.core.metrics import _PredictScorer, _ProbaScorer
 from data_foundry.task import Predictions
 
 from tabarena.method import Validation
+from tabarena.metrics.task_scorer import fast_scorer
 from tabarena.pipeline.element import from_ref
 from tabarena.pipeline.pipeline import NONE_REF
 from tabarena.pipeline.post import as_scored, fit_post, validation_error
@@ -64,12 +70,16 @@ class _TaskMetric:
 
     An ensembler passes labels and predictions without rows. The metric scores every call on the rows it is
     bound to and holds only the number of labels against them, so it is for callers that keep the row order of
-    the repository's arrays.
+    the repository's arrays. Where TabArena's kernels compute the metric, they score the arrays as given; a ROC AUC
+    candidate is read as float32, the precision the ensemble's prediction is stored and scored in.
     """
 
     def __init__(self, scorer: Scorer, info: TaskInfo, rows: np.ndarray):
         super().__init__(name=f"task_{info.metric.name}", score_func=_unused, optimum=0, sign=-1)
-        self.scorer, self.info, self.rows = scorer, info, np.asarray(rows)
+        self.scorer, self.info, self.rows = fast_scorer(scorer), info, np.asarray(rows)
+        self.index = pd.Index(self.rows)
+        self.labels = info.problem_type != "regression" and info.metric.prediction == "label"
+        self.kernel = getattr(self.scorer, "kernel", None)
         self.calls = 0
 
     def __call__(self, y_true: Any, y_pred: Any, sample_weight: Any = None, **kwargs: Any) -> float:
@@ -77,8 +87,22 @@ class _TaskMetric:
         if len(y_true) != len(self.rows):
             raise ValueError(f"{self.name}: called with {len(y_true):,} labels while bound to {len(self.rows):,} rows.")
         self.calls += 1
-        labels = self.info.problem_type != "regression" and self.info.metric.prediction == "label"
-        return -float(self.scorer(task_predictions(y_pred, self.info, self.rows, labels=labels)))
+        if self.kernel is not None and not self.labels:
+            values = np.asarray(y_pred)
+            if self.kernel.metric == "roc_auc":
+                values = values.astype(np.float32, copy=False)
+            error = self.kernel.error(values)
+            if error is not None:
+                return -error
+        return -float(self.scorer(task_predictions(y_pred, self.info, self.index, labels=self.labels)))
+
+    def true_class(self, predictions: np.ndarray) -> np.ndarray | None:
+        """For log loss, the probability each model gives the true class of each row, ``(models, rows)``; ``None``
+        for another metric, or for predictions the kernels do not score.
+        """
+        if self.kernel is None or self.kernel.metric != "log_loss":
+            return None
+        return self.kernel.true_class(np.asarray(predictions), many=True)
 
 
 class _TaskProbaMetric(_TaskMetric, _ProbaScorer):
@@ -89,6 +113,18 @@ class _TaskPredictMetric(_TaskMetric, _PredictScorer):
     pass
 
 
+class _TrueClassMetric(_TaskMetric, _ProbaScorer):
+    """Log loss of the task on the probability of the true class, which an ensembler combines like a binary
+    probability: one column per model instead of one per class.
+    """
+
+    def __call__(self, y_true: Any, y_pred: Any, sample_weight: Any = None, **kwargs: Any) -> float:
+        if len(y_true) != len(self.rows):
+            raise ValueError(f"{self.name}: called with {len(y_true):,} labels while bound to {len(self.rows):,} rows.")
+        self.calls += 1
+        return -self.kernel.error_of_true_class(np.asarray(y_pred, dtype=np.float64))
+
+
 def task_metric(scorer: Scorer, info: TaskInfo, rows: np.ndarray) -> _TaskMetric:
     """The scorer of a task, bound to ``rows``, as an AutoGluon metric.
 
@@ -96,6 +132,22 @@ def task_metric(scorer: Scorer, info: TaskInfo, rows: np.ndarray) -> _TaskMetric
     """
     proba = info.problem_type != "regression" and info.metric.prediction == "proba"
     return (_TaskProbaMetric if proba else _TaskPredictMetric)(scorer, info, rows)
+
+
+def selection_inputs(
+    metric: _TaskMetric, predictions: np.ndarray, problem_type: str, *, linear: bool
+) -> tuple[_TaskMetric, np.ndarray, str]:
+    """The metric, predictions and problem type an ensembler selects on.
+
+    For log loss and a linear ensembler these are the probabilities of the true class, one column per model, as a
+    binary problem: a weighted sum of the models' probabilities gives the true class the weighted sum of their
+    probabilities of it, so the selection is the same and each candidate costs one column. Otherwise they are the
+    stored predictions and the task's problem type.
+    """
+    true_class = metric.true_class(predictions) if linear else None
+    if true_class is None:
+        return metric, predictions, problem_type
+    return _TrueClassMetric(metric.scorer, metric.info, metric.rows), true_class, "binary"
 
 
 class TaskScoredEnsembleScorer(EnsembleScorer):
@@ -149,13 +201,19 @@ class TaskScoredEnsembleScorer(EnsembleScorer):
         pred_val, pred_test = self.get_preds_from_models(dataset=dataset, fold=fold, models=models)
 
         train = side.reference.train_rows(side.val_rows)
-        metric = task_metric(train.scorer, info, side.val_rows)
-        ensembler = self.get_ensembler_cls_for_task(dataset=dataset, fold=fold, models=models)(
-            problem_type=info.problem_type,
+        ensembler_cls = self.get_ensembler_cls_for_task(dataset=dataset, fold=fold, models=models)
+        metric, selected_on, problem_type = selection_inputs(
+            task_metric(train.scorer, info, side.val_rows),
+            pred_val,
+            info.problem_type,
+            linear=bool(getattr(ensembler_cls, "linear", False)),
+        )
+        ensembler = ensembler_cls(
+            problem_type=problem_type,
             metric=metric,
             **self.get_ensembler_kwargs_for_task(dataset=dataset, fold=fold, models=models),
         )
-        ensembler.fit(predictions=pred_val, labels=self.repo.labels_val(dataset=dataset, fold=fold))
+        ensembler.fit(predictions=selected_on, labels=self.repo.labels_val(dataset=dataset, fold=fold))
         # stored predictions are float32, and so is what a run post-processes and scores
         oof = task_predictions(ensembler.predict_proba(pred_val).astype(np.float32), info, side.val_rows)
         raw = task_predictions(ensembler.predict_proba(pred_test).astype(np.float32), info, side.test_rows)

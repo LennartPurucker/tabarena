@@ -6,7 +6,13 @@ import numpy as np
 import pytest
 from tests.tabarena.store.conftest import TUNED_DATASETS, tuned_run
 
-from tabarena.simulation.task_scored import TaskScoredEnsembleScorer, task_metric, task_predictions
+from tabarena.simulation.ensemble import GreedyEnsembler
+from tabarena.simulation.task_scored import (
+    TaskScoredEnsembleScorer,
+    selection_inputs,
+    task_metric,
+    task_predictions,
+)
 from tabarena.store import RecordSource, repository_of, sides_of
 
 IN_GROUP = [f"ToyTuned_c{config}" for config in (0, 1, 3, 4, 5)]
@@ -84,3 +90,43 @@ def test_the_repository_runs_an_ensemble_under_the_task_scorer(simulated):
         scorer.evaluate_task("toy_multi", 1, IN_GROUP)
     with pytest.raises(ValueError, match="selected on validated rows only"):
         TaskScoredEnsembleScorer(repo, sides, optimize_on="test")
+
+
+def test_the_ensembler_scores_candidates_with_the_kernels_as_the_task_scorer_does(simulated):
+    _, repo, sides, _ = simulated
+    for dataset in ("toy_binary", "toy_multi", "toy_reg"):
+        side = sides[dataset, 0]
+        info, train = side.reference.spec.info, side.reference.train_rows(side.val_rows)
+        metric = task_metric(train.scorer, info, side.val_rows)
+        assert metric.kernel is not None, dataset
+        proba = repo.predict_val_multi(dataset=dataset, fold=0, configs=["ToyTuned_c3"], enforce_binary_1d=True)[0]
+        labels = repo.labels_val(dataset=dataset, fold=0)
+        expected = train.scorer.on(side.val_rows)(task_predictions(proba, info, side.val_rows))
+        assert -metric(labels, proba) == pytest.approx(expected, rel=1e-12), dataset
+        assert metric.calls == 1
+
+
+def test_log_loss_is_selected_on_the_probability_of_the_true_class(simulated):
+    """One column per model selects the ensemble that the probabilities of every class select."""
+    _, repo, sides, _ = simulated
+    side = sides["toy_multi", 0]
+    info, train = side.reference.spec.info, side.reference.train_rows(side.val_rows)
+    preds = repo.predict_val_multi(dataset="toy_multi", fold=0, configs=IN_GROUP, enforce_binary_1d=True)
+    labels = repo.labels_val(dataset="toy_multi", fold=0)
+    weights = []
+    for linear in (True, False):
+        metric, selected_on, problem_type = selection_inputs(
+            task_metric(train.scorer, info, side.val_rows), preds, info.problem_type, linear=linear
+        )
+        assert (selected_on.shape, problem_type) == (
+            ((len(IN_GROUP), len(side.val_rows)), "binary") if linear else (preds.shape, "multiclass")
+        )
+        ensembler = GreedyEnsembler(problem_type=problem_type, metric=metric, ensemble_size=40)
+        weights.append(ensembler.fit(predictions=selected_on, labels=labels).model_weights().tolist())
+        assert metric.calls > 0
+    assert weights[0] == weights[1]
+    binary = sides["toy_binary", 0]
+    metric = task_metric(
+        binary.reference.train_rows(binary.val_rows).scorer, binary.reference.spec.info, binary.val_rows
+    )
+    assert selection_inputs(metric, preds, "binary", linear=True)[0] is metric, "ROC AUC selects on the predictions"
