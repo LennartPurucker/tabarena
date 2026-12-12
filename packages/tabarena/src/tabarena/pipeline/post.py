@@ -140,8 +140,13 @@ class HeldScorer:
 
 
 def held_scorer(scorer: Scorer, train: TrainData) -> Scorer:
-    """``scorer`` as a method uses it inside its fit: it scores what a run would store, held to the task's range."""
+    """``scorer`` as a method uses it inside its fit: it scores what a run would store, held to the task's range,
+    with TabArena's kernels where they compute the metric (:func:`~tabarena.metrics.task_scorer.fast_scorer`).
+    """
+    from tabarena.metrics.task_scorer import fast_scorer
+
     bounds = ValueBounds.of(train)
+    scorer = fast_scorer(scorer)
     return scorer if bounds is None else HeldScorer(scorer, bounds)
 
 
@@ -295,15 +300,18 @@ def fit_post(
 
     An element is kept when it lowers the task error on validated rows it was not fitted on: it is fitted on
     the rows of all validation folds but one and scored on the last, in turn. A kept element is then fitted
-    on all validated rows.
+    on all validated rows. The task metric is computed with TabArena's kernels where they compute it
+    (:func:`~tabarena.metrics.task_scorer.fast_scorer`): a temperature search calls it dozens of times.
     """
+    from tabarena.metrics.task_scorer import fast_scorer
+
     info, steps, params, report = train.info, [], {}, {}
     if validation is None:
         skipped = {"triggered": False, "kept": False, "why": "the method reported no validation"}
         report = {name: skipped for name, step in (("calibration", calibration), ("decision", decision)) if step}
         return FittedPost(report=report, info=info)
     pred = pooled_oof(validation)
-    scorer = train.scorer.on(pred.index)
+    scorer = fast_scorer(train.scorer.on(pred.index))
     parts = _check_parts(validation, train, pred.index, seed)
     for name, step in (("calibration", calibration), ("decision", decision)):
         if step is None:
@@ -349,11 +357,13 @@ def validation_error(post: FittedPost, pooled: Predictions, train: TrainData) ->
         pooled: The pooled validation prediction (:func:`pooled_oof`).
         train: The rows of the fit, with the scorer bound to them.
     """
+    from tabarena.metrics.task_scorer import fast_scorer
+
     kept = [entry for entry in post.report.values() if entry.get("kept")]
     if kept:
         return float(kept[-1]["error_after"])
     pooled = as_scored(pooled, train.info)
-    return float(train.scorer.on(np.asarray(pooled.index))(pooled))
+    return float(fast_scorer(train.scorer.on(np.asarray(pooled.index)))(pooled))
 
 
 def stored_post(

@@ -19,10 +19,11 @@ pytest.importorskip("autogluon.tabular")
 pytest.importorskip("lightgbm")
 
 from autogluon.tabular.models import LGBModel
-from data_foundry.task import Task
+from data_foundry.task import Predictions, Task
 
 from tabarena.method import MethodEntry, MethodSettings, register_method, settings_of
 from tabarena.method.autogluon import AutoGluonMethod, autogluon_scorer, run_class, takes_stop_rows
+from tabarena.metrics.task_scorer import FastScorer
 from tabarena.pipeline import (
     GAP_DROPPED,
     TINY,
@@ -415,6 +416,21 @@ def test_autogluons_own_validation_score_is_the_task_error_of_the_layer(tmp_path
     layer = fitted.validation.oof[0]
     error = train.scorer.on(np.asarray(layer.index))(layer)
     assert np.isclose(-predictor._trainer.get_model_attribute(name, "val_score"), error, atol=1e-6)
+
+
+def test_inside_a_fit_the_task_metric_is_computed_with_the_kernels(tmp_path):
+    task = toy_task(tmp_path, n=900, problem="multiclass")
+    train = task.split(0, 0).train()
+    scorer = autogluon_scorer(train.scorer, train.info, present=[0, 1, 2], folder=tmp_path)
+    assert isinstance(scorer._scorer(), FastScorer)
+    rows = train.X.index.to_numpy()
+    labels = pd.Categorical(train.y, categories=train.info.classes).codes.astype(int)
+    proba = np.random.default_rng(0).dirichlet(np.ones(3), size=len(rows)).astype(np.float32)
+    expected = train.scorer(Predictions(proba, kind="proba", index=train.X.index))
+    scorer.bind(rows)
+    assert scorer(labels, proba) == pytest.approx(-expected, rel=1e-12)
+    assert scorer(pd.Series(labels, index=rows), proba) == pytest.approx(-expected, rel=1e-12)
+    assert isinstance(pickle.loads(pickle.dumps(scorer))._scorer(), FastScorer)
 
 
 def test_the_scorer_refuses_labels_that_are_not_those_of_its_rows(tmp_path):

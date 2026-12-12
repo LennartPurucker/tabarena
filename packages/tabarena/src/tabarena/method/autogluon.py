@@ -34,6 +34,7 @@ from data_foundry.task import Predictions
 
 from tabarena.method.report import FitReport, Validation
 from tabarena.method.settings import MethodSettings, settings_of
+from tabarena.metrics.task_scorer import fast_scorer
 from tabarena.pipeline.autogluon import KeepRowsLearner, as_generator
 from tabarena.pipeline.element import from_ref, ref_of
 from tabarena.pipeline.post import ValueBounds
@@ -78,7 +79,8 @@ class _TaskScorer:
     inside a training loop). With neither it raises. Either way the labels of the call are held against the
     labels of those rows, so a caller that reorders, subsets or transforms its validation rows raises instead of
     being scored on other rows. The labels and scoring columns stay in a file on local disk; the scorer holds
-    the path, so no pickled model carries rows.
+    the path, so no pickled model carries rows. The metric is computed with TabArena's kernels where they compute
+    it (:func:`~tabarena.metrics.task_scorer.fast_scorer`): a model that stops early calls it every round.
     """
 
     def __init__(
@@ -94,24 +96,25 @@ class _TaskScorer:
         super().__init__(name=name, score_func=_unused, optimum=0, sign=-1)
         self.table, self.classes, self.present, self.kind, self.bounds = table, classes, present, kind, bounds
         self._rows: np.ndarray | None = None
+        self._index: pd.Index | None = None
         self._bound: Any = None
         self._table: Any = None
 
     def __getstate__(self) -> dict:
-        return {**self.__dict__, "_rows": None, "_bound": None, "_table": None}
+        return {**self.__dict__, "_rows": None, "_index": None, "_bound": None, "_table": None}
 
     def bind(self, rows: np.ndarray) -> None:
         """Bind the scorer to the validation rows of the fit that starts."""
-        self._rows, self._bound = np.asarray(rows), None
+        self._rows, self._index, self._bound = np.asarray(rows), pd.Index(rows), None
 
     def unbind(self) -> None:
         """Forget the bound rows."""
-        self._rows, self._bound = None, None
+        self._rows, self._index, self._bound = None, None, None
 
     def _scorer(self) -> Scorer:
         if self._table is None:
             with Path(self.table).open("rb") as file:
-                self._table = pickle.load(file)
+                self._table = fast_scorer(pickle.load(file))
         return self._table
 
     def _on(self, rows: np.ndarray, y_true: Any) -> Scorer:
@@ -149,18 +152,18 @@ class _TaskScorer:
         """The task score of ``y_pred`` on the rows of the call, higher is better: the negated error."""
         if isinstance(y_true, pd.Series):
             rows = y_true.index.to_numpy()
-            scorer = self._on(rows, y_true)
+            index, scorer = pd.Index(rows), self._on(rows, y_true)
         elif self._rows is not None and len(y_true) == len(self._rows):
-            rows = self._rows
+            index = self._index  # one index object for every round, so the scorer compares the rows once
             if self._bound is None:  # a training loop calls with the same labels every round: checked once
-                self._bound = self._on(rows, y_true)
+                self._bound = self._on(self._rows, y_true)
             scorer = self._bound
         else:
             bound = "no rows" if self._rows is None else f"{len(self._rows):,} rows"
             raise ValueError(
                 f"{self.name}: called with {len(y_true):,} labels that carry no row positions while bound to {bound}."
             )
-        pred = Predictions(self.to_task(y_pred), kind=self.kind, index=pd.Index(rows))
+        pred = Predictions(self.to_task(y_pred), kind=self.kind, index=index)
         if self.bounds is not None:  # as the run holds the stored predictions: one wild value is no overflow
             pred = self.bounds.hold(pred)[0]
         return -float(scorer(pred))
@@ -494,6 +497,7 @@ class _Work:
         self.settings, self.info = method.settings, kept.info
         self.cls = run_class(method.model_cls)
         self.folder = Path(ctx.scratch_dir)
+        self.kept_scorer = fast_scorer(kept.scorer)
         self.scorer = self._scorer()
         self.report = FitReport(
             model_type=method.model_cls.__name__,
@@ -510,7 +514,7 @@ class _Work:
         fit_metric = self.settings.fit_metric
         if fit_metric == "task":
             return autogluon_scorer(
-                self.kept.scorer, self.info, present=self.present, folder=self.folder, bounds=self.bounds
+                self.kept_scorer, self.info, present=self.present, folder=self.folder, bounds=self.bounds
             )
         return fit_metric
 
@@ -717,7 +721,7 @@ class _Work:
         if self.bounds is not None:
             pred = self.bounds.hold(pred)[0]
         try:
-            return float(self.kept.scorer.on(np.asarray(layer.index))(pred))
+            return float(self.kept_scorer.on(np.asarray(layer.index))(pred))
         except ValueError:
             return float("nan")
 

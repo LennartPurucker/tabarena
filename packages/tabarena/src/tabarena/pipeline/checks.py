@@ -213,10 +213,12 @@ def check_decision_rule(rule: Calibrator, cases: Iterable[tuple[TrainData, Valid
 
 
 def _check_post(element: Calibrator, cases: Iterable[tuple[TrainData, Validation]], name: str) -> None:
+    from tabarena.metrics.task_scorer import fast_scorer
+
     acted = False
     for train, validation in cases:
         pred, info = pooled_oof(validation), train.info
-        scorer = train.scorer.on(pred.index)
+        scorer = fast_scorer(train.scorer.on(pred.index))
         triggered = element.triggered(info, pred, scorer) and len(pred.index) >= element.min_rows
         if triggered:
             out = element.transform(pred, element.fit(pred, scorer, info))
