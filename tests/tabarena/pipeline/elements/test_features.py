@@ -33,10 +33,9 @@ from tabarena.pipeline import (
     element,
     ref_of,
 )
+from tabarena.pipeline.elements.features import clean_text
 from tabarena.pipeline.feature_cache import SECONDS_KEY
-from tabarena.pipeline.features import clean_text
-
-from .toy import as_test, rows_of, toy_data
+from tests.tabarena.pipeline.toy import as_test, rows_of, toy_data
 
 WORDS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu"]
 

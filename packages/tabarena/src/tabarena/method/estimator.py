@@ -211,7 +211,7 @@ class TabArenaEstimator:
 
     def predict(self, X: pd.DataFrame, *, groups: pd.Series | None = None, time: pd.Series | None = None) -> np.ndarray:
         """The prediction of each row: a value, or a class by the kept decision rule or else the most probable one."""
-        from tabarena.pipeline.post import default_decision
+        from tabarena.pipeline.elements.decision import default_decision
 
         raw = self._predict(X, groups, time)
         final = self.post_.transform(raw)

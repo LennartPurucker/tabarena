@@ -16,8 +16,8 @@ from tabarena.contexts.tabarena_v0pt2 import (
     evaluation as evaluation_module,
 )
 from tabarena.contexts.tabarena_v0pt2.evaluation import impute, method_state, signed_off
-from tabarena.contexts.tabarena_v0pt2.website import website_leaderboard
-from tabarena.contexts.tabarena_v0pt2.website_pages import PER_DATASET_PAGE
+from tabarena.contexts.tabarena_v0pt2.website.leaderboard import website_leaderboard
+from tabarena.contexts.tabarena_v0pt2.website.pages import PER_DATASET_PAGE
 from tabarena.plot.interactive.leaderboard_table import leaderboard_table_points
 from tabarena.run import Budget, WorkItem, record_failure
 from tabarena.store import ResultStore, write_references

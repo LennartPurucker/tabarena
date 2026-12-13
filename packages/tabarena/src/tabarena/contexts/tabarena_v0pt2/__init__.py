@@ -8,7 +8,7 @@ from tabarena.contexts.tabarena_v0pt2.context import FEATURE_CACHE, CertificateE
 from tabarena.contexts.tabarena_v0pt2.evaluation import Evaluation, EvaluationSettings, MethodState
 from tabarena.contexts.tabarena_v0pt2.studies import STUDY_PLANS, StudyPlan, against_board, post_effect, seed_spread
 from tabarena.contexts.tabarena_v0pt2.subsets import SUBSETS, Subset
-from tabarena.contexts.tabarena_v0pt2.website import (
+from tabarena.contexts.tabarena_v0pt2.website.leaderboard import (
     GRID_AXES,
     TUNING_VIEWS,
     grid_cells,

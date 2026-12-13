@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Protocol
 from tabarena.pipeline.element import element
 
 if TYPE_CHECKING:
-    from tabarena.pipeline.validation import InnerSplits
+    from tabarena.pipeline.elements.validation import InnerSplits
 
 
 class FinalModel(Protocol):

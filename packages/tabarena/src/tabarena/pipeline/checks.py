@@ -17,25 +17,25 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
-from tabarena.pipeline.features import TIME_KEY, UNIT_KEY, FeatureStep, FeatureSteps, _view
-from tabarena.pipeline.post import fit_post, pooled_oof
-from tabarena.pipeline.validation import (
+from tabarena.pipeline.elements.features import TIME_KEY, UNIT_KEY, FeatureStep, FeatureSteps, _view
+from tabarena.pipeline.elements.validation import (
     GAP_DROPPED,
     DefaultValidation,
     _shift_time,
     check_inner_splits,
     rare_class_rows,
 )
+from tabarena.pipeline.post import fit_post, pooled_oof
 
 if TYPE_CHECKING:
     from data_foundry.schema import RowBudget
     from data_foundry.task import TrainData, TrainIndex
 
     from tabarena.method import Validation
-    from tabarena.pipeline.post import Calibrator
-    from tabarena.pipeline.sampler import RowSampler
-    from tabarena.pipeline.validation import InnerSplits, ValidationSplitter
-    from tabarena.pipeline.weighting import Weighting
+    from tabarena.pipeline.elements.calibration import Calibrator
+    from tabarena.pipeline.elements.sampler import RowSampler
+    from tabarena.pipeline.elements.validation import InnerSplits, ValidationSplitter
+    from tabarena.pipeline.elements.weighting import Weighting
 
 
 def check_row_sampler(

@@ -429,12 +429,12 @@ def write_website_grid(
     the same entries and the cells with the same datasets.
 
     With ``pages`` the folder also gets ``pages.sqlite``: the pages the Space embeds for every table
-    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.website_pages`), each under the folder of its table
+    (:func:`tabarena.contexts.tabarena_v0pt2.website.pages.website_pages`), each under the folder of its table
     and titled with its cell, packed into one file (:mod:`tabarena.website.page_pack`). The unfiltered cell of a
     pool also gets the per-dataset browser, which filters the datasets itself. With ``trajectories`` every table
     gets the page of the tuning trajectories of its methods, and the browser the trajectory of a method on each
     dataset. With ``figures`` every pool gets ``result_plots/``, its static overview figures across the filters
-    (:func:`tabarena.contexts.tabarena_v0pt2.website_pages.overview_figures`): one column for the unfiltered
+    (:func:`tabarena.contexts.tabarena_v0pt2.website.pages.overview_figures`): one column for the unfiltered
     table and one for every table with a single filter on the split, the size or the features.
 
     A table that cannot be computed does not stop the others. The folder is written without it, and the error
@@ -467,7 +467,7 @@ def write_website_grid(
         ValueError: Pages are asked for without a tuning view.
         RuntimeError: Tables could not be computed; the message names them, and the first error is its cause.
     """
-    from tabarena.contexts.tabarena_v0pt2 import website_pages as built
+    from tabarena.contexts.tabarena_v0pt2.website import pages as built
     from tabarena.website.page_pack import PAGES_FILE, chunk_pages, write_page_pack
     from tabarena.website.process_artifacts_to_website import write_n_datasets_index
 
@@ -589,12 +589,12 @@ def _trajectories(
 ) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """The trajectory points of the methods of some rows on some datasets, and their trajectory on each dataset.
 
-    The points are those of :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.trajectory_points` and the
+    The points are those of :func:`~tabarena.contexts.tabarena_v0pt2.website.pages.trajectory_points` and the
     second frame, computed with ``curves``, the one of
-    :func:`~tabarena.contexts.tabarena_v0pt2.website_pages.per_dataset_trajectories`. Both take the ``options``
+    :func:`~tabarena.contexts.tabarena_v0pt2.website.pages.per_dataset_trajectories`. Both take the ``options``
     of the table, so a point is in the view and on the board of its table.
     """
-    from tabarena.contexts.tabarena_v0pt2 import website_pages as built
+    from tabarena.contexts.tabarena_v0pt2.website import pages as built
 
     held = built.trajectory_entries(trajectories)
     names = held.entry[held.base_method.isin(set(rows.base_method))]

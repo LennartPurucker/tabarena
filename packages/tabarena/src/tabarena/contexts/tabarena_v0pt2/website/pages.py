@@ -3,7 +3,7 @@
 The Space shows a leaderboard as self-contained HTML pages: the table, an overview chart of it, the Pareto front
 of error against time, and the matrix of win rates. They are the pages of TabArena-v0.1 and BeyondArena
 (:mod:`tabarena.plot.interactive`), built here from a board of v0.2. The pages know three variants of a method, so
-they are built for a table of one tuning view (:func:`tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+they are built for a table of one tuning view (:func:`tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
 
 Two more pages read a second evaluation, the one of the tuning trajectories
 (:meth:`TabArenaV0pt2Context.evaluate` with ``ks``): the trajectory page, and the trajectory chart of the
@@ -53,7 +53,7 @@ def pareto_points(rows: pd.DataFrame) -> pd.DataFrame:
     task, as the median and the mean over the datasets.
 
     Args:
-        rows: The rows of a board (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+        rows: The rows of a board (:func:`~tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
     """
     from tabarena.plot.interactive.pareto_explorer import X_AXIS_KEYS
     from tabarena.website.website_format import system_shade
@@ -86,7 +86,7 @@ def winrate_matrix(rows: pd.DataFrame, results: pd.DataFrame) -> pd.DataFrame:
     """The share of cells on which a row of a board beats another, by the names of the rows.
 
     Args:
-        rows: The rows of a board (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+        rows: The rows of a board (:func:`~tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
         results: The rows of the view the board was computed of (:meth:`Evaluation.view`). An entry of the
             board that is not in the view, such as the entry of a partial method, is in no comparison.
     """
@@ -112,7 +112,7 @@ def website_pages(
 
     Args:
         rows: The rows of the board of one tuning view
-            (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+            (:func:`~tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
         table: The website table of the same board.
         results: The rows of the view the board was computed of.
         label: What the leaderboard is of, such as ``temporal · small``; it ends the title of a page.
@@ -219,7 +219,7 @@ def trajectory_points(
         The columns of :func:`pareto_points` without the variant, and ``n_configs``. Empty when the view holds
         fewer than two points. ``attrs["n_datasets"]`` is the number of datasets of the board.
     """
-    from tabarena.contexts.tabarena_v0pt2.website import _view_options, website_rows
+    from tabarena.contexts.tabarena_v0pt2.website.leaderboard import _view_options, website_rows
 
     chosen = _chosen(trajectories, entries)
     if trajectories.view(view, entries=chosen.entry, **_view_options(options)).method.nunique() < 2:
@@ -259,7 +259,7 @@ def per_dataset_trajectories(
         the median seconds to fit. A point without an own result on a dataset has no row there.
     """
     from bencheval.metrics import improvability_per_task
-    from tabarena.contexts.tabarena_v0pt2.website import method_facts
+    from tabarena.contexts.tabarena_v0pt2.website.leaderboard import method_facts
 
     chosen = _chosen(trajectories, entries).set_index("entry")
     results = trajectories.view(view, entries=chosen.index, **options)
@@ -338,7 +338,7 @@ def per_dataset_page(
 
     Args:
         rows: The rows of the board of one tuning view
-            (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+            (:func:`~tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
         table: The website table of the same board. The page opens on its first row.
         results: The rows the board was computed of: those of its view and, for a partial row, the own rows of
             its entry (``Evaluation.results``). An entry is left out on a dataset where it holds an imputed
@@ -421,7 +421,7 @@ def overview_frame(rows: pd.DataFrame, n_datasets: int) -> pd.DataFrame:
 
     Args:
         rows: The rows of the board of one tuning view
-            (:func:`~tabarena.contexts.tabarena_v0pt2.website.website_rows`).
+            (:func:`~tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_rows`).
         n_datasets: The datasets of the table.
     """
     strength = {"tuned_ensemble": 0, "tuned": 1, "default": 2}
