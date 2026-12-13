@@ -29,7 +29,7 @@ before writing it into the downstream repo, and read the docstring of anything y
 | Models and search spaces | the model registry, `ConfigGenerator`, every model's `hpo.py` | domain models registered via `register_model_info` |
 | Fitting protocol | the experiment bundles, `AGModelBagExperiment`, the AutoGluon wrappers, the `ValidationProtocol` the context asserts | a bundle subclass carrying your defaults, a context declaring your protocol |
 | Preprocessing | `TabArenaModelAgnosticPreprocessing`, `build_feature_generator`, model-specific hyperparameter injection | a domain feature generator or a model mixin |
-| Running | `AbstractArenaContext.build_and_run_jobs`, `ExperimentBatchRunner`, `JobBatch`, `tabflow_slurm` | a cluster profile |
+| Running | `AbstractArenaContext.build_and_run_jobs`, `ExperimentBatchRunner`, `JobBatch`, `tabflow.legacy` | a cluster profile |
 | Leaderboard math | `bencheval.evaluator.BenchmarkEvaluator`, reached through `compare` | nothing, or one `LeaderboardMetric` |
 | Publishing | `MethodMetadata` artifact tiers, `format_leaderboard`, the interactive HTML explorers | a `methods.py` roster and a place to host results |
 
@@ -294,7 +294,7 @@ int, or `"all"`; a third tuple element pins hyperparameters into every config of
 `("XGBoost", 0, {"n_estimators": 100})`. `build_experiments(time_limit=..., num_cpus=...,
 num_gpus=..., memory_limit=...)` bakes the compute budget into every experiment. For GPU models
 pass the card's VRAM in GB as `memory_limit`: AutoGluon budgets parallel bagging folds against the
-reported memory, and node RAM lets co-scheduled folds OOM the GPU (this is what `tabflow_slurm`'s
+reported memory, and node RAM lets co-scheduled folds OOM the GPU (this is what `tabflow.legacy`'s
 `fake_memory_for_estimates` does).
 
 ## Step 6: Model registry: reuse vs. layer your own
@@ -415,7 +415,7 @@ temp dir.
 The default Ray backend needs importable model classes and enough RAM for parallel folds.
 `JobBatch` serializes a sweep (`experiments.yaml`, `task_metadata.csv`, `jobs.json`,
 `cache_config.json`) so a head node can ship it to compute nodes that re-run it with
-`ExperimentBatchRunner.run_jobs`. On SLURM, `packages/tabflow_slurm/` already implements that
+`ExperimentBatchRunner.run_jobs`. On SLURM, `tabflow.legacy` (`packages/tabflow/src/tabflow/legacy/`) already implements that
 head-node flow: `TabArenaBenchmarkPlan` takes your context, your bundle, a `TaskSubset`,
 `ModelJob`s with per-model resources, a `PathSetup` and a scheduler setup, resolves cache hits,
 and prints the `sbatch` commands. Its `README.md` documents swapping the context for any

@@ -8,13 +8,13 @@ TabArena is a living benchmark for tabular machine learning. It evaluates ML met
 
 ## Repository Layout
 
-This repo is a **uv workspace** (root `pyproject.toml`). Its installable packages live under `packages/` (workspace members `tabarena`, `bencheval`, `tabflow_slurm`), alongside supporting dirs:
+This repo is a **uv workspace** (root `pyproject.toml`). Its installable packages live under `packages/` (workspace members `tabarena`, `bencheval`, `tabflow`), alongside supporting dirs:
 
 - `packages/tabarena/` — Core package. Repository pattern for benchmark data, model wrappers (`src/tabarena/models/`), system wrappers (`src/tabarena/systems/`), simulation, evaluation, plotting. Depends on AutoGluon and `bencheval`.
 - `packages/bencheval/` — Standalone lightweight metrics/leaderboard package (ELO, win-rates, ranks, improvability). Computes leaderboards from results DataFrames. No dependency on `tabarena`.
-- `packages/tabflow_slurm/` — Package (own `pyproject.toml`, a uv-workspace member) for running experiments on SLURM clusters. Depends on `tabarena`. See `packages/tabflow_slurm/README.md` and `packages/tabflow_slurm/AGENTS.md`.
+- `packages/tabflow/` — Package (own `pyproject.toml`, a uv-workspace member) that runs benchmarks on this machine, a SLURM cluster or SkyPilot. Depends on `tabarena`. `tabflow` runs the work items of a TabArena-v0.2 plan (`packages/tabflow/README.md`); `tabflow.legacy` runs TabArena-v0.1 and BeyondArena (`packages/tabflow/src/tabflow/legacy/README.md` and `AGENTS.md` there), with its run scripts in `experiments/legacy/` and the log of all runs in `BENCHMARK_LOG.md`. Removing the legacy arenas removes `tabflow/legacy/`, `experiments/legacy/` and `tests/tabflow/legacy/`.
 - `examples/` — Usage examples: the model and system quick starts (`benchmarking/`, `beyondarena/`), leaderboard generation and the per-split result export (`plots/`), meta-learning, custom datasets.
-- `tests/` — All tests, grouped by package (`tests/tabarena/`, `tests/bencheval/`, `tests/tabflow_slurm/`, mirroring each package's `src/` layout) plus `tests/integration/` for cross-package tests.
+- `tests/` — All tests, grouped by package (`tests/tabarena/`, `tests/bencheval/`, `tests/tabflow/` with `tests/tabflow/legacy/`, mirroring each package's `src/` layout) plus `tests/integration/` for cross-package tests.
 
 ## Setup Commands
 
@@ -62,7 +62,7 @@ After that, `git commit` runs ruff on staged files; if a hook reformats or fixes
 
 ### Import contracts
 
-The v0.2 run path (`tabarena.pipeline`, `run`, `method`, `store`, `certify`, `contexts.tabarena_v0pt2` and the `tabflow` package) and the code that only TabArena-v0.1 and BeyondArena need (`tabarena.legacy` with its packages `benchmark`, `end_to_end` and `nips2025_utils`, the two legacy contexts with their base class, and `tabflow_slurm`) do not import each other. The three packages of `tabarena.legacy` stay importable under the names they had as packages of `tabarena` (`tabarena.benchmark` is `tabarena.legacy.benchmark`, the same module, through `tabarena/_moved.py`), so code outside this repository and stored pickles keep working; new code imports the `tabarena.legacy` name. The folders `tabarena/benchmark`, `end_to_end` and `nips2025_utils` each hold one `__init__.py` and nothing else: it answers for the old name when a thread imports it while another thread is inside the first `import tabarena` of the process, so keep these files and add no code to the folders. Both sides are listed once, under `[tool.importlinter]` in the root `pyproject.toml`.
+The v0.2 run path (`tabarena.pipeline`, `run`, `method`, `store`, `certify`, `contexts.tabarena_v0pt2` and the `tabflow` package without `tabflow.legacy`) and the code that only TabArena-v0.1 and BeyondArena need (`tabarena.legacy` with its packages `benchmark`, `end_to_end` and `nips2025_utils`, the two legacy contexts with their base class, and `tabflow.legacy`) do not import each other. The three packages of `tabarena.legacy` stay importable under the names they had as packages of `tabarena` (`tabarena.benchmark` is `tabarena.legacy.benchmark`, the same module, through `tabarena/_moved.py`), so code outside this repository and stored pickles keep working; new code imports the `tabarena.legacy` name. The folders `tabarena/benchmark`, `end_to_end` and `nips2025_utils` each hold one `__init__.py` and nothing else: it answers for the old name when a thread imports it while another thread is inside the first `import tabarena` of the process, so keep these files and add no code to the folders. Both sides are listed once, under `[tool.importlinter]` in the root `pyproject.toml`.
 
 ```bash
 lint-imports                                             # import-linter; needs all three packages installed
@@ -75,7 +75,7 @@ The one exception is `tabarena.store.convert`, which reads hosted legacy results
 
 Tests live in a single top-level `tests/` dir, organized to mirror `src/`
 (tabarena areas as subfolders — `metrics/`, `repository/`, `benchmark/`, `models/`,
-… — plus `tests/bencheval/` and `tests/tabflow_slurm/` for the other two packages).
+… — plus `tests/bencheval/` and `tests/tabflow/legacy/` for the other two packages).
 The root `pyproject.toml` `[tool.pytest.ini_options]` sets `testpaths = ["tests"]`,
 so a bare `pytest` from the repo root runs the whole suite.
 
@@ -144,10 +144,10 @@ import, and the registry comes out empty. `get_model_registry()` raises in that 
 (`assert_autogluon_resolves`), `registry_or_fail()` in `tests/tabarena/models/smoke_configs.py`
 fails collection instead of parametrizing a registry-driven test over nothing, and `python -P`
 (or `PYTHONSAFEPATH=1`) makes the interpreter safe from any cwd. The `pytest` console script is
-safe from any cwd. `setup`, `sbatch` and `python -m tabflow_slurm.run_local` are run from the repo
+safe from any cwd. `setup`, `sbatch` and `python -m tabflow.legacy.run_local` are run from the repo
 root too: Ray puts the driver's cwd on every worker's `sys.path`, which `-P` does not cover. CI's per-PR job (`.github/workflows/pytest-pytest.yml`)
 runs `pytest` on Python 3.12 against `./packages/tabarena[plot,preprocessing,data-foundry]`
-plus the editable `tabflow_slurm` package (so its tests and the data_foundry-gated tests run),
+plus the editable `tabflow` package (so its tests and the data_foundry-gated tests run),
 but **not** `[text]`/`[benchmark]` — so it stays fast (no model fitting, no torch).
 
 ## Architecture
@@ -385,7 +385,7 @@ One-time setup, and who can do it:
 
 ## Things to Avoid
 
-- Do not add a `tst/` dir or per-package `tests/` dirs — all tests live in the single top-level `tests/`, grouped by package (`tests/tabarena/`, `tests/bencheval/`, `tests/tabflow_slurm/`, `tests/integration/`). The exception is a model's or system's own tests in `models/<key>/tests/` (see Testing); tests specific to one model never go into `tests/`.
+- Do not add a `tst/` dir or per-package `tests/` dirs — all tests live in the single top-level `tests/`, grouped by package (`tests/tabarena/`, `tests/bencheval/`, `tests/tabflow/legacy/`, `tests/integration/`). The exception is a model's or system's own tests in `models/<key>/tests/` (see Testing); tests specific to one model never go into `tests/`.
 - Do not import optional model dependencies at the top of shared modules; lazy-import inside the wrapper.
 - Do not skip `from __future__ import annotations` — ruff will fail CI.
 - Do not change the public API of `EvaluationRepository`, `TabularModelPredictions`, or `bencheval.evaluator.BenchmarkEvaluator` without explicit user direction; they are consumed by external scripts and artifacts.

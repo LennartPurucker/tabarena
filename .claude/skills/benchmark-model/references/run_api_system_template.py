@@ -47,7 +47,7 @@ import pandas as pd
 from tabarena.evaluation import EvalMethod, TabArenaEvalConfig, run_eval
 from tabarena.legacy.benchmark.experiment import TabArenaV0pt1ExperimentBundle
 from tabarena.legacy.benchmark.task.metadata import TaskSubset
-from tabflow_slurm import (
+from tabflow.legacy import (
     GCPSlurmSetup,
     ModelJob,
     PathSetup,

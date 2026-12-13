@@ -1,6 +1,6 @@
 """Persist + retrieve the per-collection TabArena task-metadata CSV.
 
-Downstream consumers (e.g. ``tabflow_slurm``) need a stable on-disk manifest that
+Downstream consumers (e.g. ``tabflow.legacy``) need a stable on-disk manifest that
 lists which TabArena tasks exist for a given benchmark suite so workers can iterate
 them without re-running the conversion. The contract is:
 

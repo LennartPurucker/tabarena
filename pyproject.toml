@@ -1,12 +1,12 @@
 [tool.uv.workspace]
-members = ["packages/tabarena", "packages/bencheval", "packages/tabflow", "packages/tabflow_slurm"]
+members = ["packages/tabarena", "packages/bencheval", "packages/tabflow"]
 
 [tool.uv.sources]
 tabarena = { workspace = true }
 bencheval = { workspace = true }
 
 # Pytest config for the whole workspace. All tests live in the single top-level
-# `tests/` dir (mirroring src; the bencheval/tabflow_slurm packages have their
+# `tests/` dir (mirroring src; the bencheval and tabflow packages have their
 # own subfolders under it), except a model's or system's own tests, which live in
 # its folder (`models/<key>/tests/`) and run only when that folder is passed to pytest.
 [tool.pytest.ini_options]
@@ -27,7 +27,7 @@ addopts = "-m 'not network and not models and not task_data'"
 # import each other. Both may import what they share: the model and system folders,
 # the evaluation repository, the simulator, `tabarena.utils` and bencheval.
 [tool.importlinter]
-root_packages = ["tabarena", "tabflow", "tabflow_slurm"]
+root_packages = ["tabarena", "tabflow"]
 
 [[tool.importlinter.contracts]]
 id = "v0pt2-imports-no-legacy"
@@ -40,7 +40,19 @@ source_modules = [
   "tabarena.store",
   "tabarena.certify",
   "tabarena.contexts.tabarena_v0pt2",
-  "tabflow",
+  # tabflow by module: its legacy runner (tabflow.legacy) is on the other side
+  "tabflow.backends",
+  "tabflow.cli",
+  "tabflow.estimate",
+  "tabflow.item",
+  "tabflow.launcher",
+  "tabflow.memory",
+  "tabflow.progress",
+  "tabflow.ship",
+  "tabflow.storage",
+  "tabflow.store",
+  "tabflow.triage",
+  "tabflow.worker",
 ]
 forbidden_modules = [
   "tabarena.legacy",
@@ -52,7 +64,7 @@ forbidden_modules = [
   "tabarena.contexts.golden",
   "tabarena.contexts.tabarena",
   "tabarena.contexts.beyondarena",
-  "tabflow_slurm",
+  "tabflow.legacy",
 ]
 # Direct imports only: the shared model registry still builds legacy experiments.
 allow_indirect_imports = true
@@ -73,7 +85,7 @@ source_modules = [
   "tabarena.contexts.golden",
   "tabarena.contexts.tabarena",
   "tabarena.contexts.beyondarena",
-  "tabflow_slurm",
+  "tabflow.legacy",
 ]
 forbidden_modules = [
   "tabarena.pipeline",
@@ -82,6 +94,18 @@ forbidden_modules = [
   "tabarena.store",
   "tabarena.certify",
   "tabarena.contexts.tabarena_v0pt2",
-  "tabflow",
+  # tabflow by module: its legacy runner (tabflow.legacy) is on the other side
+  "tabflow.backends",
+  "tabflow.cli",
+  "tabflow.estimate",
+  "tabflow.item",
+  "tabflow.launcher",
+  "tabflow.memory",
+  "tabflow.progress",
+  "tabflow.ship",
+  "tabflow.storage",
+  "tabflow.store",
+  "tabflow.triage",
+  "tabflow.worker",
 ]
 allow_indirect_imports = true

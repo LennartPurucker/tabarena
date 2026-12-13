@@ -65,7 +65,7 @@ def job_cache_exists_batch(
     """Batched :func:`job_cache_exists` over ``(method_name, task_id_str, fold, repeat)`` tuples.
 
     Module-level and tuple-based so dispatch filters can fan it out across workers
-    (e.g. Ray in ``tabflow_slurm``) without pickling live experiments.
+    (e.g. Ray in ``tabflow.legacy``) without pickling live experiments.
     """
     return [
         job_cache_exists(

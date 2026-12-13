@@ -18,7 +18,7 @@ Primary entry points:
   ``"BeyondArena"``).
 
 The vocabulary "data_foundry_uri" is preserved in the metadata DataFrame and CSV for
-backward compatibility with existing downstream code (e.g. ``tabflow_slurm``).
+backward compatibility with existing downstream code (e.g. ``tabflow.legacy``).
 """
 
 from __future__ import annotations
