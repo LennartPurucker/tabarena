@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from tabarena.pipeline.element import element
-from tabarena.pipeline.features import FeatureStep, Scope
+from tabarena.pipeline.elements.features import FeatureStep, Scope
 
 if TYPE_CHECKING:
     from data_foundry.task import TaskInfo

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pandas as pd
 
-from tabarena.pipeline.sampler import stratified_positions
+from tabarena.pipeline.elements.sampler import stratified_positions
 
 if TYPE_CHECKING:
     from data_foundry.task import TestIndex

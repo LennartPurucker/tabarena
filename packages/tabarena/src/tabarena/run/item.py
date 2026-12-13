@@ -36,7 +36,7 @@ from tabarena.pipeline import (
     hold_to_range,
     ref_of,
 )
-from tabarena.pipeline.features import rows_hash
+from tabarena.pipeline.elements.features import rows_hash
 from tabarena.pipeline.post import as_scored
 from tabarena.run.machine import Machine, RunEnv
 from tabarena.run.record import FailureRecord, ItemKey, MethodRef, RunRecord, Versions
@@ -59,7 +59,7 @@ if TYPE_CHECKING:
 
     from tabarena.method import Runner
     from tabarena.pipeline import Pipeline
-    from tabarena.pipeline.features import FeatureSteps
+    from tabarena.pipeline.elements.features import FeatureSteps
     from tabarena.run.work import WorkBatch, WorkItem
 
 DATA_FOLDER = "data"
@@ -300,7 +300,7 @@ def features_lacking(
     or the card of its context is not known here as its worker knows it. An entry for other parameters or
     other steps before it than the item asks for shows on the machine only. A value or
     row step has an entry only where it is the first to read every one of its columns
-    (:meth:`~tabarena.pipeline.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
+    (:meth:`~tabarena.pipeline.elements.features.FeatureSteps.dataset_cached`), and is looked at only there. A split
     step is expected to have one on every task that has columns for it, by what the task declares, whatever
     reads them before it: the type step reads the columns of the group context and leaves them in place.
     What the steps before it leave of those columns on a split shows only when they run. Where they leave

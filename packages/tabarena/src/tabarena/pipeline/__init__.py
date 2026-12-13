@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from tabarena.pipeline.element import ElementRef, element, from_ref, ref_of
-from tabarena.pipeline.feature_cache import FeatureCache, build_dataset_entries, build_split_entries
-from tabarena.pipeline.features import (
+from tabarena.pipeline.elements.calibration import Calibrator, Temperature
+from tabarena.pipeline.elements.decision import DecisionRule, Threshold
+from tabarena.pipeline.elements.features import (
     DatetimeParts,
     FeatureStep,
     FeatureSteps,
@@ -14,37 +15,16 @@ from tabarena.pipeline.features import (
     Types,
     rows_hash,
 )
-from tabarena.pipeline.final import Auto, FinalModel, FoldModels, Refit
-from tabarena.pipeline.pipeline import (
-    DEFAULT_FEATURES,
-    DEFAULT_PIPELINE,
-    NO_FEATURES,
-    SYSTEM_PIPELINE,
-    Pipeline,
-    departures,
-)
-from tabarena.pipeline.post import (
-    Calibrator,
-    DecisionRule,
-    FittedPost,
-    Temperature,
-    Threshold,
-    ValueBounds,
-    check_validation,
-    held_scorer,
-    hold_to_range,
-    pooled_oof,
-    validation_error,
-)
-from tabarena.pipeline.sampler import (
+from tabarena.pipeline.elements.final import Auto, FinalModel, FoldModels, Refit
+from tabarena.pipeline.elements.sampler import (
     SAMPLE_BOUND,
     ContainerSample,
     RowSampler,
     StratifiedSubsample,
     stratified_positions,
 )
-from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
-from tabarena.pipeline.validation import (
+from tabarena.pipeline.elements.special import SmilesDescriptors, SpectrumBasic
+from tabarena.pipeline.elements.validation import (
     GAP_DROPPED,
     GAP_MIN_FIT_SHARE,
     TINY,
@@ -66,7 +46,25 @@ from tabarena.pipeline.validation import (
     stratified_kfold,
     tiny_rule,
 )
-from tabarena.pipeline.weighting import PassOrResample, Weighting
+from tabarena.pipeline.elements.weighting import PassOrResample, Weighting
+from tabarena.pipeline.feature_cache import FeatureCache, build_dataset_entries, build_split_entries
+from tabarena.pipeline.pipeline import (
+    DEFAULT_FEATURES,
+    DEFAULT_PIPELINE,
+    NO_FEATURES,
+    SYSTEM_PIPELINE,
+    Pipeline,
+    departures,
+)
+from tabarena.pipeline.post import (
+    FittedPost,
+    ValueBounds,
+    check_validation,
+    held_scorer,
+    hold_to_range,
+    pooled_oof,
+    validation_error,
+)
 
 __all__ = [
     "DEFAULT_FEATURES",

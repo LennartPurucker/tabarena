@@ -14,7 +14,7 @@ from autogluon.features.generators import AbstractFeatureGenerator
 from autogluon.tabular.learner.default_learner import DefaultLearner
 
 from tabarena.pipeline.element import ElementRef, from_ref, ref_of
-from tabarena.pipeline.features import FeatureStep, FeatureSteps
+from tabarena.pipeline.elements.features import FeatureStep, FeatureSteps
 
 if TYPE_CHECKING:
     import pandas as pd

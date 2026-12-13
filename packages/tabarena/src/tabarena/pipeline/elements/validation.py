@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 
 from tabarena.pipeline.element import element
-from tabarena.pipeline.sampler import stratified_positions
+from tabarena.pipeline.elements.sampler import stratified_positions
 
 if TYPE_CHECKING:
     from collections.abc import Callable

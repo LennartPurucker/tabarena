@@ -37,8 +37,8 @@ from tabarena.method.settings import MethodSettings, settings_of
 from tabarena.metrics.task_scorer import fast_scorer
 from tabarena.pipeline.autogluon import KeepRowsLearner, as_generator
 from tabarena.pipeline.element import from_ref, ref_of
+from tabarena.pipeline.elements.validation import check_inner_splits
 from tabarena.pipeline.post import ValueBounds
-from tabarena.pipeline.validation import check_inner_splits
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from data_foundry.task import Scorer, TaskInfo, TestData, TrainData
 
     from tabarena.method.context import FitContext
-    from tabarena.pipeline.validation import InnerSplits
+    from tabarena.pipeline.elements.validation import InnerSplits
 
 LABEL, WEIGHT = "__label__", "__weight__"
 RUN_KEY = "tabarena_run"
@@ -715,7 +715,7 @@ class _Work:
         info = self.info
         pred = layer
         if layer.kind == "proba" and info.metric.prediction == "label":
-            from tabarena.pipeline.post import default_decision
+            from tabarena.pipeline.elements.decision import default_decision
 
             pred = default_decision(layer, info)
         if self.bounds is not None:

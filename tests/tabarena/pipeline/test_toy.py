@@ -9,7 +9,7 @@ from data_foundry.schema import SpecialFeature, SpectrumDetails
 from data_foundry.task import ColumnRoles, OuterSplit, TaskInfo, TestData, TrainData, TrainFrame
 
 from . import toy
-from .test_features import _frame, _spectrum_task
+from .elements.test_features import _frame, _spectrum_task
 
 
 def _fields(cls: type) -> set[str]:

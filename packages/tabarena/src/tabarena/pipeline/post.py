@@ -1,25 +1,25 @@
 """After the fit: the range a value prediction is held to, the check of a method's validation report, the pooled
-validation prediction, calibration and the decision rule.
+validation prediction, and the fit of the calibration and decision elements (:mod:`tabarena.pipeline.elements`).
 """
 
 from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 
-from tabarena.pipeline.element import element
+from tabarena.pipeline.elements.decision import default_decision
 
 if TYPE_CHECKING:
     from data_foundry.task import Predictions, Scorer, TaskInfo, TrainData
 
     from tabarena.method import Validation
+    from tabarena.pipeline.elements.calibration import Calibrator
+    from tabarena.pipeline.elements.decision import DecisionRule
 
-CLIP = 1e-15
-"""A probability is clipped to this before its logarithm is taken."""
 CHECK_FOLDS = 5
 """Folds of the kept-or-not check when the validation has a single fold."""
 BOUND_SPANS = 1.0
@@ -161,103 +161,6 @@ def hold_to_range(fitted: Any, train: TrainData) -> Any:
     """
     bounds = ValueBounds.of(train)
     return fitted if bounds is None else HeldToRange(fitted, bounds)
-
-
-class Calibrator(Protocol):
-    """Rescales probabilities. Tried when triggered, kept when it helps on rows it was not fitted on."""
-
-    min_rows: int
-    """Validated rows needed before it is tried."""
-
-    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
-        """Whether the element is tried on ``pred``, the validated rows ``scorer`` is bound to."""
-        ...
-
-    def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> object:
-        """Fit on validated rows, with the scorer bound to them; returns the fitted state."""
-        ...
-
-    def transform(self, pred: Predictions, state: object) -> Predictions: ...
-
-
-DecisionRule = Calibrator
-"""A decision rule has the shape of a calibrator; it turns probabilities into labels."""
-
-
-@element("temperature", version=1)
-@dataclass(frozen=True)
-class Temperature:
-    """One temperature for all classes, fitted with the task scorer, for metrics that take probabilities.
-
-    It is not tried on a binary task whose scorer reads the order of the predictions alone (ROC AUC or average
-    precision with every row scored, ``Scorer.rank_only``): one temperature keeps the order of the probabilities
-    of the positive class, so it cannot lower that error, and a search for it costs dozens of scorer calls.
-    """
-
-    min_rows: int = 500
-
-    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
-        if info.problem_type == "regression" or info.metric.prediction != "proba" or pred.kind != "proba":
-            return False
-        return not (info.problem_type == "binary" and scorer.rank_only)
-
-    def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> float:
-        from scipy.optimize import minimize_scalar
-
-        best = minimize_scalar(
-            lambda log_t: scorer(self.transform(pred, float(np.exp(log_t)))),
-            bounds=(np.log(0.05), np.log(20.0)),
-            method="bounded",
-            options={"xatol": 1e-3},
-        )
-        temperature = float(np.exp(best.x))
-        return temperature if best.fun < scorer(pred) else 1.0
-
-    def transform(self, pred: Predictions, state: float) -> Predictions:
-        if state == 1.0:
-            return pred
-        logits = np.log(np.clip(pred.values.astype(np.float64), CLIP, 1.0)) / state
-        logits -= logits.max(axis=1, keepdims=True)
-        scaled = np.exp(logits)
-        return dataclasses.replace(pred, values=(scaled / scaled.sum(axis=1, keepdims=True)).astype(np.float32))
-
-
-@element("threshold", version=1)
-@dataclass(frozen=True)
-class Threshold:
-    """Labels from probabilities, for metrics that take labels: a tuned threshold on a binary task, the most
-    probable class otherwise.
-    """
-
-    min_rows: int = 500
-    grid: int = 99
-    """Thresholds tried on a binary task, evenly spaced inside (0, 1)."""
-
-    def triggered(self, info: TaskInfo, pred: Predictions, scorer: Scorer) -> bool:
-        return info.problem_type != "regression" and info.metric.prediction == "label" and pred.kind == "proba"
-
-    def fit(self, pred: Predictions, scorer: Scorer, info: TaskInfo) -> dict:
-        state = {"classes": list(info.classes), "threshold": None}
-        if len(info.classes) != 2:
-            return state
-        tried = np.linspace(0, 1, self.grid + 2)[1:-1]
-        errors = np.array([scorer(self.transform(pred, {**state, "threshold": float(t)})) for t in tried])
-        ties = np.flatnonzero(errors == errors.min())
-        state["threshold"] = float(tried[ties[np.argmin(np.abs(tried[ties] - 0.5))]])
-        return state
-
-    def transform(self, pred: Predictions, state: dict) -> Predictions:
-        classes = np.asarray(state["classes"])  # the dtype of the labels, so a metric sees them as it sees the target
-        if state["threshold"] is None:
-            picked = pred.values.argmax(axis=1)
-        else:
-            picked = (pred.values[:, 1] >= state["threshold"]).astype(int)
-        return dataclasses.replace(pred, values=classes[picked], kind="label")
-
-
-def default_decision(pred: Predictions, info: TaskInfo) -> Predictions:
-    """The most probable class as a label, for a metric that takes labels when no decision rule is kept."""
-    return Threshold().transform(pred, {"classes": list(info.classes), "threshold": None})
 
 
 def as_scored(pred: Predictions, info: TaskInfo) -> Predictions:

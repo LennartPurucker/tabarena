@@ -13,7 +13,7 @@ import pytest
 from tabarena.contexts import TabArenaV0pt2Context
 from tabarena.contexts.tabarena_v0pt2 import EvaluationSettings, Subset
 from tabarena.contexts.tabarena_v0pt2.tuning import TRAJECTORY_KS, trajectory_ks
-from tabarena.contexts.tabarena_v0pt2.website import (
+from tabarena.contexts.tabarena_v0pt2.website.leaderboard import (
     GRID_AXES,
     LEADERBOARD_FILE,
     N_DATASETS_FILE,
@@ -27,7 +27,7 @@ from tabarena.contexts.tabarena_v0pt2.website import (
     write_website_grid,
     write_website_leaderboard,
 )
-from tabarena.contexts.tabarena_v0pt2.website_pages import (
+from tabarena.contexts.tabarena_v0pt2.website.pages import (
     OVERVIEW_FOLDER,
     PAGES,
     PARETO_PAGE,
@@ -324,7 +324,7 @@ def test_the_grid_is_one_table_per_pool_and_cell_with_the_datasets_of_each(evalu
 
 
 def test_a_table_that_cannot_be_computed_does_not_cost_the_other_tables(evaluation, tmp_path, monkeypatch):
-    from tabarena.contexts.tabarena_v0pt2 import website_pages as pages_module
+    from tabarena.contexts.tabarena_v0pt2.website import pages as pages_module
 
     _, evaluated = evaluation
     catalog = TabArenaV0pt2Context(RELEASE, n_configs=2).catalog()

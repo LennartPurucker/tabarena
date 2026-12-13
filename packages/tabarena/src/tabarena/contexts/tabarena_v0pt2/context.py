@@ -413,9 +413,9 @@ class TabArenaV0pt2Context:
             store: The result store the evaluation was read from.
             evaluation: The evaluation (:meth:`evaluate`).
             view: The view.
-            **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.website_leaderboard`.
+            **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.leaderboard.website_leaderboard`.
         """
-        from tabarena.contexts.tabarena_v0pt2.website import website_leaderboard
+        from tabarena.contexts.tabarena_v0pt2.website.leaderboard import website_leaderboard
 
         evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
         verified = {name: store.verified(name) for name in evaluated}
@@ -446,12 +446,12 @@ class TabArenaV0pt2Context:
             folder: The folder to write into.
             view: The view of every table.
             count_categories: Count the categories of a dataset whose task spec states none (:meth:`catalog`).
-            **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.write_website_grid`.
+            **options: Passed to :func:`tabarena.contexts.tabarena_v0pt2.website.leaderboard.write_website_grid`.
 
         Returns:
             The number of datasets of every table written, by its folder relative to ``folder``.
         """
-        from tabarena.contexts.tabarena_v0pt2.website import write_website_grid
+        from tabarena.contexts.tabarena_v0pt2.website.leaderboard import write_website_grid
 
         evaluated = [name for name, state in evaluation.states.items() if state.state != "incomplete"]
         verified = {name: store.verified(name) for name in evaluated}

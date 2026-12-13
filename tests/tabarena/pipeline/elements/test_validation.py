@@ -26,8 +26,7 @@ from tabarena.pipeline import (
     stratified_kfold,
     tiny_rule,
 )
-
-from .toy import toy_train
+from tests.tabarena.pipeline.toy import toy_train
 
 
 def _same(a: InnerSplits, b: InnerSplits) -> bool:

@@ -7,16 +7,20 @@ from autogluon.core.constants import BINARY, MULTICLASS, REGRESSION
 from autogluon.core.models.abstract import SharedWeights
 from autogluon.tabular.models.abstract.abstract_torch_model import AbstractTorchModel
 
-from tabarena.models.kumo_tabular._pin import HF_REPO_ID, HF_REVISION
-
 if TYPE_CHECKING:
     import pandas as pd
 
 _TARGET = "__target__"
 #: Smallest query pass the out-of-memory fallback in ``_predict_values`` splits down to.
 _MIN_QUERY_PASS_ROWS = 512
-#: The most rows a task with more than ten classes is fitted on in a TabArena-v0.2 run (``pipeline_elements``).
-MANY_CLASSES_MAX_ROWS = 25_000
+#: The Hub repository of the Kumo Tabular checkpoints.
+HF_REPO_ID = "nvidia/Kumo-Tabular"
+#: The commit the Hub tag ``v1.0.1`` points to, the revision the library itself loads: the ``v1.0.0`` checkpoints
+#: plus the ``config.json`` the Hub's download statistics count. Pinned so a push to the repo never silently
+#: changes the benchmarked weights. It is the commit and not the id of the tag (``b2f5a9d6...``): the Hub serves
+#: both, but a Hub cache files a download under the id it was asked for, so only the commit is found offline by
+#: every reader.
+HF_REVISION = "3c3e10bbdb590ace29e7026847f92db3c603096d"
 
 
 def to_signed_integers(X: pd.DataFrame) -> pd.DataFrame:
@@ -128,23 +132,6 @@ class KumoTabularModel(AbstractTorchModel):
     cheap_hyperparameters: ClassVar[dict] = {"num_estimators": 1}
     #: The KV cache stays on the CPU and is streamed to the GPU per batch; AutoGluon pins it on load.
     pin_tensors_on_load: ClassVar[bool] = True
-
-    #: TabArena-v0.2: a task with more than ten classes is fitted on a class-stratified sample of its rows
-    #: (``tabarena.method.settings.declared_pipeline``). The network's head has ten classes. Above ten the library
-    #: predicts through coded tasks, 8 of them for 11 to 72 classes, and the time of a fit and the host memory of
-    #: the context cache grow by that factor. The bound is ``default_max_context_size`` divided by those 8, so
-    #: such a task costs about what 200,000 rows cost at ten classes. Measured on an RTX PRO 6000 with 76
-    #: numeric columns: at 11 classes the refit model takes 103 seconds and 75 GB of host memory on 25,000 rows,
-    #: 242 seconds and 123 GB on 50,000, and more than the 177 GB of the machine on 100,000. At ten classes it
-    #: takes 80 seconds and 30 GB on 100,000 rows. Without the bound, one fold of a bag took 5,006 seconds on a
-    #: task with 973,462 rows and 11 classes.
-    pipeline_elements: ClassVar[dict] = {
-        "sampler": {
-            "id": "stratified_subsample",
-            "version": 1,
-            "params": {"max_rows": MANY_CLASSES_MAX_ROWS, "above_classes": 10},
-        },
-    }
 
     #: The checkpoint size this class runs.
     size: ClassVar[str] = "large"

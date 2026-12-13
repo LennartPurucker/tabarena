@@ -33,7 +33,7 @@ from tabarena.method import (
 )
 from tabarena.pipeline import SYSTEM_PIPELINE, KFold, NoValidation, StratifiedSubsample
 from tabarena.pipeline.element import element
-from tabarena.pipeline.validation import Fold, InnerSplits
+from tabarena.pipeline.elements.validation import Fold, InnerSplits
 
 IMPORT_PID = os.getpid()
 """The process that imported this module: a fork of it has another id."""

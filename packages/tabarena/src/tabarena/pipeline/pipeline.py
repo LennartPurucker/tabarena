@@ -8,21 +8,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tabarena.pipeline.element import ElementRef, from_ref, ref_of
-from tabarena.pipeline.features import DatetimeParts, FeatureSteps, GroupContext, TfidfText, Types
-from tabarena.pipeline.final import Auto, FinalModel
-from tabarena.pipeline.post import (
-    Calibrator,
-    DecisionRule,
-    FittedPost,
-    Temperature,
-    Threshold,
-    fit_post,
-    stored_post,
-)
-from tabarena.pipeline.sampler import ContainerSample, RowSampler
-from tabarena.pipeline.special import SmilesDescriptors, SpectrumBasic
-from tabarena.pipeline.validation import DefaultValidation, ValidationSplitter
-from tabarena.pipeline.weighting import PassOrResample, Weighting
+from tabarena.pipeline.elements.calibration import Calibrator, Temperature
+from tabarena.pipeline.elements.decision import DecisionRule, Threshold
+from tabarena.pipeline.elements.features import DatetimeParts, FeatureSteps, GroupContext, TfidfText, Types
+from tabarena.pipeline.elements.final import Auto, FinalModel
+from tabarena.pipeline.elements.sampler import ContainerSample, RowSampler
+from tabarena.pipeline.elements.special import SmilesDescriptors, SpectrumBasic
+from tabarena.pipeline.elements.validation import DefaultValidation, ValidationSplitter
+from tabarena.pipeline.elements.weighting import PassOrResample, Weighting
+from tabarena.pipeline.post import FittedPost, fit_post, stored_post
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

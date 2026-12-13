@@ -30,7 +30,7 @@ from urllib.parse import quote
 import pandas as pd
 
 from tabarena.pipeline.element import ElementRef, ref_of
-from tabarena.pipeline.features import FeatureStep, FeatureSteps, _apply, _FittedStep, _view, rows_hash
+from tabarena.pipeline.elements.features import FeatureStep, FeatureSteps, _apply, _FittedStep, _view, rows_hash
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 SECONDS_KEY = b"tabarena_seconds"
 ROWS_HASH_CHARS = 16
-"""The characters of a rows hash in the name of a split entry (:func:`tabarena.pipeline.features.rows_hash`)."""
+"""The characters of a rows hash in the name of a split entry (:func:`tabarena.pipeline.elements.features.rows_hash`)."""
 PUBLISH_TRIES = 5
 """How often a publish to the Hub starts over because someone else committed to the repository meanwhile."""
 

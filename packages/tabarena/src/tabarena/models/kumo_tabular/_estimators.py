@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 import sdm
 import torch
 
-from tabarena.models.kumo_tabular._pin import HF_REPO_ID, HF_REVISION
+from tabarena.models.kumo_tabular.model import HF_REPO_ID, HF_REVISION
 
 if TYPE_CHECKING:
     from sdm.cache import Cache

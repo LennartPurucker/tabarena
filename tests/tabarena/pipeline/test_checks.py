@@ -38,9 +38,9 @@ from tabarena.pipeline.checks import (
     check_weighting,
     steps_of,
 )
-from tabarena.pipeline.validation import Fold
+from tabarena.pipeline.elements.validation import Fold
 
-from .test_features import _frame, _grouped, _spectrum_task
+from .elements.test_features import _frame, _grouped, _spectrum_task
 from .test_post import _probabilities, _report
 from .toy import Predictions, toy_data, toy_train
 
